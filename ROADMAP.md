@@ -27,6 +27,11 @@
 > follows at release. Keep this file current: when a feature lands on the 1.9
 > line, check it off here in the same change.
 
+> Current stable: **1.9.7** (2026-11-21). `feat/career-2.0` merges into
+> dev next and becomes the beta channel; a 1.9 fix after that ships as
+> 1.9.8 from a tag on main. What stands before the beta is under
+> [November 14](#november-14-the-road-to-197-and-the-20-beta-found-along-the-way).
+
 ## Reading this roadmap
 
 Start with the [1.9 release gate](#release-gate-190), the fixed list of
@@ -41,13 +46,121 @@ bookmarks usable.
 
 ## 1.9 in flight (`feat/career-1.9`)
 
+- [x] (Found along the way) A touch gesture for the radio (owner ask, 2026-12-03): a three-finger hold at the wheel switches the radio on or off. It is a Touch gestures slot like the others, so it can be moved. Still needs a phone: that a three-finger hold never sounds the horn first, and that a quick three-finger tap still opens the command list.
+- [x] (Found along the way) Every touch gesture remappable, the fixed ones and the menu gestures included (owner ask, 2026-12-03). Planned in four steps (gestures a player makes up were asked for and dropped the same day):
+  - [x] Step 1: every tap, flick and turn at the wheel is a row of one binding table (`bindings/touch/table.rs`), and Touch gestures, Driving gestures lists them in five groups by fingers. Double tap, the lane flicks, the two-finger tap and flicks, the engine turns, the three-finger tap and side flicks joined the 19 that could already move. Seven new commands carry what they did: the road's answer, Stop speech, Driving help, Previous and Next message, Start and Stop the engine. The cruise-on rule, the co-driver rule and the stop-only-when-stopped rule follow the command. A gesture on a radio tuning, volume or category command did nothing; it works now. Not yet tried on a phone.
+  - [x] Step 2: the holds at the wheel are rows too: the four swipes and holds, the deep swipe, hold still and the two-finger hold. A hold runs one of seven held controls until the lift, or a one-time command once. One machine in `ff-core` (`touch_holds`) owns what each finger's hold presses, and the drive reads it beside the keys, so a touch hold no longer presses a keyboard key. Gas releasing the parking brake, the emergency brake setting it when stopped and the lane keeping line follow the control. Accelerate and Brake always keep a hold: a change swaps or is refused, and a saved layout without one gets its default back. Not yet tried on a phone.
+  - [x] Step 3: every spoken line at the wheel names the gesture that runs the command now. One set of helpers (`bindings/touch/words.rs`) answers by command: the gesture, else the driving command list by the gesture that opens it, else nothing, and the line drops its instruction as it does with hints off. With the default layout every line keeps its words. The driving help, the first-drive walkthrough, the settings help and How to play follow the layout, and a second finger's gestures are named by what the first finger holds. Not yet tried on a phone.
+  - [x] (Found along the way) Step 4 should convert the menu screens' own gesture lines: the radio app, driving status, the stop detail, the command list's help, the Practice gestures exit line and the How to play menu page. The station suggestion's "Double tap skips." stays: it is said in a name field, which keeps its gestures.
+  - [x] Step 4: every gesture in a menu is a row of its own layer (`bindings/touch/menu.rs`), saved as `touch_menu_bindings`, with 17 menu commands and Nothing. Touch gestures, Menu gestures lists them in three groups. Next option, Previous option and Choose always keep a gesture: a change swaps or is refused, and a saved layout without one gets its default back. Screens answer Read it again and Resume from pause as commands. Menu help, the menu prompts and How to play name the player's gestures (`bindings/touch/menu_lines.rs`), and Practice gestures leaves on the gesture that runs Go back. The scrub, VoiceOver's own actions, swipes and holds, name fields and Practice stay fixed. Not yet tried on a phone.
+- [x] (Found along the way) Music or a podcast from another app stopped when the game started on iPhone (player report, 2026-12-03): the sound session was Playback with no options, which interrupts other apps. Settings, Audio, Other apps' audio (iPhone and iPad only, on by default) mixes the session with others; Pauses keeps the old behavior. It changes the running session at once. Android requests no audio focus and desktop shares the device, so neither stops another app. Waiting on an on-device check: a music app under the game, the in-cab radio over it, a call interrupting both, and the switch flipped mid-song.
+- [x] (Found along the way) Drivers stay on duty through pauses, the pickup dock, the terminal between loads and real-time hauls (2026-11-29); see [November 29](#november-29-duty-status-as-a-state-machine-found-along-the-way).
+- [x] (Found along the way) On Android no typed letter reached a text field, so a new career could only be named Driver (Pixel 10 Pro, 2026-11-30). SDL's Android Java sends a typed character's press and release before its `TextInput`, and the pump paired text only with a press immediately before it. Android now takes the iOS soft-keyboard pairing (`translate_events_with`). Fixed 2026-11-30.
+- [x] (Found along the way) Typing on Android with TalkBack suspended: the name field raised Gboard, which a blind player cannot use without TalkBack. Text fields now put up a talking keyboard (`ff_core::touch::keyboard`) when TalkBack is suspended and no keyboard is plugged in: the system keyboard's five rows (numbers on top) across the bottom third of the screen with the text field above, each key named as a finger reaches it, the last one typed on lift, Shift, numbers and symbols, Delete and Done. A one-finger flick up or down anywhere moves the cursor and types nothing, and a finger is named only once it is plainly finding a key (`keyboard::Gate`), so flicks and two-finger gestures work over the keys. Open questions for the owner: whether iPhone without VoiceOver should get it, and a setting for sighted players who want the system keyboard.
+- [x] (Found along the way) Android 16 sent the game to the home screen on Back (Pixel 10 Pro, 2026-11-30). An app targeting API 36 no longer receives `KEYCODE_BACK` or `onBackPressed`, so `SDL_ANDROID_TRAP_BACK_BUTTON` never saw it. `FreightFateActivity` registers an `OnBackInvokedCallback` that hands SDL the Back key, and the manifest opts in on Android 14 and 15 so every version takes that path. Fixed 2026-11-30.
+- [x] (Found along the way) Seamless menu music crossfading and realistic internal radio broadcast transitions (2026-11-27). Measured acoustic cue points (`lead_in_s`, `outro_start_s`, `content_end_s`, `intro_ramp_s`, and per-track loudness normalization) across all 426 `music.pak` tracks and 3 classic tracks in `ff_core::music_cues`, added a pure broadcast transition planner in `ff_core::music_playback`, and added dual-deck crossfade support in `HearkenBackend`. Menu music now crossfades continuously across natural track endings, and internal radio stations use role-aware segues (overlapping song-to-song crossfades, crisp DJ voice and jingle entries without muffled first syllables, tight ad-to-ad transitions, and balanced loudness).
+- [x] Manual cloud backup checks the current cloud revision before saying copies match; a stale local copy leaves the newer cloud career untouched and explains how to restore it.
+- [x] (Found along the way) Closing the game from Android's recent apps screen read the menu aloud and offered a problem report at the next start (Pixel 10 Pro, 2026-11-24). Android ends a swiped-away app by waking it to quit: SDL queues the quit and `APP_TERMINATING`, then the four foreground events of the wake, which the lifecycle took as a return (the screen read again, the report session tracked again after the quit ended it). `ff_core::app_lifecycle` has an `Ending` place now, entered on `WillTerminate` from anywhere and left by nothing. Android also gives a swiped-away app about a second to finish, so the quit is cut short partway through speech's shutdown; the settings and the background save are written before then. Fixed 2026-11-25.
+- [x] (Found along the way) A Bluetooth keyboard on Android was opened as a game controller (Pixel 10 Pro, 2026-11-25: "Controller connected: MX MCHNCL Keyboard", and the arrow keys steered as D-pad buttons). SDL 2.26's `isDeviceSDLJoystick` takes any device reporting `SOURCE_DPAD` or a joystick axis, and Android lists a full keyboard's arrows as a D-pad and the MX Mechanical's volume wheel as a joystick axis (`GENERIC_1`). The game's copy of `SDLControllerManager.java` (`JAVA_OVERRIDES`) leaves out a device with an alphabetic keyboard and no stick, hat or trigger axis. Fixed 2026-11-25; the first fix checked the keyboard after the joystick test and missed this keyboard (2026-11-26).
+- [x] (Found along the way) A verified cloud restore could leave the old newer-copy warning in the parent Cloud backup menu; fixed 2026-11-22.
+- [x] (Found along the way) The Logbook kept the shipper as current after delivery and omitted driving and the 30-minute off-duty break (native report, 2026-11-23). Driving, receiver unloading and the explicit break now have separate chronological rows and accurate daily totals. Fixed 2026-11-23.
+- [x] (Found along the way) Keep the hours-of-service clock aligned with trip time through changes in turn pacing (#817).
+- [x] (Found along the way) Chain work follows the wheel (owner report, 2026-11-22: the chains wore out on dry road under the co-driver, who woke the player for the damage; the report's build predated the bare-road cue, and on dev the remaining gap was the co-driver's own descent brake cancelling their chain stop). Whoever holds the wheel does the chain work: the driver, Facility stopping assistance, or a co-driver, who chains up before the control, takes the chains off on bare road, tightens and repairs on their own logbook and leaves one note per job; only the player's own pedal cancels a stop. A chain control and the patrol cite only a truck that rolled into the area under a posted law; one already on the grade when the snow began is not cited there, nor is one that rolled in legally at a lower level when the law is raised on the grade (a Colorado tandem-drive truck at Level 1, say). The chain law calls lost "ahead". `ff_core::sim::chain_work` (`ChainWorker`, `ChainAreaEntry`); the agent server's `status` reports `chain_worker` and `chain_stop`, and `scenario` stages chains, their wear and spare links. Fixed 2026-11-22.
+- [x] (Found along the way) Cruise eased on the highway for a town limit past the destination exit, let go short of the gore and built speed into the ramp (found at Oshawa's exit 415 on the 2.0 branch, where the truck rolled over with the speed assists off, agent drive 2026-11-25; on dev at I-90 exit 96, Worcester). Cruise's limit lookahead, and any limit it already holds, now end at the gore of the exit it is set for (`armed_exit_gore_mi`); the climb line needs the truck to be losing speed; the ramp curve warning is priced from the highway, through the gore and the deceleration lane, when nothing brakes the ramp. Regression: `states_driving_town_limit_exit`. Fixed 2026-11-25.
+- [x] (Found along the way) The "Speed limit drops to X" pacenote named a limit past the exit the truck was taking (Oshawa on the 2.0 branch: "drops to 50 in 5 kilometers" before exit 415). `Trip::next_limit_drop` now stops at the gore of the exit in `exit_approach_mi`. Regression in `states_driving_town_limit_exit`. Fixed 2026-11-25.
+- [x] (Found along the way) A full lot at night hid the 30-minute break and Save at this stop (player report, 2026-11-23: a stop planned and announced as a break stop had neither row). The full-lot menu now keeps every short stay (fuel, food and coffee, the break, the save) and turns away only sleep; the co-driver already took breaks there. `ff_core::sim::stop_lot::StopLot` is the one rule both read. Fixed 2026-11-23.
+- [x] (Found along the way) The highway limit on town streets at a leg's ends (missing-roads pass, 2026-11-23: out of Marshalltown the driver heard "Speed limit 65", the speed keeper reached 42 mph a quarter mile short of two 20 mph corners, and a one-second brake on the call rolled the truck). The speed profile is a step function, so the miles before a leg's first posting read that posting, and the last highway posting ran on into the next town. On dev, 935 of 1,285 legs start before their first posting (686 with a bend advised 25 or less in town) and 464 carry a highway posting into town over such a bend; on `feat/career-2.0` Canada adds 196 and 30, Alaska 0 and 5. Fixed 2026-11-23 by a load-time screen (`ff_core::sim::town_limits`): the town stretch at each end runs to the last town bend (a connector arc or one advised 25 or less, within 6 miles), takes the state's district limit from `street_limits.json`, marked assumed, never above the posting beyond it; short of the first posting past that, the unposted rule answers, never above the first posting. Calibration and the sweep test are in the module and in `sim_town_limits`.
+- [x] (Found along the way) Real town postings dropped at the ends of Interstate legs (2026-11-23). `osm-speed-limits` treated any leg labelled "I-..." as all Interstate and threw away every reading under 45, along with the town streets the route takes to reach the Interstate (Washington to Philadelphia read 65 from mile 0). The floor now applies where a way carrying the leg's Interstate number lies within 90 m, or more than 6 miles from either end; `repair()` leaves Interstate legs alone. 658 Interstate legs were re-read from the 2026-10-19 planet extract, all 1,908 new postings under 45 within 6 miles of a leg end. Seven legs whose old-rule re-read already differs from the committed profile were left for a full refresh: Kenosha, Milwaukee, Gary and South Bend to Chicago, and Harrisburg, Philadelphia and Baltimore to Pittsburgh. Cruise handed over by the speed keeper on town streets now builds to the first highway limit within 15 miles of the start instead of holding the town figure. With Facility streets on, the streets just driven stand in for the town miles the leg starts with, so the on-ramp joins at the highway limit (Carlisle's 25 and 35 before I-76). A leg whose only postings are town figures beside a coverage gap (Midland to Odessa: 40 for 0.3 miles, then nothing) keeps its class design speed for the curve model.
+- [ ] (Found along the way) Leaving Carlisle Dry Warehouse with Facility streets on, "Up the ramp onto I-76. 1600 feet of acceleration lane." was spoken twice in a row, the second time interrupting (agent drive, 2026-11-23). Not checked against dev; read the pacer's flush hand-back for a queued line with nothing ahead of it.
+- [ ] (Found along the way) The Interstate floor still drops real readings under 45 in the middle of Interstate legs (Sioux Falls to Minneapolis at 90.8, 30 mph; Mystic, 35). Some are the town an Interstate leg passes through on a US route; read them against the way's own ref before lifting the floor there.
+- [ ] (Found along the way) The town limit falls back to 25 mph for the Canadian provinces and Alaska, which have no row in `street_limits.json` (most provinces set 50 km/h in a built-up area). Canadian highway postings of 80 km/h sit under the 55 mph threshold the far-end town screen uses, so a Canadian highway posting carried into town is not screened yet.
+- [ ] (Found along the way) Whether cruise and the speed keeper should brake for an advised bend with Curve assistance off, or only stop pushing as now, is the owner's call; written up with a recommendation in the project files, `missing-roads/false-limit/cruise-braking-question.md`.
+- [ ] (Found along the way) A co-driver with no chains aboard still drives into a staffed chain control and is cited before waking the player.
+- [x] (Found along the way) Chains used right cost the base rate (owner report, 2026-11-23: chains put on for a posted law still wore out and damaged the truck). Measured on Donner: one clean use (8 miles of snow at the cruise cap, then the assist taking them off 0.9 mile into bare road) cost 15 to 17 percent of a set. Cruise holding 30 sat a hair over and paid the overspeed rate, and bare road paid 40 times the base rate from the first foot. Now the overspeed rate starts over 32, the same number as "Too fast for chains.", and each bare stretch has a 2 mile grace at the base rate, counted on the truck (`TruckState::chain_bare_mi`); `ChainSet` reads it and reports `on_bare_wearing` past the grace. The same use now costs under 2 percent; chains left on bare road at chain speed still slap at about 12.6 miles and snap at about 14.5. Fixed 2026-11-23.
+- [ ] (Found along the way) The 2 mile bare-road grace for chains is a first figure, for the owner's feel.
+- [x] (Found along the way) Cruise keeps a chained truck at chain speed downhill (2026-11-23). On Donner, cruise "held to 30 for chains" ran 33 to 35 mph down the descent: the speed it banks for a climb in the preview went past chain speed, and the drums waited for 2.5 over. Now the bank stops at chain speed and the drums snub a mile over. Before: top 35.2 mph, 19 percent of the descent over 32, 7 snubs, air low 104.5 psi, 0.41 percent wear a mile on snow. After: top 31.0, never over 32, 13 snubs, air low 99.7 psi, 0.20 a mile. "Too fast for chains." now speaks at each new onset (past 32 after being back at 30), where every onset after the first was dropped as already said.
+- [x] (Release gate) No sharp bend where the road is straight (missing-roads pass, 2026-11-23: "Sharp left, too fast. Slow to 34 miles per hour." on Freeman Mill Road in Greensboro, a straight road where its two carriageways become one; a driver who brakes on the call slows for nothing, one who trusts the road rolls over at 35). The curve sweep read the sideways step in the map's centreline as a 214 ft bend. A fifth curve screen, `ff_core::data::curve_road`, reads each leg's archived road at load and drops a sharp or hairpin bend whose road turns less than a quarter of what the record claims, once carriageway steps (two opposite turns under 45 degrees, 30 m apart, cancelling to under 8) are taken out. It takes 27 of the 287 sharp mainline bends on dev's 1,570 legs (share in `curves.jsonl`'s meta); six sampled against OpenStreetMap were all a one-way carriageway meeting its two-way road. Every bend on US 421 over Iron Mountain and both 20 mph corners out of Marshalltown on the Ottumwa road stay. Fixed 2026-11-23.
+- [x] (Found along the way) A sharp bend is called on the speed the truck will bring to it under cruise or the keeper, not the speed it has now (2026-11-23). Out of the Greensboro yard cruise was taking a truck at 32 up to 45 and the 30 mph bend 0.15 mile ahead was never called; the call now comes at about 26 mph, a quarter mile out. Whether cruise should brake for a called bend, and not only stop pushing, is a question for the owner.
+- [ ] (Found along the way) Some baked bends turn the wrong way: the road under them turns against the record by more than a quarter of its claim, often a lead-in fragment beside a real corner of the other direction (6 sharp and 21 moderate on dev, among them a 15 degree right on the Allentown to Trenton leg where the road turns 78 left). The road turn screen keeps them; the fix is a re-sweep of those corners, not a drop.
+- [ ] (Found along the way) Moderate bends (advisory 40 to 50) are not judged by the road turn screen; 77 of 1,029 on dev turn under a quarter of their claim. Judge them once the call and cruise effect of a moderate bend is checked on a drive.
+- [x] Newspaper driver app (2026-11-22): Driver apps and the Online menu read the weekly driver paper from orinks.net (`GET /api/freight-fate/news`), a section at a time. Hidden until the site publishes an issue: no row, line or setting mentions it while the game holds none. The fetch, the saved copy and the held issue are `crate::newspaper` and `ff_core::newspaper::PaperState`; the agent server's `status` reports it and `scenario` stages one from a file.
+- [ ] (Found along the way) When the paper launches with the 2.0 alpha, add its changelog bullet, manual section and ontology row in one commit (written in the project files, `newspaper/n5-launch.md`).
+- [ ] (Found along the way) A game that is offline, or has Online services off, keeps the newspaper issue it saved until it next fetches, so it can keep naming a driver who has since turned Profile sharing off. Online, opening the app fetches again once the saved issue is five minutes old, the length of the site's cached read.
+- [x] No more low bridge and weight limit calls (owner, 2026-11-22: they spammed the player about bridges a truck never meets). Routing already avoids anything a legal truck cannot pass, so every call ended "Your route clears it"; Joplin to Tulsa spoke up to 122 of them. The `corridor.restrictions` layer, its parser and the bake stay for a route that weighs the truck's own height and weight. The dispatch board help no longer promises restrictions in Route planning, which never listed them.
+- [x] Opt-in cloud resume (owner request): main-menu checks pick up clean, tracked careers from another device; changed local copies use the existing Cloud backup conflict choice. Off by default.
+- [x] Guest drivers (built 2026-11-07, merged to dev 2026-11-17): Drive online as a guest on the Online menu gets a word-list name from orinks.net and turns Profile sharing on; Guest name asks for a new one; guests are on the board only, so a profile, road journal, achievements and cloud backup stay account-only. An account with no driver yet takes the guest over when it connects. Needs the orinks.net guest routes live on the production site.
+- [x] Main voice (built 2026-11-17, owner request): Settings, Speech has a Main voice row above Driving event voice. Automatic stays the default; the player can pick any voice that can speak right now (a running screen reader, SAPI, Windows OneCore, Narrator while it runs, the built-in voice). The choice is saved as is and never rewritten: while the chosen voice cannot speak, the automatic pick speaks and the row says the voice is unavailable, and the health check binds it when it returns. When Driving event voice names the main voice, events go through the main voice and the event row reads "main voice"; the saved event voice is kept, so moving the main voice away brings the separate voice back. Hearken PR 74 (`main_backend_options`, the Narrator gate, the shared event voice).
+- [x] Outside ambience (built 2026-11-19, player request relayed by Orinks 2026-11-19): insects at dusk and night on warm nights (one recording; a second night's recording, alternating night by night, was dropped by Orinks's ear on 2026-11-20), birds at dawn and by day from freezing up, and a river under the truck at each OSM river crossing, held 6 real seconds past it. Heavy rain, storms, snow and ice are quiet. Each bed plays a clear copy on the driver's side and a muffled copy centred, crossfaded by the driver window's glass; the window, the scene and the water are state machines in `ff_core::sim::cab` and `sim::outside`. Replaces the old `ambient/night` bed. Sounds from OpenGameArt (CC0 and CC BY), prepared by `sound-test/outside_ambience.sh`.
+- [ ] (Found along the way) Outside ambience levels are first guesses for Orinks's ear: the beds' levels, the insects' window-up level at highway speed (about 4 dB over the road and engine at 65 mph in the 2 to 4 kHz band; Orinks heard it through the glass in a recording), and the river's level.
+- [x] Road seams (built 2026-11-19, Orinks asked the same evening; on the pavement layer 2026-11-20): a two-part thump at each seam, the steer axle and then the drive tandem a wheelbase (5.2 m, assumed) behind, so the gap widens as the truck slows. The layer decides where: full seams on jointed concrete, louder on fair and poor faulting, softer ones on asphalt over jointed concrete, none on asphalt or continuous concrete. Bridges and causeways from the layer have a heavier joint under all three axles, thinned for pacing. Where the layer reads nothing the stretches are still invented (`ff_core::sim::road_texture::RoadSurface::Invented`, drawn from the drive's road texture seed). Sounds are pitched cuts of the in-repo seam thump (`sound-test/road_seams.sh`). Detail: [November 20](#november-20-seams-and-joints-from-the-pavement-layer-found-along-the-way).
+- [ ] (Found along the way) Road seam levels (`SEAM_LEVEL`, `BRIDGE_JOINT_LEVEL`) are first guesses for Orinks's ear, and a recorded seam would replace the synthesized one if one turns up under a usable license. So are the faulting and overlay factors and the joint thinning numbers. The seam spacing is the real slab length, about 4.6 m (Orinks chose it by ear on 2026-11-20 over the first 14 to 18 m).
+- [x] Volume rows of their own (Orinks, 2026-11-22): Settings, Audio has Outside sounds volume (the birds, insects and rivers, which rode Weather sounds volume and still duck with it under speech) and Road surface volume (seams and bridge joints, which rode Gameplay cues volume and, like the cues, never duck). A settings file from before them starts each at the volume it split from.
+- [x] Grate deck hum (Orinks, 2026-11-22): on an open steel grate bridge deck the tires hum, pitched by speed (rate = speed over the loop's reference speed) on Road surface volume, never ducked, nothing spoken. Grate decks are read from the National Bridge Inventory; no reading means quiet. Route miles pass faster than the wheels turn, so the hum holds at least 3 real seconds. `ff_core::sim::road_texture::song::TireSong` is the state machine; the agent server's `status` reports it, `scenario` holds it with `tire_song`, and `start_at` finds `grating`. Sounds are synthesized in-repo (`sound-test/synth_road_song.py`).
+- [ ] (Found along the way) Grate hum level (`HUM.level`), hold (`HUM_MIN_S`) and pitch pick (grate a, 5 inch bars, raised 4 dB) are first guesses for Orinks's ear.
+- [ ] (Found along the way) `start_at grating` stages at highway speed, so the Main Street Bridge, 0.9 mile from Jacksonville, cannot be reached at 30 or 45 mph; drives at those speeds use Cape Fear Memorial.
+- [ ] (Found along the way) The 0 and 10 degree lines for birds and insects are assumptions, not sourced; regional and seasonal bird variety, lakes and the passenger window are not covered.
+- [ ] (Found along the way) The Speech voice row sets one installed voice for whichever bound voice lists voices first (the main voice, then the event voice), so the event voice's own installed voice cannot be chosen when both have lists, and a voice does not remember its own installed voice when the main voice changes.
+- [ ] (Found along the way) Hearken's own settings screen still offers only a built-in voice toggle, not the full main voice choice.
+- [ ] (Found along the way) The agent server's `status` tool presses the readout keys, and inside a settings menu those keys change rows: one drive of 2026-11-18 changed the event voice and the language that way.
+- [x] Road journal deliveries name their catalog keys (built 2026-11-22, for the orinks.net driver newspaper): payload version 2 adds the cargo, origin and destination keys and the trip's road conditions (weather kinds driven through, a chain law in force, work zones, open scales, clean inspections), tallied in `ff_core::sim::road_tally` and kept in the active-trip snapshot. The catalog export lists `cargoLabels`, `weatherKeys` and `weatherLabels`. Version 2 waits for the site's version 2 check to be live on orinks.net main, because the live site refuses fields it does not know.
+- [ ] (Found along the way) The agent server's `start_at` finder found no open scale on the six corridors tried on 2026-11-22 and no construction zone on Indianapolis to Columbus, so neither can be staged for a drive; the road tally's scale and work-zone counts are covered by an integration test only.
+- [ ] (Found along the way) Where the saved event voice is not on the machine, the voice standing in for it can be the built-in voice (Linux with Speech Dispatcher, a Mac without VoiceOver), so road events default to the built-in voice there.
+- [x] (Found along the way) Cruise in a low-speed zone pumped the brakes behind a slower car and ran the air down to the spring brakes (issue 520, a 1.9.5 log: twice in two minutes in a Waco work zone, behind a car doing 21 with the zone held at 30). The low-speed half matched the car only while the gap was inside a window priced from the truck's speed now, so its own brake shrank the window back past the car, it let go, throttled up and braked again: 34 applications and 125 psi to 40 in fifteen seconds on a bench. Highway work zones moved to adaptive cruise in 1.9.6, which follows the same car on one application, so that zone no longer does it; streets, facility approaches and merge lanes still did. Fixed 2026-11-15: once it starts following a slower vehicle it keeps following it until that vehicle speeds up past the zone's number or stops being the lead (`ff_core::sim::keeper_follow`; the agent server's `observe` reports it as "following traffic"). Bench: one application, 124 psi held.
+- [x] (Found along the way) The line a resumed drive opens with stayed partly English in every translation but Vietnamese (found in the 1.9.7 release review, 2026-11-21; in 1.9.6 too): "Press E to start the engine.", the parking brake pointer and, on the short line, "parking brake set". The truck's state was two or three holes side by side at the end of the line, and a translated line split them mid-sentence. Fixed 2026-11-21: the state is one hole in both lines, every catalog carries the new lines, and a test says the whole line in all eleven languages. The sentence "Simulated weather: ..." also said fallback weather in ten languages; it now says simulated weather.
+- [x] (Found along the way) Every catalog had entries filled with their own English, which `l10n-check --stats` counted as translated (2026-11-21): French said "fog", "rain" and "snow" in a weather report, Spanish left most weather alert names. Fixed 2026-11-21: about 1,030 of the 1,290 entries on the lists (where one language kept the English and at least six others translated it) are translated now, from weather and alert names to rank titles, fatigue states, controller buttons and the startup log. The rest are words that really are the same in that language (French "Garage", German "Status", Italian "Radio") and carry a `# same as English` comment. `l10n-check` now fails on an entry that equals its English while six or more other languages translate it, unless that comment is there.
+- [ ] (Found along the way) Lines built from English pieces stay partly English in every translation. A German drive on 2026-11-21 heard "Diese delivery geht vom letzten Haltepunkt aus weiter", "parcel loose" in the market watch and "Start auf a service road", and one line out of order ("Trotzdem beenden und 1183 Meilen. verlieren"). The drivers on duty and cloud save counts add "s are" or " is" to an English noun, which Chinese and Vietnamese cannot translate. Each needs the whole line as one template.
+- [ ] (Found along the way) The low-speed half of cruise still re-presses about six times in two minutes following a car at 21 down a 3 percent grade (air stays near 100 psi); adaptive cruise on the same bench re-presses twice.
+
+- [x] (Found along the way) Sound or the built-in voice stays off after a Bluetooth headset connects, disconnects or drops out (a player said on 2026-11-13 that issue 483 was back in 1.9.6; the report had no log). The device code was the same in 1.9.5 and 1.9.6, so the October fix had gaps, and 1.9.6 added one more. Game sound: the device was only reopened when it said it was gone, so a stream that ended on any other error, or stopped asking for sound with no error, stayed silent until restart. Built-in voice (new in 1.9.6): it has its own stream and only came back on a device at the same sample rate, so a headset at 44,100 Hz beside speakers at 48,000 muted it. Fixed 2026-11-13 in Hearken (orinks-games/hearken PR 69, pinned here): both streams count their own callbacks and reopen the default device after a lost-device error, after another error followed by half a second of silence, or after 2 seconds of silence, waiting 4, 8, then 16 seconds between tries on a device that stays silent; the voice follows the new device's rate. Staged on Linux by killing and restarting the sound service: silent before, back within half a second after. Not yet run on Windows with a headset.
+- [ ] (Found along the way) A Bluetooth check by ear on Windows, owed since the October fix for issue 483: with a headset connecting, disconnecting and walking out of range during a drive, game sound and the built-in voice both come back, and `game.log` shows the `audio:` and `Built-in voice:` lines for each change.
+- [ ] (Found along the way) A game started with no sound device stays silent for the session, and the built-in voice with it, even after a device appears: the first open is the only one that is not retried.
+- [x] Report a problem sends the game log ahead to orinks.net and opens the report form in the browser (owner, 2026-11-12: the in-game text box was "not great for entering text", and players asked to attach the log by hand rarely did). The row on the main menu posts `game.log` and `game.prev.log` to the site, which answers with a one-time page where the player writes what happened, adds an email address for a reply and unticks a log they would rather keep; the site emails the report. A run that never quit (a crash, a kill, a power cut) leaves a marker, and the next main menu asks once: Report it, Not now, or Stop asking after crashes (Settings, Problem reports has the switch). When orinks.net cannot be reached, or the browser will not open, the GitHub bug-report page opens as before with the line saying where the log is. Built on Hearken's problem-report crate; Wicket's gets the same through Hearken's own screens.
+- [x] Debris is taken, not stopped for (owner, 2026-11-09, after automatic braking took the truck from 65 to a near stop on I-43 for a strip of tire tread with the left lane held: "should I or the assists even brake for them?"). The catalog now says how each thing in the lane is taken. Small debris (tire debris, loose debris) is a heads-up with the road cue tone, "Tire debris. Left lane open.", about 8 seconds out: full lane keeping moves over, nothing brakes, cruise stays on, and with no lane open the truck drives over it with a thump and, at 55 or more, a 1 in 4 seeded roll for 1 to 2 percent damage. Big debris (ladder, lumber, mattress, boxes, tarp, tumbleweeds) keeps the hazard call; with no lane open automatic braking eases to 30 and the thing is taken for free at 30 or under, or struck above it for damage growing to the catalog's figure at 65 (8 for the ladder and lumber, 4 for the soft things), with the truck still rolling and cruise still armed. Rockfall, a spun-out car, the stopped vehicle, closures, traffic and crash scenes are unchanged. "It is still in your lane. Nearly stop." is gone in every case. Every debris strike speaks its damage (issue 533 reported damage with no line saying why). The agent server's new `hazard` tool fires any catalog hazard by name on the live drive, so each class can be driven instead of waited for.
+- [x] (Found along the way) A truck stopped at a facility gate could not dock with Facility stopping assistance off unless the parking brake was set (first player problem report, 2026-11-13, Fort Worth Cross-Dock: "I arrived at my destination, pressed enter but could not dock"). Enter did nothing there, though the manual says it accepts the arrival; the one line that names the parking brake was cut 4.5 seconds later by the "Still at" reminder; and a stopped truck heard nothing more. Fixed 2026-11-14: Enter or controller A accepts the arrival from a full stop at a delivery or pickup gate, a truck at rest with the brake off hears "Set the parking brake to dock" once per stop after 3 seconds of quiet (counted from the end of the stop line since the recorded drive of 2026-11-14, where a truck that stopped under that line heard the brake named twice back to back), the reminder waits its 10 seconds after the line that names the brake, and the speed limit key, the route key, the status screen and the pause menu's Trip status say what the gate is waiting for. The gate's stop is one state enum (`ff_core::sim::arrival_gate`), and the agent server's `status` reports it.
+- [x] (Found along the way) Three things left from issue 520 (2026-11-14). The brake fade badge went to the player 26 ms after they took the wheel back on drums the co-driver had heated; it is now earned only when the drums cross into fade with the player driving. A driver who switched the engine brake off for a town could not tell when the zone ended; a zone the driver was told about now says "End of no engine brake zone." on the way out, and what the driver has heard about a zone is one state enum (`ff_core::sim::jake_zone`) that the agent server's `status` reports. Taking the wheel back before a 10-hour rest is in starts the rest over, as the rule says it must be unbroken; the Take the wheel back help now says so.
+- [ ] (Found along the way) The dock at the end of an exit ramp, with Facility streets off, still opens on a full stop without going through the gate's state enum. Move it onto the enum so both arrivals share one rule.
+- [x] (Found along the way) Doubled and late lines the iPhone walk heard (2026-11-21), none phone only. Fixed 2026-11-22: "Air ready." is no longer followed at once by its own reminder, the engine start no longer says the air-ready step the first-run line says next, a line about reaching a rest area or scale is dropped once its menu opens, leaving Settings says "Settings saved." before the menu row, Not now on the online offer adds no line, Report a problem says "orinks.net could not be reached" in place of the raw error, and the agent sandbox's report goes nowhere instead of out through a proxy. The first-run walkthrough is one state enum (`ff_core::first_run`). The facility gate heads-up heard twice was an engine start cutting it mid-sentence and the cut line handed back, as the event voice is meant to do; left to finish, it is said once. Exit, planned stop, scale-first, gate, fuel range and live road report calls, the Navigation destination line and the stop details no longer end in "ahead".
+- [x] (Found along the way) An open scale was called three times in its first seconds: the stop callout ("I-84 Weigh Station in 4 miles. Open."), the scale notice with its earcon ("Open weigh station in 4.3 miles, ... All trucks must pull in.") and the exit signal ("Signal set for the I-84 Weigh Station exit, 4.3 miles."). Now the notice is the one call for an open scale (a planned scale keeps its callout, and a closed one keeps "Closed."), and a signal set within 15 seconds of a spoken notice says "Signal set for the scale exit." alone. On quiet and urgent only, where the notice is its earcon, the signal line stays whole.
 - [x] (Found along the way) Speed limits flip-flopped where the map has no posting (owner's Kenosha to Traverse City drive, 2026-11-04: 60, 70, 55 on the Tri-State in Lake County inside two minutes). An untagged stretch longer than four miles fell back to the open-road number, and 263 of them sat between two lower postings. Fixed 2026-11-05: a gap takes at most the higher posting around it when both are 55 or more, or both are 45 or more and the gap is at most 10 miles. Calibrated on the October profile itself: on tagged road between two postings of 55 or more, the stretch between was posted higher than both for most of its length 0.1% of the time over 5 miles and 1.9% over 40; with a 45 or 50 at one end, 5.1% over 10 miles and 13.4% over 40. A gap leaving a town limit under 45 still reads the open-road number. The state truck caps (California 55, Oregon 55, Arizona 65 and the rest) now bind in gaps and on legs with no profile; they used to apply to postings only.
-- [ ] (Found along the way) Kenosha and Milwaukee to Chicago leave I-94 just past the state line and run about 25 miles down US-41 (Skokie Highway, with signals) to Lake Cook Road, while the game still calls the road I-94; checked against OpenStreetMap 2026-11-05. The 55, 45, 55 and 50 heard there are US-41's real limits. Re-route both legs onto the Tri-State and re-read their limits, then check which other legs leave their named interstate the same way (the limit-artifact screen's off-route verdicts are a start).
+- [x] (Found along the way) Kenosha and Milwaukee to Chicago leave I-94 just past the state line and run about 25 miles down US-41 (Skokie Highway, with signals) to Lake Cook Road, while the game still calls the road I-94; checked against OpenStreetMap 2026-11-05. The 55, 45, 55 and 50 heard there are US-41's real limits. Re-route both legs onto the Tri-State and re-read their limits, then check which other legs leave their named interstate the same way (the limit-artifact screen's off-route verdicts are a start). Fixed 2026-11-05: both legs re-routed with `cargo tools reroute-leg` and rebuilt with `reroute-enrich` and the layer builders, from the OpenStreetMap planet of 2026-10-26; they now ride I-94 (the Tri-State, then the Edens and the Kennedy) into Chicago. The other legs that leave their named road are listed in the route audit of 2026-11-05.
+- [ ] (Found along the way) Toll events on the Tri-State: Kenosha and Milwaukee to Chicago now ride the Illinois Tollway and carry no toll events. Curate the plazas and truck rates.
+- [ ] (Found along the way) Dispatch detours around work zones, as a dispatcher would (owner, 2026-11-05). The router has no work-zone data and the game's zones are made during the drive, so this belongs at dispatch, against the game's own zone list. A player asked for the same thing on 2026-11-16, after a closed right lane cost them the only truck stop before their break ([November 16](#november-16-exits-inside-a-work-zone-release-gate)).
+- [ ] (Found along the way) Road Ranger Chicago dropped off Kenosha and Milwaukee to Chicago: it is 3.9 miles off the new route into downtown, past the 3-mile rule. Those legs end with no fuel stop near Chicago; find one on the Edens or the Kennedy.
+- [x] More traffic variety (owner, 2026-11-04: "we only have like three or four traffic items"): the freeway drew only car, box truck, semi and service vehicle, each with one loop. It now draws thirteen kinds (`FREEWAY_CLASSES`), adding SUV, pickup, minivan, sports car, motorcycle, RV, bus, tanker and car hauler, with the light, box truck and tractor-trailer shares unchanged, and the car, semi, pickup, SUV and motorcycle have two or three takes each, kept per vehicle. Thirteen new loops rendered with genny 0.2.0 (`sound-test/traffic_variety.json`). A tanker and a car hauler share the semi's governor and climb; the rest are ungoverned, as before. Waiting on the owner's listening pass.
+- [ ] (Found along the way) An RV and a coach bus run at car speed and climb like one: neither has a governor band or climb numbers yet. Give them one with the realistic-traffic speed work.
+- [ ] (Found along the way) Resuming cruise to a remembered 85 on a 12 percent downgrade with the automatic and a 21-ton load peaks 7 rpm past the over-rev line (2,317 against 2,310), and charges the over-rev wear. The resume test was written against a 15.6-ton load, and the new Chicago career's first load grew when the Chicago legs were re-routed (2026-11-09); the test now pins the old load. Check whether the automatic should upshift or the cruise should brake sooner with a heavy trailer.
+- [x] (Found along the way) Gary and South Bend to Chicago left I-90 for Cline Avenue around the Chicago Skyway, and Philadelphia, Harrisburg and Baltimore to Pittsburgh left the Pennsylvania Turnpike for US-30 near Breezewood and Bedford: the old truck router avoided tolls (route audit of 2026-11-05). Re-routed 2026-11-05 onto the toll roads, every layer rebuilt from the planet file of 2026-11-03, and the toll booths re-placed: the Skyway's 5-axle toll is read from its operator's table, and Harrisburg's and Baltimore's Turnpike tolls are pro-rated by miles from Philadelphia's estimate.
+- [ ] (Found along the way) Four legs store a straight line across a stretch of their road: Newark to Trenton (38 miles between miles 8 and 46, where the New Jersey Turnpike is), Portland to Salt Lake City (28 miles near mile 166), Knoxville to Atlanta (17 miles near mile 44) and Springfield to St. Louis (12 miles near mile 49). Curves, limits and exits there are read off a line that is not the road. The truck router puts each back on its interstate (69 to 96% of the miles); re-route them the same way.
+- [ ] (Found along the way) Five legs ride other roads for 5 to 16 miles beside their interstate: Charlotte to Knoxville (US-321 and US-221 Business near Hickory and Marion), Erie to Meadville (PA-98), Rapid City to Sioux Falls (SD-50), Paducah to Clarksville (US-60 and US-62) and Sacramento to Portland (OR-99). The truck router keeps 77 to 97% of each on the interstate. Erie to Meadville reads 0% on I-79 in the router's own report, which needs a look before re-routing it.
+- [ ] (Found along the way) Six Florida legs named I-95 ride Florida's Turnpike for about 13 miles (West Palm Beach, Port St. Lucie, Coral Springs and Jacksonville to Miami and Palm Bay). The route is a reasonable truck choice; the label is what is wrong. Name the road the legs drive, or split the highway name where they change roads.
+- [ ] (Found along the way) A whole-map run of the new layer builders (2026-11-05, dry run) would change most legs: lane counts and landmarks mostly by their source notes, villages by about 160 places, and low clearances from 118 legs to 543, mostly real posted bridges under 16 feet in the Northeast. Decide whether to apply it. The low clearances need no listening pass: the GPS no longer speaks them (2026-11-22).
+- [ ] (Found along the way) The terrain class reads at most 800 HPMS sections per leg, so a long leg is judged on whichever 800 the server returns first: Harrisburg to Pittsburgh across the Alleghenies reads level. Count every section in the leg's own corridor instead.
+- [x] (Found along the way) What the road is made of, and where it leaves the ground, is on the map (2026-11-20; the owner asked whether pavement data could make the planned road seams accurate). `cargo tools hpms-pavement` reads FHWA HPMS surface type and bridges, tunnels and causeways along every leg's archived road, each way; the road seams and bridge joints use it. Coverage and method: [November 20](#november-20-pavement-and-structures-from-hpms-found-along-the-way).
+- [x] (Found along the way) The road seams follow the pavement layer (2026-11-20): seams on jointed concrete by faulting class, softer ones on asphalt over jointed concrete, bridge joints at the ends of bridges and causeways of 0.05 mile and more, and the made-up stretches only where a leg has no reading. Detail: [November 20](#november-20-seams-and-joints-from-the-pavement-layer-found-along-the-way).
+- [x] (Found along the way) Chains broke on dry road under a chain law (player report, 2026-11-21: told to chain up under a cloudy sky, then the chains snapped and damaged the truck). A live Weather Service alert alone posted the law, a Winter Storm Watch included; putting chains on billed its 30 to 48 minutes to the simulated sky's change timer, which ended the snow during 18 to 38 percent of chain-ups (500 seeds each); and nothing said the law had lifted or the road was bare. Fixed 2026-11-21: a chain law follows the road. Detail: [November 21](#november-21-a-chain-law-follows-the-road-found-along-the-way).
+- [ ] (Found along the way) Tunnels do not quiet the birds and insects. At standard pacing a one-mile tunnel passes in under three seconds, shorter than the outside bed's three-second fade, so the bed would only dip. It needs a faster fade for tunnels, or a muffle like the closed window's.
+- [ ] (Found along the way) The Allegheny Mountain Tunnel on the Pennsylvania Turnpike has no structure row in HPMS 2020 (Blue Mountain, Kittatinny and Tuscarora do), so the pavement layer has no tunnel there.
+- [ ] (Found along the way) HPMS reports bridge-sized culverts as bridges, so the pavement layer's bridges include some culverts. The National Bridge Inventory could tell them apart.
+- [x] (Found along the way) Bridge decks and concrete build years are on the map (2026-11-22, for the tire whine on grooved concrete and the hum of steel grate decks the owner asked for). `cargo tools nbi-decks` reads each bridge's deck from the National Bridge Inventory; `hpms-pavement` reads build and improvement years onto concrete runs; ff-core answers whether a mile is open grating or grooved across the lane. Coverage and method: [November 22](#november-22-bridge-decks-and-concrete-build-years-found-along-the-way).
+- [ ] (Found along the way) Texas bridges on Austin to San Antonio sit 0.1 to 0.35 mi early in the pavement layer against the National Bridge Inventory, so their joints play early. See [November 22](#november-22-bridge-decks-and-concrete-build-years-found-along-the-way).
+- [ ] (Found along the way) A long structure that the National Bridge Inventory splits into several records (the Atchafalaya Basin Bridge, the Hood Canal Bridge) gets no deck, since no single record fits its length. Reading it piece by piece was looked at and left (2026-11-22): the Hood Canal Bridge's four records (1.486 mi together against the structure's 1.455) do fit as a sum, but their points do not mark a consistent end (the west half and a draw span section share the west end), so where each piece sits would be a guess; and on I-10 over Bayou Grosse Tete each piece has a twin for the other carriageway that no field tells apart. Reopen it if a source gives each record's extent.
+- [ ] (Found along the way) A state survey of groove practice (NCHRP Report 634) would replace the national tining years; it was unreachable from the cloud on 2026-11-22. Canada has no National Bridge Inventory, so Canadian bridges have no deck.
+- [ ] (Found along the way) Harrisburg to Pittsburgh still leaves the Turnpike for US-30 between about miles 87 and 100, near Bedford, after the re-route of 2026-11-05. HPMS has no surface for that stretch of US-30.
+- [ ] (Found along the way) California 99 near Bakersfield (miles 25 to 28 of Bakersfield to Los Angeles) has HPMS sections with no surface type, so the pavement layer is silent there.
+- [x] (Found along the way) Towns that no longer exist (owner, 2026-11-09: "Knife River, Montana"). The town checkpoints were named from the USGS place list, which keeps retired census names at the spot of the town that replaced them: Knife River was the 2010 census name for Savage, and the drive said both at mile 65.6 of Williston to Glendive. Fixed 2026-11-09: all 3,002 town checkpoints were checked against the 2024 Census place list and the USGS list, and the 12,017 village nodes against current OpenStreetMap. Knife River and Ore'q (a former Yurok village at Orick) are gone, West Side Highway (a road) is Lexington, Washington, Picnic Point-North Lynnwood (split for 2020) is North Lynnwood, Lysander New Community (deleted from OpenStreetMap) is gone, and three doubled Lacy Lakeview calls and four doubled Tri City calls are one each. `osm-villages` now refuses nodes tagged abandoned, disused, a ghost town or population 0, and treats a hyphen as a space when it checks a name is already spoken.
+- [ ] (Found along the way) Village landmarks still name places that are not towns: about 150 civil townships ("Brownstown Charter Township", "Pennsauken Township"), golf and retirement communities ("Herons Glen Golf and Country Club", "Shell Point Retirement Community") and planned-community neighbourhoods in The Woodlands. Decide whether a township is spoken, and drop the clubs.
+- [ ] (Found along the way) Landmarks name some protected areas a driver would not recognise as a place ("Grand Calumet River Area of Concern", "Business and Government Historic District"). OpenStreetMap's protect_class separates nature areas (1 to 6) from cultural and resource ones; filter on it.
 - [x] The event voice reports when it stops (owner, 2026-11-03): NVDA 2026.3 added `nvdaController_isSpeaking`, which Prism 0.18.3 already wraps; SAPI and OneCore answer too. Hearken's speech worker asks it, at most every 100 ms and only while a line could still be playing, and the pacer ends its length-based estimate when the voice reports silence, or holds it open while the voice is still talking. Game sounds stepping back for speech, the controller Back button's "anything speaking" check and the staleness budget all follow. Road lines also wait for it (owner, same day): while the voice reports it is talking, a queued road line is held by the game instead of stacked in the screen reader's queue; when it reports quiet, the most urgent held line still true is spoken, and chatter held past its 3-second budget, or a route line past 8 seconds, is dropped to message review (the owner's PC drive heard a work-zone easing line spoken 12 seconds late after a hazard brake, right before the game said it again). Interrupting lines and receipt-tracked lines never wait, and a queued critical line is never dropped: it goes after 6 seconds even if the voice never falls quiet. The exit countdown is kept the same way (owner's drive into Traverse City, 2026-11-04: the 2-mile and 1-mile calls, exit speed included, were dropped after 8 seconds), and a newer countdown call replaces one still waiting, carrying the exit speed forward. With both voices on the screen reader, the game asks the main voice, keeps asking once it has answered, and counts an info readout (Clock, Route) as speech: a road line raised during a readout waits for it, and the readout's time does not count against the line's budget. Older NVDA and JAWS keep the estimate and get every line at once. Waiting on a listening pass with a fast and a slow NVDA rate.
 - [x] Shorter record windows (owner, 2026-11-04): a citation counts for 30 game days, a serious violation or crash for 90, in reputation, the carrier's review, the insurance surcharge and the scale's screening; the CDL suspension ladder looks back 180. A game day is about one delivery, so the old year was several hundred loads for one ticket.
 - [x] Barrel strikes from before full lane keeping left closed lanes are forgiven once (owner, 2026-11-04): a player was cited when the assist held the truck in a coned-off lane. On the first load of a save written before the repair, each barrel strike the record still explains comes off (its citation, serious violation and entry), its fine is refunded, and a suspension it started is lifted. Saves carry no build stamp, so a strike the driver steered into is forgiven too. A strike older than the 60 kept entries cannot be found and stays.
 - [x] Alt+5 names the county (owner, 2026-11-05): a fifth one-fact location key after state, road, town and direction. The counties come from the Census Bureau's TIGER/Line 2021 county lines (the last vintage with Connecticut's counties rather than its planning regions) sampled every tenth of a mile along each leg's archived road, by `cargo tools census-counties`; every leg has them. On city streets the key names the county most of the city's legs start in.
 - [x] Live road reports are local (owner, 2026-11-05): a drive past Gary heard thirteen reports in ninety seconds, nearly all for ramps on other roads, because the game read every incident within 50 miles. A report is now spoken only when it is on the truck's road (the feed's road name must match the leg's highway, or a report with no road name must sit within a quarter mile of the road line), not signed for the other direction (Indiana's titles now give theirs), and within 10 miles ahead, nearest first, with its distance. A CARS title drops its road and mile-point range on the truck's own road. Replayed against Indiana's live feed for Chicago to Cleveland on 2026-11-05: three of the dozen reports along I-80 and I-94 near Gary were spoken.
+- [x] Tester snapshots build on each push to dev (owner, 2026-11-09, after the scheduled start kept landing seven hours late and the way msfs-blind-assist rebuilds its preview on every merge). A merge with a changelog entry publishes the day's snapshot about an hour and a quarter later; a second merge the same day replaces it, and the schedule stays as a once-a-night fallback that skips when the newest snapshot is already dev's head. The failed-run retry now rebuilds from dev's copy of the workflow.
+- [x] Snapshot notes are the change list alone (owner, 2026-11-09): the Summary of each entry's lead sentence, added 2026-10-25, read every change twice once a busy day put twelve entries in one snapshot. Stable releases keep their hand-written Highlights.
+- [x] The snapshot retry is a job inside the build run (owner, 2026-11-12: "why is the retry nightly run skipping every hour?"). As its own workflow it started after every completed build, so each push build left a skipped Retry row, and a burst of nine merges on the night of 2026-11-11 left nine retries sleeping 45 minutes for builds a newer push had already cancelled. Now it exists only when a job in the run failed or timed out; the separate workflow is deleted. Removed 2026-11-27 with the six-job builds: a failed build is rebuilt by the nightly fallback or by hand.
+- [x] The builds workflow is six jobs (owner, 2026-11-27: "why does the Freight Fate builds workflow have so many jobs?"): Prepare, one Build per platform, Release, down from 26. The tests left the release path for a nightly and on-request Tests workflow that nothing waits on; the seven-distribution boot checks run inside each Linux build; each build compiles ff-core once; the alpha branch keeps build caches.
+- [ ] (Found along the way) `main` needs the six-job `build-career-1.9.yml` and the new `tests.yml`: until it has them, the scheduled fallback fails its stale-copy check, and the Tests workflow can be neither scheduled nor run by hand (GitHub lists a workflow only once the default branch has it).
+- [x] (Found along the way) The scheduled snapshot of 2026-11-09 failed on a dispatch test ("one of the small towns relays a load off an empty board"); the retry an hour later passed on the same commit. Pinned 2026-11-14: a new career's freight market is seeded at random, and about one seed in two thousand (3 of 6,000 scanned) leaves none of the five towns a relay that fits a rookie's deadhead rule. The tests now run on a fixed market from Sherman.
 - [ ] (Found along the way) Live road reports for the whole route in route planning, so a closure 80 miles out can be weighed before the load is taken.
 - [ ] (Found along the way) Live road reports place a report on the leg's route points, about 25 miles apart, so a named report can be matched up to 2 miles off the line and its distance is off by about as much. Loading the fine road line (`world_data/us/geometry`, about 200 points a leg, today read only by the map tools) would tighten both, and let a report that names no road be matched.
 - [x] (Found along the way) After a hazard stop in a work-zone approach, cruise coming back said "Construction zone ahead, cruise easing to 55" and "to 45" a second time for the same zone (owner's NVDA drives, 2026-11-03, I-84 and WI-29), about 9 to 12 seconds after "Cruise resuming", once cruise's target climbed back past the zone's numbers. Fixed 2026-11-04: the zone cruise is slowing for, and what it said about it, outlast a stopped cruise session, and the resume line counts as saying the cap. The agent drive on WI-29 found the same repeat after braking cruise off and setting it again at a crawl; that is fixed too. A zone is news again once the truck is past it.
@@ -55,7 +168,7 @@ bookmarks usable.
 - [x] (Found along the way) Rest areas listed once per carriageway were offered to drivers on both sides (owner's drive, 2026-11-04, I-43 north from Sheboygan: "Rest Area #52 in 5 miles", then "Rest Area #51 in 4 miles", the southbound one). The truck-parking inventory names each one's bound; the import stored them as serving both directions. Fixed 2026-11-04 at load: a rest area whose record names its bound serves the direction the leg runs on that bound, read from the route line near the stop and over the whole leg. 88 of the 92 such records now serve one side.
 - [ ] (Found along the way) Four rest areas named for one bound still serve both directions because the route line near them and the leg disagree: Big Cypress on I-75, Thompson Hill and Culkin on I-35 out of Duluth, and Nash County on I-95. A denser route line, or the inventory's own coordinates, would settle them.
 - [ ] (Found along the way) With a voice that cannot report (NVDA before 2026.3, JAWS), a road line cut by a readout still queues behind it, and the pacer counts the readout's time as the line playing, so a Brake line soon after can still drop it as mostly heard. The fix needs the readout's length in Hearken's pacer.
-- [ ] (Found along the way) The cruise dial speaks every step while held ("cruise target 57, 58, 59, 60") several times a second (owner's NVDA drive, 2026-11-03).
+- [x] (Found along the way) The cruise dial speaks every step while held ("cruise target 57, 58, 59, 60") several times a second (owner's NVDA drive, 2026-11-03). Won't do (owner, 2026-11-14): each press answering as it lands, cutting the last, is how the dial should sound.
 
 - [x] YouTube links in personal playlists (owner, 2026-10-30): a playlist entry that is a YouTube page, livestream or video, plays through a yt-dlp the player installs (Playlists folder first, then the PATH; Homebrew's folders on a Mac). Not shipped with the game: size, upkeep and YouTube's terms. The shared station list and the site's suggestion form still take only real streams. Each fresh tune asks yt-dlp for the address, kept until ten minutes before its own expiry. A playlist that will not play because yt-dlp is missing says so.
 
@@ -273,12 +386,14 @@ bookmarks usable.
       favorite is not counted as the strongest signal here when another
       station fades out. The Tab Radio screen's favorites count opens the
       same favorites list as the Radio app (Orinks, 2026-10-13).
+      Saving a station no longer changes the order of an active dial sweep (#825).
+      Radio status announces favorite membership; O saves and Shift+O removes (#897).
 - [x] Call dispatch, a 2.0 teaser for 1.9.4 (owner, 2026-10-10): the pause
       menu offers Call dispatch while the truck is stopped, with local answers
       about the delivery window, hours, the road ahead, truck trouble (which
       can authorize the roadside mechanic) and load trouble. Ported unchanged
       from `feat/career-2.0` (`7da21287`); routing calls to a remote
-      dispatcher stays 2.0 work.
+      dispatcher stays 2.0 work. The call menu has a Back row (#823).
 - [x] Traffic sounds (owner, 2026-10-08: "the sounds aren't synced with the
       NPC traffic"): the three nearest NPC vehicles each run a steady class
       loop whose level, pan and pitch are set every frame from where the
@@ -754,6 +869,21 @@ into the release gate. Details stay in the linked dated sections, marked
 Everything found before 2026-09-25 moved to
 [2.0](#found-along-the-way-in-19-moved-to-20) that day.
 
+- [ ] (Found along the way) The Vietnamese full `Date: June 29, summer` line keeps `June` in English; standalone `June` is translated.
+- [x] (Found along the way) Confirmed Windows shutdown, restart and sign-out clear the crash marker with a 500 ms cleanup wait. Queries and cancelled session ends keep it. The window callback does not save careers or wait for cloud services; saves remain at normal checkpoints.
+- [x] (Found along the way) Fatigue bands and the nod-off are state
+      machines saved with the trip: a quiet first yawn at 40, the band in
+      the readouts, no repeated drowsy line after a small lift
+      ([fatigue redesign](#november-13-fatigue-bands-and-the-nod-off-found-along-the-way),
+      PR 1 of `docs/fatigue-design.md`).
+- [x] (Found along the way) On-duty time builds fatigue, sleep clears it
+      by the hour, coffee and energy drinks lend a lift they take back, and
+      the job details and departure line say how much of a run falls at
+      night (PR 2 of `docs/fatigue-design.md`, parts 2, 3 and 5).
+- [x] (Found along the way) Tired work is slow work, an officer orders a
+      severely fatigued driver out of service, and a drowsy driver can call
+      dispatch to move the appointment (PR 3 of `docs/fatigue-design.md`,
+      parts 4, 6 and 7).
 - [x] (Found along the way) Traffic runs at a share of the posted limit,
       towns included; a slow call means the truck is gaining on the vehicle;
       freeway traffic turns off at interchanges (owner, 2026-11-04), and
@@ -773,14 +903,18 @@ Everything found before 2026-09-25 moved to
 - [x] (Found along the way) The chain control cited a truck that facility
       stopping assistance was braking into the chain-up area to chain up
       (issue #502, 2026-10-25). It now leaves that truck alone.
-- [ ] (Found along the way) A Driving hints setting, on by default, that
+- [x] (Found along the way) A Driving hints setting, on by default, that
       drops every "Press X to ..." sentence from driving lines (owner,
       2026-10-25; after 1.9.5). The key hints retire after three presses by
       the player, so with All assists signaling for them they never retire.
-- [ ] (Found along the way) A continue-onto street cue is named twice in
+      Shipped in Settings, Speech (2026-11-08): off retires every hint at
+      once, and the pull-over, stall, repair, missed-exit and air lines
+      drop their key. Driving school and the first run still teach keys.
+- [x] (Found along the way) A continue-onto street cue is named twice in
       a few seconds: "In a quarter mile, continue onto Columbus Road" and
       then "Continue onto Columbus Road, then 1 mile on it" (Cleveland
-      agent drive, 2026-10-25).
+      agent drive, 2026-10-25). A street that only changes name now gets
+      the one call at the join (2026-11-08).
 - [ ] (Found along the way) Quitting from the title menu on Windows takes
       about 2.2 seconds after the last shutdown line, where an agent
       server quit_game takes 0.14 (owner, 2026-10-25). Ending the process
@@ -838,6 +972,11 @@ Everything found before 2026-09-25 moved to
       release has no manifests and its builds do not update themselves.
 - [x] Stable versions are three-part for the engine updater (owner rule
       2026-10-30): a hotfix of 1.9.5 is 1.9.6, not 1.9.5.1.
+- [x] (Found along the way) Windows updates survive a briefly locked file
+      (issue 575): the install script waits for the old program to be
+      free and retries locked files, the next start no longer fails to
+      put a stopped install back, and the script's steps land in game.log
+      (Hearken PR 54).
 - [ ] (Found along the way) Port a deleted Python data tool into `ff-tools`
       when a data refresh needs it (October 22 section).
       [October 22 audit](#october-22-repository-size-and-security-audit)
@@ -1062,12 +1201,14 @@ Everything found before 2026-09-25 moved to
       to about 0.5 dB at the top settings.
 - [ ] (Found along the way) Hearken follow-ups from the M6 review: poll the
       default output device on macOS and swap the backend when it changes;
-      let the engine bands' gain go above 1.0 (or rescale them); set the
-      iOS `AVAudioSession` category to Playback before Kira opens (cpal
-      0.18 sets none, so under the default SoloAmbient the ring/silent
-      switch would mute the game; unverified on a device) and run
+      let the engine bands' gain go above 1.0 (or rescale them); run
       `ios-build.yml` on the ported tree; consider bundling `libasound` in
-      the AppImage.
+      the AppImage. The iOS `AVAudioSession` category is now set to
+      Playback by the game (`ios/ff_lifecycle.m`) before Kira opens; it
+      could move into Hearken with a call to reopen the device at once, so
+      the sound comes back after an interruption that cpal does not resume
+      itself (one with no "should resume") without waiting for the
+      device watcher's stall check, which can take up to 16 s.
 - [ ] (Found along the way) Before release, run
       `test_hearken_music_never_loops_catalog_tracks` with `music.pak`
       present: no M6 run had the pack, so no shipped catalog track has been
@@ -1411,7 +1552,7 @@ Everything found before 2026-09-25 moved to
       through Prism's VoiceOver backend, controllers through SDL, touch and
       VoiceOver gestures as key presses, and F2 or a three-finger tap for a
       spoken list of driving commands. `tools/build_ios.py` packages it;
-      `docs/ios.md` has the gestures (2026-09-29).
+      `docs/ios/README.md` has the gestures (2026-09-29).
 - [x] iOS 27 launch: the app declares a scene lifecycle and puts SDL2's
       windows on its window scene, since iOS 27 stops an app built with its
       SDK at launch without one (2026-10-22). Moving to SDL3, which has
@@ -1421,6 +1562,11 @@ Everything found before 2026-09-25 moved to
       touch surface are answered at once and a menu swipe no longer beeps
       and speaks about 250 ms late (verified on an iPhone 18 Pro, iOS 27.2,
       2026-10-30).
+- [x] iOS field review: VoiceOver uses the native field, named for its purpose, to
+      review and edit at the cursor without submitting. The Freight Fate
+      control is absent while the native field is open.
+- [x] First-day briefing cues on iOS and Android name Back and the two-finger
+      scrub, then point to Quit to main menu after returning to the terminal.
 - [x] iOS sideload packaging: `cargo tools build-ios --sideload` builds a device
       IPA without an Apple certificate or provisioning profile, ready for
       re-signing in a sideloading tool; the signed `--device --ipa` path is
@@ -1429,6 +1575,223 @@ Everything found before 2026-09-25 moved to
       Settings, Gameplay, Controls, Touch gestures: a second finger while holding a
       pedal (cruise, shifts, parking brake, engine), plus tap for speed,
       swipes for the cruise target, magic tap to pause (2026-09-29).
+- [x] iOS wheel fixes, step 1 of the iPhone gesture plan (2026-11-16):
+      every screen reports a touch mode (`TouchMode` in `ff-core`) and one
+      route table maps each gesture per mode, so a Driving School lesson is
+      the wheel too. With cruise off, flick up turns cruise on and flick
+      down does nothing; a two-finger turn left stops the engine only under
+      `touch_parking_brake_mph`; double tap answers the road (`RoadOffer`:
+      exit, pull-over, arrival); two-finger tap stops speech everywhere and
+      the Status menu is the first row of the three-finger tap list; exit
+      prompts on touch say "Double tap to signal", and the exit hint follows
+      the device mid-drive. The agent server's
+      `gesture` tool sends gestures by name, and `status` reports the touch
+      mode and road offer. Nothing was tried on a phone.
+- [x] iOS menus like VoiceOver, step 2 of the iPhone gesture plan
+      (2026-11-16): in a menu, flick right and left move and flick up and
+      down change a value (VoiceOver's adjustable swipes still move, for
+      direct touch off); a tap reads the focused row again; the two-finger
+      double tap resumes from the pause menu and does nothing in other menus
+      or name fields; a tap, magic tap and the message flicks no longer type
+      into a name field; a three-finger tap reads the route picker's weather;
+      the three-finger hold is gone; the touch surface recognises the
+      two-finger scrub itself, and the message flicks wait for it to fail.
+      Menu help, row help and prompts that named keys have touch sentences
+      (`MenuCore::with_touch_help`, `MenuItem::touch_help`), picked when
+      spoken. The scrub and the message flicks after it are untested on a
+      phone.
+- [x] iOS driving command list in groups and a touch clutch, step 3 of the
+      iPhone gesture plan (2026-11-16): F2, the controller's Driving commands
+      row and the three-finger tap open the same eleven-row list in a fixed
+      order, Status menu first, with seven groups that open in place and
+      return to their own row. Radio volume and Radio category change in
+      place. A manual shift asked for by touch works the clutch itself
+      (`ff_core::sim::touch_clutch::TouchClutch`, reported by `status`), and
+      the touch engine start after a stall in gear takes neutral first.
+      Nothing was tried on a phone.
+- [x] iOS prompts at the wheel, step 4 of the iPhone gesture plan
+      (2026-11-16): every driving, rest and stop prompt that named a control
+      has its own touch sentence ("Turn two fingers right to restart.",
+      "Double tap to signal, then stop on the shoulder."), picked when the
+      line is built; the parking brake prompts say gas releases it; a
+      command with no gesture is named by its group on the three-finger tap
+      list (`GameContext::touch_instruction`). The brake-hold tap and double
+      tap default to Nothing. Driving School lessons and the How to play
+      pages keep their wording. Nothing was tried on a phone.
+- [x] iOS manual drops to neutral, step 5 of the iPhone gesture plan
+      (2026-11-17): on touch, where a manual in fourth or taller would lug
+      toward a stall, the gearbox takes neutral, brake or no brake
+      (`TruckState::lug_to_neutral`, `TouchClutch::Neutral` in `status`),
+      and says "Neutral." with the gear sentence until three touch shifts
+      out of neutral retire it; a touch flick up from neutral takes the
+      lowest gear the road speed does not over-rev. Keyboard and controller
+      manuals still stall at the lift and take first. Nothing was tried on a
+      phone.
+- [x] iOS swipe length, step 6 of the iPhone gesture plan (2026-11-17):
+      while Practice gestures is open, the touch surface reports how far
+      each one-finger hold travelled as it lifts, and practice reads a swipe
+      down's length with where the deep swipe starts ("Length 64. The deep
+      swipe starts at 90.", "Deep swipe. Length 112."). Touch gestures has a
+      "Deep swipe starts at" row, 60 to 180 points in tens; the settings
+      file keeps `touch_deep_swipe_factor`. Nothing was tried on a phone.
+- [x] A cloud run can play as an iPhone (2026-11-22, the iPhone whole-game
+      pass, task 1): "this is a phone" is a run-time fact
+      (`freight_fate::device`), and the agent server's `scenario` takes
+      `phone: true`, so the phone's menus, rows and help can be walked
+      where no phone build compiles. The input prompts name (keyboard,
+      controller or touch) is one machine, `ff_core::input_device`, and
+      `status` reports it on an INPUT line. The walk's findings are in the
+      project's `ios-ui-pass/findings.md`.
+- [x] iPhone tilt steering (2026-11-22, the whole-game iPhone pass):
+      Touch gestures has a Tilt steering switch, off by default, and a "Tilt
+      for full steering" row (15 to 45 degrees in fives, 30 by default).
+      On, tilting the phone steers where the controller's left stick does:
+      one lane per tilt past half way with lane keeping on full, in
+      proportion with it off or partial, with a 4 degree dead zone. Level is
+      the pose when the drive starts or resumes, or when "Set tilt level"
+      (Truck group of the driving command list, any gesture slot) asks. The
+      screen stops rotating at the wheel while it is on. The accelerometer
+      comes through SDL's sensor API on iPhone and Android; the decisions
+      are two `ff-core` machines (`sim::tilt_steering`, `sim::lane_push`),
+      and the agent server's `tilt` tool stands in for the sensor. Driven
+      by agent only; nothing was tried on a phone.
+- [x] Tilt dead zone and a steeper full tilt (2026-11-25, a player's
+      request): Touch gestures has a "Tilt dead zone" row under "Tilt for
+      full steering" (2 to 12 degrees in twos, 4 by default), and full
+      steering now goes to 60 degrees; the defaults stay 30 and 4. A
+      player who cannot hold the phone steady found that at 30 a slight
+      movement changed lanes. Driven on a Pixel 10 Pro: at 60 with a dead
+      zone of 12 the truck changed lanes only on purpose. The phone help's
+      Steering and curves page says which rows to raise.
+- [x] Settings, Online and the name field on a phone (2026-11-22, the
+      whole-game iPhone pass, brief 5): Controls lists the keyboard rows
+      only while a hardware keyboard is connected and the controller rows
+      only while a controller is (the Controller row stays while support is
+      off), puts Touch gestures first, and follows a keyboard or pad coming
+      and going with the focused row kept. Online has no Discord row on a
+      phone. Settings help that named keys has a touch sentence; help on a
+      phone says "this device", not "computer", and leaves out version 1.8
+      and the update channel. The Touch gestures command picker uses the
+      driving command list's groups, and its gesture rows share the
+      screen's help. Help in a name field reads its opening line again.
+      Driven by agent only; nothing was tried on a phone.
+- [ ] (Found along the way) A controller on a phone: the Controls rows
+      that need one could not be staged through the agent server, which
+      has no controller; a test covers them. Worth one pass with a real
+      pad on an iPhone.
+- [ ] (Found along the way) Tilt steering on a real iPhone: which way is
+      left, whether 30 degrees feels right, whether the screen stays put at
+      the wheel and turns again in menus (the lock goes through SDL's
+      orientation hint and `ios/ff_orientation.m`), and tilt with VoiceOver
+      on.
+- [x] Tilt steering on Android (2026-11-24): SDL's sensor module is built
+      again (a stand-in header replaces the `ALooper_pollAll` that NDK r27
+      and later refuse), and the activity holds the screen's orientation
+      while tilt is at the wheel, putting back SDL's request when it ends
+      (SDL reads its orientation hint only when the window is made). Driven
+      on a Pixel 10 Pro: it steers the right way and the screen stays put
+      during the drive.
+- [x] Second layer bumper (2026-11-18, a player's request): Settings,
+      Gameplay, Controls swaps the bumpers, so the left bumper holds the
+      second layer and the right bumper is the clutch. The pad's presses
+      are swapped as they arrive, each keeping its role until released, and
+      the game's own control names and fixed instructions name the swapped
+      bumpers (`controller::bumpers`); finished lines, and the names in
+      them, are never rewritten. With the default layout every line keeps
+      its translation.
+- [ ] (Found along the way) Translate the swapped bumper lines: with
+      Second layer bumper on left, the instructions that name a bumper are
+      new catalog entries (some in `lang/extra.pot`), spoken in English
+      until each language translates them.
+- [x] (Found along the way) iPhone gesture plan step 7: the gesture
+      recogniser moved into `ff-core` (`ff_core::touch`), and iPhone and
+      iPad can read raw fingers with it, the one Android uses, behind the
+      last row of Touch gestures, "New gesture reading", off by default
+      (2026-11-22). The agent server's `fingers` tool drives it, and the
+      differences found against `ff_touch.m` are in `docs/ios/README.md`.
+- [ ] (Found along the way) Once Orinks has played New gesture reading on
+      a phone: delete the native recognisers in `ff_touch.m` and the row,
+      so both phones read gestures one way.
+- [ ] (Found along the way) The default deep swipe still waits on swipe
+      lengths measured on a phone (Practice gestures reads them).
+- [x] Freight Fate builds for Android phones, Android 14 or newer
+      (2026-11-18): the same Rust game under SDL2's Android backend, speech
+      through Prism's Android text to speech, and the iPhone's gestures
+      recognised from SDL's finger events with the same settings and
+      haptics. `cargo tools build-android` packages a signed APK without
+      Gradle; `docs/android/README.md` has the rest. TalkBack has to be
+      suspended while playing (Android has no direct touch), and the game says
+      so through TalkBack. Settings, Speech browses voices by engine, then
+      language, then voice. Played on one phone: menus, speech, sound and
+      music, a delivery, cloud restore and the orinks.net link.
+- [ ] (Found along the way) Android: the game compiles its own copy of
+      Prism's Android text to speech voice, which centres rate and pitch on
+      the voice's normal values (Prism 0.1.6's 50% pitch spoke at 2.1 times
+      normal) and lists every installed engine's voices. Drop the copy once
+      Prism does both; the build refuses a Prism whose file has changed.
+- [ ] (Found along the way) Android controllers (a DualSense Edge, 2026-11-18):
+      menus, driving and rumble work over USB and Bluetooth.
+      SDL 2.26's HIDAPI manager registered its receivers without the
+      exported flag and asked for USB permission with an implicit mutable
+      PendingIntent, both refused by Android 14, so HIDAPI was off; the game
+      now compiles a corrected copy (`crates/freight-fate-android/sdl`).
+      SDL 2.26 cannot rumble a Bluetooth controller on Android, so the game
+      rumbles it through Android's VibratorManager, on every connected
+      controller with motors.
+- [x] (Found along the way) Android: a DualSense on a USB cable is also a
+      four-channel sound card (headphones on the first two, the haptic
+      motors on the last two), and Android copied mono speech into all
+      four, so the motors buzzed under every line. While a controller's
+      sound output is connected, each line is now synthesized and streamed
+      to an `AudioTrack` on the controller, the voice in the front pair and
+      silence in the motor pair (`SpeechRoute`, from the file-and-AudioTrack
+      idea in review of PR 672). Stereo game sound never reached the
+      motors. Played on a Pixel 10 Pro with a DualSense Edge, 2026-11-18:
+      a whole trip on the cable with no buzz; where each line played is
+      logged to `logs/speech-route.log`.
+- [ ] (Found along the way) Android: Settings has no Problem reports
+      category. The iPhone has one now; Android keeps it off until a
+      report has been sent from a phone and the log screen suits a log in
+      the app's private storage.
+- [x] Leaving a phone app at the wheel pauses the drive, and the
+      background saves the drive where it is, so the system ending the app
+      loses nothing (iPhone, 2026-11-22). Coming back reads the screen
+      again; a call, an alarm or headphones out pause the drive too.
+- [ ] (Found along the way) Android: the same save is in, but SDL2 holds
+      the game's thread while Android has it paused (its block-on-pause
+      default), so the four app events
+      reach the loop only on the way back, after the moment Android could
+      have ended the app. A real save on pause needs SDL's event filter
+      (which runs on Android's own thread) to hand the save to the loop and
+      wait for it, within Android's limit.
+- [ ] (Found along the way) Android: the TalkBack reminder is English only;
+      it is sent from the activity, outside the game's translations.
+- [ ] (Found along the way) Android: strokes that start at a screen edge
+      can be taken by the system's back and home gestures. The activity
+      could exclude the side edges (`setSystemGestureExclusionRects`); the
+      home gesture cannot be excluded.
+- [ ] (Found along the way) Android: the orinks.net sign-in is an
+      owner-only file in the app's private storage, since the `keyring`
+      crate has no Android backend (its in-memory fallback forgot the
+      sign-in at every launch). Android Keystore encryption would be
+      stronger. HTTPS checks certificates against the bundled WebPKI roots,
+      not the phone's store, because the platform verifier needs extra
+      Android setup.
+- [ ] (Found along the way) Android: only 64-bit ARM is built; 32-bit
+      phones and x86 Chromebooks are untried.
+- [ ] (Found along the way) Cleanup: menu intro help is spoken only when a
+      menu has no rows, and on job and stop details, which lead with it. The
+      help key and gesture keep reading the row's own help. The keyboard
+      intro strings that are never spoken can be deleted; touch ones were
+      added only where they are heard.
+- [ ] (Found along the way) Keys on menu screens no gesture reaches: the
+      message category jumps ([ and ]), the first and last message (Control
+      Comma and Period), copying the message in review (Control C), and
+      first-letter jumps.
+- [ ] (Found along the way) Touch prompt rewrite: the parking brake prompts
+      name the brake-hold tap, though gas already releases the brake and a
+      deep swipe at a stop sets it. Once the prompts say so, the brake-hold
+      tap and double tap can default to nothing.
 - [ ] (Found along the way) The iOS second-finger gestures (hold a pedal,
       then tap, double tap or swipe with another finger) need a pass on real
       hardware: the Simulator's touch replay lifts both fingers together, so
@@ -1449,8 +1812,9 @@ Everything found before 2026-09-25 moved to
       module; it could not land here once speech moved (2026-10-20).
 - [ ] iOS runs from TestFlight on a real iPhone (2026-10-03) but still
       needs a real controller, Hearken sound on hardware (no iOS build of
-      the Hearken-based tree has run yet, and the audio session category
-      is still unset; see the M6 follow-ups), and VoiceOver's scrub and
+      the Hearken-based tree has run yet; the audio session category is
+      Playback since 2026-11-22 and wants the silent switch tried on a
+      device), and VoiceOver's scrub and
       on-screen-keyboard typing on hardware. For the App Store: a real app
       icon (TestFlight has a placeholder), a privacy manifest, and a title
       screen or review note for the blank game screen.
@@ -1464,6 +1828,8 @@ Everything found before 2026-09-25 moved to
 - [ ] (Found along the way) From 1.9.5 to the 2.0 nightlies: the 1.9.6
       list, the switch rule and the one-channel rule, agreed by the owner
       2026-10-26 ([October 26](#october-26-the-road-to-the-20-nightlies-found-along-the-way)).
+      The 1.9.7 gate and what stands before the 2.0 beta, 2026-11-14
+      ([November 14](#november-14-the-road-to-197-and-the-20-beta-found-along-the-way)).
 - [ ] (Found along the way) The speed keeper trails a posted drop on a
       street: 38 in a 30 on North Arnold Boulevard before "easing to 30"
       (Abilene departure drive, 2026-10-26).
@@ -3748,6 +4114,94 @@ and the ramp lights were already the truck's.
       through the cruise. Rare on All assists, where the speed keeper arms
       the cruise.
 
+### November 13 fatigue bands and the nod-off (Found along the way)
+
+PR 1 of the fatigue redesign (`docs/fatigue-design.md`, approved by the
+owner 2026-11-11) built the bands and the nod-off with no new costs. PR 2
+(2026-11-13) added parts 2, 3 and 5, and PR 3 (2026-11-13) parts 4, 6
+and 7.
+
+- [x] (Found along the way) **Four fatigue bands.** Rested, worn, drowsy
+      and severe, entered at 40, 60 and 80 and left only 5 points under
+      the entry. Entering worn plays one quiet yawn and says nothing;
+      drowsy and severe keep their sound and line. A jump over several
+      bands gives only the cue of the band landed in. The Tab status
+      screens name the band with the number from worn up.
+- [x] (Found along the way) **The nod-off is one machine** (awake,
+      nodding, recovering, and the misses toward the forced stop), and
+      every other demand on the driver waits on it in one place. It and
+      the band are saved with the trip, so a resume no longer resets the
+      count and the misses or replays a band cue. The agent server's
+      `status` reports `alertness`, `nod` and `nod_misses`; `scenario`
+      takes `fatigue`, and a `nod` tool opens a nod on the live drive.
+- [x] (Found along the way) The city terminal judged "slept before it got
+      bad" at 70 and a rest stop at 80, for the same achievement. Both
+      now use the severe band.
+- [x] (Found along the way) The night-hours line on the job details and
+      the departure line (design part 3): "About 4 hours of night
+      driving.", leaving now and driving straight through on the local
+      clock, nothing for a daytime run. Job details carry it with hours of
+      service off too, where it is the one planning line left.
+- [x] (Found along the way) On-duty time that is not driving builds
+      fatigue at a third of the driving rate (part 2): stopped at the
+      wheel, and every on-duty block at a stop, a dock, a scale, an
+      inspection, a repair or chain work, on the road and in town. The
+      third is assumed tuning.
+- [x] (Found along the way) Rest by the hour, and stimulants as a loan
+      that comes back when it wears off (part 5). Proper sleep and the
+      co-driver's bunk take 8 points an hour, poor sleep 5 down to 30. The
+      coffee break and the energy drink and five-cent coffee lend their
+      lift for two hours (the drinks, their buff's time); a second one
+      before then lifts nothing. The loan rides in the save's buff list,
+      so cloud backups need no new field. Both rates are assumed tuning.
+      A lift that wears off during a sleep comes back silently, since the
+      rest result reads the fatigue; one that wears off in any other stop,
+      or in the loop back after driving past the receiver, comes back on
+      the first moment at the wheel with its line, which waits out a busy
+      voice and is heard before the band cue it causes (agent playtest,
+      2026-11-13).
+- [ ] (Found along the way) Tune the on-duty rate and the sleep rates
+      against real careers after the owner's listening pass (design
+      "Tradeoffs").
+- [x] (Found along the way) Tired work is slow work (part 4): fueling,
+      the walk-around (on the road and at the terminal), chain install,
+      removal, repair and tightening, and pulling into a stop, a pickup or
+      a dock take 10, 25 or 50 percent longer at worn, drowsy and severe
+      (5, 12 and 25 with relaxed pacing), rounded to the minute. Every row,
+      help line and result line that reads those minutes reads the longer
+      figure; the fuel row's help now reads its minutes. Docks, mechanics,
+      shops, officers, scale wave-throughs and buying a chain set keep
+      their times.
+- [x] (Found along the way) Owner listening fixes: repeated energy drinks
+      explain that there is no additional lift; terminal fueling uses the
+      same fatigue slowdown as roadside fueling, including partial fills.
+- [x] (Found along the way) An officer can see it (part 6): the scale's
+      inspection lane, a roadside inspection or log check, and a traffic
+      stop at severe end in the fatigue out-of-service order after the
+      stop's own result, never on top of an order the stop already gave,
+      and not with enforcement bypassed. With relaxed pacing the first one
+      in a career is a warning, kept in the career's stats map so cloud
+      backups need no new field.
+- [x] (Found along the way) The dispatch rest call (part 7): "Too tired to
+      drive safely" while drowsy or severe on a load, once per load and
+      not on a team load whose co-driver has hours. The appointment moves
+      by ten hours plus the drive to the nearest stop with parking (10.5
+      hours when none is known), and the load pays its base rate. The
+      third call inside seven days, and each after, costs the same trust
+      as declining a load. The calls are kept in the career's stats map;
+      the spent call rides in the trip save, and the agent server's
+      `status` reports `rest_call`.
+- [ ] (Found along the way) Tune the slow-work percentages, the rest
+      call's fallback 10.5 hours and its two free calls a week against
+      real careers; all are assumed.
+- [ ] (Found along the way) Chain controls and the felony stop do not
+      apply the severe-fatigue order: a chain control speaks on the road
+      without a stop screen, and the felony stop ends the run. Decide
+      whether a chain-control officer should.
+- [ ] (Found along the way) Lane wander for manual steering at drowsy and
+      severe, pending the owner's listening pass of the rest of the
+      redesign (design "Considered and left out").
+
 ### October 26 the road to the 2.0 nightlies (Found along the way)
 
 The plan from 1.9.5 to the first 2.0 nightly, agreed by the owner on
@@ -3768,6 +4222,8 @@ Rules set that day:
   is older than a week, and the 2.0 branch has taken a dev sync that
   passes CI as a PR against dev. Then the branch merges into dev. A 1.9
   fix after that lands on main and ships as 1.9.7 from a tag on main.
+  Amended 2026-11-14: 1.9.7 ships from dev first, then the switch; see
+  [November 14](#november-14-the-road-to-197-and-the-20-beta-found-along-the-way).
 - **PR #515 stays on dev** for 1.9.6: rebase after #514, an agent-server
   drive, merge. The same `osm-speed-limits` command runs again on 2.0
   with Canada in the bounding box.
@@ -3784,7 +4240,7 @@ Rules set that day:
 
 1.9.6, ship when the tier-1 list is empty:
 
-- [ ] Crashes on facility streets with assists on (issues #513, #516,
+- [x] Crashes on facility streets with assists on (issues #513, #516,
       #517; one tester, 1.9.5, Lynchburg and Staunton, Virginia). The
       2026-10-25 snapshot writes the native crash into the log, and #517's
       names it: an access violation inside Windows' own speech library
@@ -3801,7 +4257,12 @@ Rules set that day:
       Prism's SAPI rewrite (master e7097c7, 2026-10-26, unreleased:
       synthesis on its own thread, played through XAudio2) avoids that
       path; it needs a prismer release or a patched fork, then a Hearken
-      bump.
+      bump. Done 2026-11-15: prismer and prism-sys 0.1.6 (crates.io,
+      2026-11-10) carry the rewrite, and the game moved to them with a
+      lockfile change only. SAPI now renders each line into memory on its
+      own worker and Prism plays it, so SAPI's own audio output, where the
+      crash was, is no longer used. Not reproduced (one tester's machine),
+      and the tester has not confirmed it; the issues are closed.
 - [x] Co-driver crawls at 20 after planning a handover stop, then hands
       over out of hours (issue #518). The tester's log (not icy) showed
       the stop plan was sound: a work zone on a 5.8 percent downgrade
@@ -3823,12 +4284,16 @@ Rules set that day:
 - [x] (Found along the way) The co-driver kept a cruise speed set under a
       higher limit: 70 into Indiana's 65 for trucks. They now tap it down.
 - [ ] Co-driver damages the truck (issue #492).
+- [x] Engine brake citation seconds after the zone warning (issue #531).
+      Any pause in the bark (throttle, a gear change) cleared the grace
+      window, and the next bark was cited at once. The pause now holds the
+      grace clock; only switching the engine brake off ends it.
 - [ ] Game stops responding when the player switches windows (report
       2026-10-21, answers asked for).
 - [x] Speed limits re-read from October OpenStreetMap (PR #515).
-- [ ] Tier 2: the Driving hints setting; lane keeping moving to the open
-      lane at a closure (issue #496); the doubled continue-onto cue; the
-      Mall of America exit; the Arch Linux PipeWire build (issue #501).
+- [ ] Tier 2: lane keeping moving to the open lane at a closure (issue
+      #496); the Mall of America exit; the Arch Linux PipeWire build
+      (issue #501).
 - [ ] Hygiene: Hearken pinned to main; contributor PRs #512 and #334
       merged or closed with a reason; the owner's listening pass; release
       signing before the tester pool widens.
@@ -3850,6 +4315,496 @@ with everything off):
   departure cannot be staged through `start_at` today.
 - Three "Found along the way" items above: the keeper trailing a posted
   drop, silent damage, the rural 70 posted on a boulevard.
+
+### November 21 the co-driver past their hours (Release gate)
+
+A tester's problem report (2026-11-19, a dev snapshot, a 1,256-mile team
+load): handed the wheel with 85 minutes of his own driving left, Dan chose a
+lot 21 miles on by a flat 40-mile look that never read his hours, ran out
+five miles short, and a trooper's log check during the braking fined the
+player 400 dollars and put the load out of service for ten hours, which made
+it late. The note said "You had driven past the 11-hour driving limit". After
+the order a stale flag handed the sleeping player the wheel at 43 miles per
+hour with "Their hours are up", which the order had made untrue.
+
+Fixed 2026-11-21:
+
+- The shift is one state machine, `ff_core::sim::team_shift`, in place of
+  three flags; a reset of the co-driver's clock opens the shift again. The
+  agent server's `status` reports it with the co-driver's minutes left, and
+  `scenario` stages the co-driver's own counters.
+- One function chooses the lot that ends a shift the hours limit, for the
+  live drive and the slept-through one: only a lot the time left, less the
+  15-minute lead, reaches at the co-driver's pace. The lot is judged again
+  every frame. With five minutes left and the truck not on the lot's ramp
+  they brake to a stop on the shoulder (the stop from 75 takes 2.3 minutes
+  of clock at the Standard pacing). The co-driver map sweeps assert the
+  logbook at the wheel is never in violation while the co-driver holds it.
+- `start_at` takes `lead_mi`, and after a scenario that staged the
+  co-driver's counters it stages a team load, so the agent server can drive
+  a hand-over near the receiver.
+- Every hand-back for the hours or a break due is made stopped, at a lot or
+  on the shoulder.
+- When the hours end the shift before the player's rest is in and the
+  player's own hours reach the receiver, the co-driver hands back awake
+  instead of the player sleeping out the rest. This narrows the 2026-10-21
+  rule; Orinks can overrule it.
+- The hand-over rows give the time when the co-driver's hours end the shift
+  ("Hand the wheel to Dan for 1.2 hours and sleep"), and the Driver screen
+  gives the co-driver's rest and driving left while they are in the sleeper.
+
+### November 20 speech on the wrong sound device (Release gate)
+
+A player's problem report (2026-11-20, a tester snapshot, Windows 11 with
+several sound devices): SAPI and Windows OneCore voices came out of their TV,
+while game sound, NVDA and the built-in voice played on the default device.
+Prism 0.1.6, on dev since 2026-11-18 and not in 1.9.6, plays those two voices
+itself, SAPI through XAudio2 and OneCore through an AudioGraph, and opens
+"the default" with no device named. Game sound and the built-in voice open
+the console default by name.
+
+Fix on review (2026-11-20): the game carries a patched copy of prism-sys
+0.1.6 under `vendor/prism-sys` that names the console default device for both
+voices, falling back to the old call if the device cannot be named. When the
+named device is unplugged, or the default changes, the next line opens the
+new default. The copy goes when a prism-sys release names the device itself.
+Proven on the owner's PC (2026-11-20) with a probe that lists which device
+holds the program's sound while it speaks. With the default device and the
+default communications device set to different devices, both voices played
+on the communications device before the patch and on the default device after
+it.
+
+### November 29 duty status as a state machine (Found along the way)
+
+A driver on the public list kept going off duty and back on, and it looked
+tied to pausing. Pausing had kept drivers on since September 14; the churn
+came from four other places. The terminal after a delivery reported nothing,
+so a driver was signed off 20 seconds into choosing the next load. The pickup
+dock reported nothing either, so a driver dropped off between the deadhead
+and the loaded leg. The half-hour idle rule read only the list line's text,
+which changes every 5 percent of the run: at real-time pacing that is over an
+hour on a long haul, so a rolling truck was signed off and listed again at
+the next pause. And on a phone the Paused post waited out the 15-second
+change throttle while the system suspended the app.
+
+Fixed 2026-11-29: duty is one enum, `ff_core::online_duty` (Off, On,
+PauseHeld, Paused, AtTerminal, Leaving, Away), with one `next` function and
+a transition table test; the presence service only syncs what it says. You
+are on duty from the start of a drive until you quit to the main menu, close
+the game, or nothing happens for half an hour. The truck covering ground is a
+sign of life, so a real-time haul stays listed; beats after one carry
+`alive: true` for the site's own idle filter. A pause under a minute tells
+the site nothing. The terminal lists "At the terminal" after a drive this
+session, and the pickup dock its own three lines. The app reaching the
+background posts Paused at once on the worker. The agent server's `status`
+has a DUTY line (state and clocks), and `duty_clocks` sets the clocks.
+
+- [ ] Whether the terminal counts as on duty is open with the owner; if it
+      does not, the terminal's report is the only part that changes.
+- [ ] The site half (`alive` keeping a rolling row inside the 30-minute
+      filter) takes effect when orinks-net's dev reaches main.
+
+### November 22 a verified restore clears its own cloud status (Found along the way)
+
+A native Nov 21 tester restored the newer cloud career successfully, then
+returned to the Cloud backup menu, which still said that a newer copy was
+pending. The stale status belonged to the cloud service rather than the
+individual slot screen.
+
+Fixed 2026-11-22: slot-specific statuses now retain their career name, and a
+verified restore clears only that career's status. A failed restore keeps its
+warning, and restoring another career does not erase an active conflict.
+
+### November 21 a chain law follows the road (Found along the way)
+
+A player in a chain-law state was told to chain up while the weather read
+cloudy; the chains then broke on dry ground and damaged the truck. All-season
+tires were not the cause: winter tires count only at Wyoming Level 1.
+
+- [x] The law follows the road. Snow on the road at the truck posts Level 1,
+      ice posts Level 2, and a bare road (dry or wet) posts nothing whatever
+      the alerts say; a blizzard, ice storm or freezing rain warning only
+      raises a posted Level 1 to 2, and a watch raises nothing. Real chain
+      controls are posted on road conditions (Caltrans R-1 to R-3; CDOT
+      posts Level 1 "when snow is covering any part of the traveled portion
+      of pavement on an ascending grade"). This retires the 2026-10-17 rule
+      that chains wore as on snow inside a posted control, since a posted
+      control now means snow or ice underfoot. The board's pre-acceptance
+      reminder reads the same rule.
+- [x] Two explicit state machines in `ff_core::sim::chain_control`:
+      `ChainControl` (the law: clear or posted at a level, moved only by
+      `Trip::refresh_chain_control`, which the frame, every stop that moves
+      the clock and every fresh read of the alerts call) and `ChainSet` (the
+      chains against the road: stowed, on snow, on bare road, broken; it owns
+      the half-mile bare-road run). `truck.chains_on` and the snap flag stay
+      the physics' inputs. The agent server's `status` reports both
+      (`chain_control`, `chains`), and `scenario`, `start_at` and a new
+      `weather` tool force the simulated sky.
+- [x] New lines: "Chain law lifted." when the law lifts for an area whose
+      sign was called (a truck held at the chain control hears the officer
+      instead), and "Bare road. Stop and take the chains off." after half a
+      mile of bare road with chains on, at quiet verbosity too. With Facility
+      stopping assistance on, "Bare road. Taking chains off, about N minutes
+      on duty." replaces the old chain-off line, inside a chain-law area or
+      out of one; "Leaving chains on. Another chain area in ..." is gone.
+- [x] Putting chains on holds the simulated sky's change timer (the timer
+      counts wall minutes while driving, and the install takes none); live
+      weather still polls. Before the fix, 500 seeded chain-ups starting ten
+      minutes into a snow segment ended the snow 92 times in a 30-minute
+      install and 187 times in a 48-minute one, most often to cloudy.
+- [x] The manual's "Level 1 chain law accepts winter tires or chains" was
+      wrong for every state but Wyoming; Winter driving now says which states
+      chain a truck at Level 1.
+
+### November 20 pavement and structures from HPMS (Found along the way)
+
+The road seams planned for the outside ambience made up their jointed and
+smooth stretches and put bridge joints at river crossings, because the map
+had no pavement or bridge data. `cargo tools hpms-pavement` now writes
+`corridor.pavement` on each leg from FHWA HPMS (the same national layer as
+`hpms-traffic` and `hpms-terrain`): runs of like surface (`asphalt`,
+`jointed_plain_concrete`, `asphalt_over_jointed_concrete` and the rest of
+the Field Manual's Item 49 codes, by name), mean roughness and faulting where
+HPMS has them, and bridges, tunnels and causeways (Item 4), each marked for
+the directions it holds. ff-core parses it (`data::pavement`), bakes it
+(container format 11), and `Leg::pavement` resolves a spot by direction.
+
+How it reads a leg: every mainline row near the archived road (functional
+systems 1 to 5) is projected onto it and must run along it, so crossing roads
+drop out; where rows overlap, the highest class nearest the road wins, which
+keeps Texas frontage roads off I-35. Bins of 0.005 mile, each way, merge into
+runs. Nothing caps how many rows a leg reads.
+
+Provenance: the class and the structure are read; the mileage is derived (the
+projection), and so are roughness and faulting means. Where the leg drives
+the non-inventory side of a divided road that HPMS reads nothing of, the
+inventory side's reading within 250 m is applied to it and marked
+`inventory_side`: that is an assumption, and the layer's meta and the
+builder's printout count it apart. Each structure keeps HPMS's own length
+(`hpms_mi`, read) beside its derived ends, and the load flags one whose span
+disagrees by more than 0.05 mile, without changing it. Load screens drop a
+run off its leg or ending before it starts, a structure longer than any of
+its kind on the map (bridge 25 mi, tunnel 3, causeway 25), and two miles of
+runs each under 0.2 mile (two carriageways interleaved).
+
+Coverage (whole map, 2026-11-20): all 1,285 legs carry the layer. The
+surface is read on 91.3% of 140,698 leg miles (mean of the two directions),
+0.9% of those assumed from the inventory carriageway; the rest is left
+empty. 58,930 surface runs and 81,066 structures (80,942 bridges, 113
+tunnels, 11 causeways). The load screens drop none; 2,275 structures (2.8%)
+are flagged for a span off their HPMS length. Each tree grew about 10 MB.
+
+Five-leg dry run, gaps and oddities:
+`/mnt/project-files/ambience/pavement-dry-run.md` in the project files. After
+a `reroute-leg`, re-read the leg with `hpms-pavement --only from:to --write`;
+the reroute drops the layer and says so.
+
+### November 20 seams and joints from the pavement layer (Found along the way)
+
+The road seams made up their jointed stretches and put bridge joints at river
+points. They now follow the pavement layer (`Leg::pavement`), and the surface
+state says which it is following: `RoadSurface::Read` (the layer's class and
+faulting under the truck), `Invented` (only where the layer reads nothing), or
+`Held` (a staged scenario, which wins over the layer). The agent server's
+`status` reports it as, for example, `road_surface jointed, read
+jointed_plain_concrete; structure bridge 0.28 mi`.
+
+Which surfaces have seams follows the Field Manual's groups: jointed concrete
+(codes 3, 4, 9, 10) has full seams, asphalt over jointed concrete (7) has
+softer ones (its joints reflect through as cracks; the 0.5 factor is assumed),
+and asphalt, continuous concrete and unpaved have none.
+
+Faulting on the whole map (2026-11-20). Jointed concrete: 14,729 runs, 22,305
+miles; 13,145 runs (21,237 miles, 95%) carry a faulting value and 1,584 runs
+(1,068 miles) have none. Over the runs with one, in inches: 10th percentile
+0.00, 25th 0.01, median 0.03, 75th 0.05, 90th 0.10, maximum 0.8. By the 23 CFR
+490.313 classes: good (under 0.10) 11,779 runs and 19,835 miles, fair (0.10 to
+0.15) 867 runs and 1,159 miles, poor (over 0.15) 499 runs and 244 miles. Asphalt
+over jointed concrete: 10,547 runs, 21,404 miles, only 1,949 runs (7,351 miles,
+34%) with a value, nearly all 0.00 (median 0.00, 90th percentile 0.02; 8 runs
+fair, 9 poor): HPMS barely measures faulting through an overlay. So jointed
+concrete scales its seam by class (good 1.0, fair 1.25, poor 1.5; the class
+boundaries read, the factors assumed, no value counted as good), and the
+overlay keeps its one level. No hit asks the sound engine for more than 1.0
+after the drive axle gain, the faulting factor and the bank's own level
+variation (`HIT_CEILING`).
+
+Bridge joints come from the layer's bridges and causeways each way
+(`Trip::bridge_joint_spans`); a tunnel has none. Route miles pass 10 or 20 times
+faster than the wheels, so two rules thin them, both assumed for the ear: no
+joint on a structure under 0.05 mile (`MIN_SPAN_MI`; that drops 67,366 of the
+81,066 structures, nearly all culverts and single overpasses), and none within
+1.5 real seconds of the last one heard (`MIN_JOINT_GAP_S`), which also decides
+whether the far end is heard: at 65 mph a bridge is heard at both ends from
+about 0.55 mile at standard pacing and 0.27 mile at relaxed. A river point with no structure within
+0.15 mile keeps an assumed joint at each edge of its span, outside the gap rule,
+as before; one with a structure takes the structure's ends only. The water under
+the truck still follows the river points (`sim::outside::Water`).
+
+Seam spacing: 4.4 to 4.8 m, centred on the 15-foot (4.6 m) panel of US
+jointed plain concrete (FHWA Technical Advisory T 5040.30, January 2019), with
+the spread assumed. Orinks chose it by ear from a recording on 2026-11-20 over
+the first 14 to 18 m. At highway speed that is about six seams and twelve axle
+hits a second, so a seam's drive hit now lands after the next seam's steer
+hit, and the controller pulses for a seam at most every 0.25 s
+(`SEAM_RUMBLE_GAP_S`, assumed) so the pulses stay separate. The game-mix
+recording at this spacing peaked at -1.6 dBFS, so `SEAM_LEVEL` stays at 0.5.
+
+What stays invented: the spread of the spacing, every level and factor, the
+thinning numbers, and the stretches where the layer reads nothing. `start_at` stages `bridge` and `jointed` from
+the layer.
+
+### November 22 bridge decks and concrete build years (Found along the way)
+
+The tire whine on concrete grooved across the lane and the hum of steel
+grate decks need to know, for any mile, what the tire is on. Neither HPMS
+nor the National Bridge Inventory records a surface's texture, so the
+answer is labelled by how it is known.
+
+- **Decks: READ.** `cargo tools nbi-decks` (run after `hpms-pavement`)
+  puts each National Bridge Inventory record carried on a structure onto
+  the pavement layer's structure when its point lies within 60 m of the
+  archived road, inside the structure or within 0.02 mi of its ends, and
+  its length within 0.05 mi of the structure's span; the best length fit
+  wins. Each tolerance is calibrated in `nbi/decks.rs`. Whole map:
+  21,611 of 26,770 structure crossings of 0.05 mi or more, counted each
+  way, have a deck (80.7 percent): concrete 15,595, asphalt 3,391, other
+  2,604, open grating 21. Seven open gratings are kept, each checked by
+  hand: the Main Street Bridge in Jacksonville, Brickell Avenue in Miami,
+  US-31 at Manistee and Charlevoix, Cape Fear Memorial, Bridge Street in
+  Newark and US 40 in Zanesville. On a movable bridge the grating is the
+  movable span, derived from the record's span count and longest span and
+  centred on the structure. The Mackinac Bridge stays as NBI codes it.
+- **Concrete build years: READ; grooves on pavement: DERIVED.** Exposed
+  concrete runs carry HPMS Year_Last_Construction and YEAR_LAST_IMPROVEMENT.
+  The rule (`data/pavement/grooves.rs`): built 1980 to 2005 (FHWA
+  T 5140.10 of 1979 to T 5040.36 of 2005), not improved since, never in
+  California; Michigan from 1975, Wisconsin from 1978. Whole map: 12,385
+  of 25,279 concrete miles carry a build year (49 percent) and 3,380 are
+  grooved by the rule (13.4 percent). Of the dated miles, 3,492 were built
+  after 2005, 668 before the start year and 4,645 improved since.
+- **Grooves on concrete decks: ASSUMED.** A concrete deck of 0.05 mi or
+  more is taken as grooved across the lane, except in Iowa, which cuts its
+  decks along the lane. That comes round about 5.5 times per 100 route
+  miles. A shorter deck, or a bridge no record matched, defers to the
+  pavement around it.
+- Load screens drop a grating span outside its bridge, a deck on a tunnel
+  and a year outside 1900 to the HPMS year; none fired on this write.
+- **Texas placement (Found along the way).** On Austin to San Antonio the
+  layer's bridges sit 0.1 to 0.35 mi before NBI records of the same length,
+  the gap growing along the leg (16 bridges, median 0.28 mi). The other
+  dry-run legs agree to within 0.01 mi. NBI's points sit on the archived
+  road, so the Texas HPMS section geometry is what is off. The match was
+  not widened to cover it; that leg's bridges mostly have no deck, and its
+  joints play early.
+- Dry run notes: `/mnt/project-files/ambience/whine/data-dry-run.md`. After
+  a `reroute-leg`, run `hpms-pavement --only from:to --write`, then
+  `nbi-decks --only from:to --write`.
+
+### November 21 the dispatch board in posted order (Found along the way)
+
+The owner reported on 2026-11-21 that from about level 8 the last load
+on the board was always the best one to take. The board was sorted
+shortest first and pay follows miles, so the last row paid the most on
+80 to 84 percent of boards from level 6 (99 percent at level 3). The
+recommendation marked the shortest load not on a lane just run, with a
+label from the career stage that said nothing about the load. Design:
+`docs/dispatch-realism-design.md`, November 21.
+
+- [x] The board lists loads in the order dispatch posted them, a
+      shuffle from the board's own seed, saved with the board. A relayed
+      load and a load held for a rest take the farthest load's row; the
+      playtest lever's forced load is the last row.
+- [x] Dispatch recommends by take-home per hour of the whole trip on
+      the driver's current clock, sleeps included, and the row says why:
+      best pay for the hours, best net for the hours (owner-operators),
+      or most room on the deadline (standing slipped). Training is
+      unchanged. Two loads within 5 percent of each other recommend
+      nothing. Assigned dispatch uses the same score for its queue.
+- [x] The board's mode, accept gate and recommendation are one state
+      machine in ff-core (`dispatch_board`), and the agent server's
+      `status` reports them on the board.
+- [x] Hot loads and flexible deliveries (2026-11-21): 15 percent of loads
+      are hot (25 percent more pay, the tightest deadline the board
+      already allowed), 30 percent are flexible (10 percent less, a wide
+      deadline), drawn from the load itself. Average pay moves under 1
+      percent. No published expedited premium was citable, so the numbers
+      are labelled assumed. A feature landing during the 1.9.7 fixes-only
+      stretch: the owner put it in 1.9.7 on 2026-11-21 as the last feature
+      before stable.
+
+### November 24 calendar month in full Vietnamese dates (Found along the way)
+
+In Vietnamese, `Date: June 29, summer` renders as `Ngày: June 29, mùa hè`,
+while standalone `June` translates as `Tháng Sáu`. The full-date line still
+keeps the month in English.
+
+### November 16 exits inside a work zone (Release gate)
+
+A player's problem report (2026-11-16, a tester snapshot): they signaled for
+a truck stop inside a work zone, the right lane was closed, the truck could
+not get back into it, and it drove past the only stop before their break was
+due. Every exit is taken from the right lane, and the zone's side was drawn
+without looking at the stops, so a right closure over a stop's exit made that
+stop unreachable. On dev's data a sample of 210 trips (42 routes, 5 seeds)
+placed 605 lane closures, and 86 of them closed the right lane over an exit.
+
+Fixed 2026-11-16: once a run's work zones are placed, simulated and reported
+alike, a right closure whose taper or zone covers an exit (from 2 miles before
+it to 0.4 past) closes the left lane instead. Every stop counts, scales and
+rest areas included, and so does the destination exit. Only the side changes,
+after every seeded draw, so nothing else on the route moves, and a resumed
+drive gets the same answer because it rebuilds the trip from its seed. The
+same sample now has no right closure over an exit
+(`sim_work_zone_exits_stay_open`).
+
+- [x] (Found along the way) A truck stop's 5-mile call could go unheard
+      when the voice was busy: on Cleveland to Dothan (seed 4), three agent
+      drives never heard "Pilot Travel Center Seville at exit 209A-B in 5
+      miles", one of them with no exit signaled, so a driver could not plan
+      the stop. Fixed 2026-11-16, and driven again: the call now plays after
+      the billboard that was being read, before the construction call. The
+      mechanism: a stop notice waits for the spacing between roadside lines,
+      and that path dropped the notice's priority, so it reached the voice as
+      chatter and was thrown away as stale. It now keeps its priority, and,
+      like a stop notice that never waited, it is spoken only while the exit
+      is ahead and, when it asks for the signal, only while the signal is off.
+
+### November 14 the road to 1.9.7 and the 2.0 beta (Found along the way)
+
+The owner asked on 2026-11-14 for a clear path to 1.9.7, with
+`feat/career-2.0` going to the beta channel once it is out. That changes
+the switch rule of October 26: 1.9.7 is cut from dev the way 1.9.6 was,
+and the 2.0 branch merges into dev only after the 1.9.7 tag. A 1.9 fix
+after the merge lands on main and ships as 1.9.8 from a tag on main.
+
+Rules on dev until the 1.9.7 tag:
+
+- **Fixes and translations only.** No new feature starts on dev.
+- **No map data edits.** A trial merge of dev into `feat/career-2.0` on
+  2026-11-14 conflicts in 81 files, 26 of them map shards, so a leg
+  edited on dev now is edited again in the sync. The open map items
+  above (the straight-line legs, the legs beside their interstate, the
+  Tri-State tolls, the Chicago fuel stop, the whole-map layer run) wait
+  for 2.0.
+
+On dev since 1.9.6:
+
+- [x] Fatigue redesign parts 2 to 7 (PR 624): on-duty time, sleep by the
+      hour, stimulants as a loan, the night-hours line, slow work, the
+      officer's order and the dispatch rest call.
+- [x] Enter accepts a facility arrival from a full stop, and the gate
+      names the parking brake (PRs 627 and 628).
+- [x] Five-by-Two takes a full 10 hours asleep (PR 630).
+- [x] No damage goes unspoken (issue 533): leaving the pavement always
+      plays the rumble strip and says the damage on the way off and, if it
+      rose, on the way back, whatever the lane-departure warning; the chain snap and the forced stop asleep
+      say it too; runaway damage starts above 90, clear of cruise's top
+      set point of 85, and a runaway speaks when it starts and ends.
+- [x] The Tab radio screen lists every Freight Fate station, Channel 3000
+      included, and the stations in range (owner, 2026-11-17). It read the
+      first 16 receivable stations, and the Freight Fate group is 20, so it
+      never reached a local station. The streams that play everywhere are
+      one count line pointing to the Radio app.
+
+Release gate for 1.9.7:
+
+- [x] A work zone's closed right lane no longer covers an exit
+      (player problem report, 2026-11-16;
+      [November 16](#november-16-exits-inside-a-work-zone-release-gate)).
+- [x] Sound comes back after the sound device drops (Hearken PR 69, then
+      game PR 626, both merged 2026-11-14). A player reported 1.9.6 going
+      silent with a Bluetooth headset. Driven in the cloud with the sound
+      service killed twice. No one has run it with a real headset on
+      Windows; the owner has none to test with and merged it for players
+      to confirm.
+- [x] A co-driver never drives past their hours, and hands back stopped
+      (tester problem report, 2026-11-19: a fine and a late load;
+      [November 21](#november-21-the-co-driver-past-their-hours-release-gate)).
+- [x] SAPI and OneCore speech play on the default sound device again
+      (player problem report, 2026-11-20;
+      [November 20](#november-20-speech-on-the-wrong-sound-device-release-gate)).
+- [x] The Windows Defender detection a player reported on 2026-11-14.
+      The Windows build is not code signed. Before the tag, the release
+      candidate's Windows files are scanned and come back clean, or the
+      detection is reported to Microsoft as a false positive and the
+      downloads page says so. A code-signing certificate costs money and
+      is the owner's decision. Scanned on 2026-11-22, after the tag: the
+      published 1.9.7 Windows zip (hash matching `checksums.txt`) and
+      its 24 extracted files came back with no threats on the owner's
+      PC, Defender signatures 1.463.411.0, real-time protection on. One
+      PC's scan does not rule out the cloud detection another player
+      saw; signing is still open.
+- [x] Cloud backup and restore of a sealed career. 1.9.6 was the first
+      stable to seal saves, and nobody had restored one from the cloud
+      since. An agent ran it on production with the desktop tester build
+      and two saves folders on 2026-11-18. It found a stale computer's
+      manual backup saying the cloud copy matched (PR 690) and a first
+      restore warning about a save that was not there (PR 682). The
+      re-check after those fixes is the tests; the owner's own check on
+      their account is not recorded.
+- [x] A week of tester play on the fatigue changes, which reached the
+      snapshot on 2026-11-13: tag no earlier than 2026-11-20 unless the
+      owner's listening pass (the yawn at worn, whether the numbers feel
+      fair) clears them sooner. A tier-1 report against them restarts the
+      week. The week passed with no such report.
+- [x] Vietnamese fixes for English leaking into turn, speed limit and
+      resume lines (PR 625, Đào Đức Trung): merged, credited in the
+      notes.
+- [x] Pin the dispatch test that failed the scheduled snapshot of
+      2026-11-09 (bullet under "1.9 in flight"; PR 631). The release build
+      runs the tests, so a test that fails one run in some can fail the
+      tag.
+- [x] Release steps as for 1.9.6: the `## 1.9.7` notes with Highlights,
+      dev synced to main by PR, the final dev snapshot as the release
+      candidate, the packaged save check from 1.9.6, orinks-net dev
+      merged to main (it carries the reworded Five-by-Two badge), and the
+      tag pushed from the owner's PC on the owner's word. Done
+      2026-11-21: sync PR 712, tag `v1.9.7` on its merge commit. The
+      packaged 1.9.6 Linux build made a career and saved it mid-drive;
+      the packaged release candidate resumed that drive, saved the
+      career and opened it again.
+
+In 1.9.7 if they are ready, never holding it:
+
+- [ ] PR 603 (prismer 0.1.5, a build script change with the same speech
+      sources): merge after a green dry run, or leave it for 2.0.
+- [x] The cruise dial speaking every step while held (bullet under "1.9
+      in flight"): won't do, the dial stays as it is (owner, 2026-11-14).
+- [ ] Issue upkeep: close 590, 496 and 501 (fixed in 1.9.6) and 605
+      (fixed on the site); close PR 629, which PR 630 replaced; ask the
+      reporters of 519 and 492 to try 1.9.6, which redid controller
+      detection and logs the cause of every damage.
+- [x] The Tab radio screen folded into the Radio app (owner, 2026-11-21):
+      a Local stations list (Freight Fate stations, playlists, favorites
+      and terrestrial stations in range, with distance) tunes on Enter or a
+      double tap, and the app front page names the streamer-safe state.
+
+Not in 1.9.7: guest drivers (PR 577, a draft waiting on the site), the
+ramp-end dock moving onto the gate's state enum, lane wander at drowsy,
+the fatigue tuning passes (after testers have played a few weeks), the
+over-rev on a heavy cruise resume, and every map item.
+
+What stands between the 1.9.7 tag and 2.0 on the beta channel, on top of
+[The first 2.0 nightly](#the-first-20-nightly):
+
+- [ ] Sync dev into `feat/career-2.0` through a PR against the branch.
+      The branch last took dev on 2026-10-28 and is 243 commits behind.
+      The trial merge conflicts in 33 Rust source files, 26 map shards,
+      every language file, the manual and the changelog. This is the long
+      job and can start before the 1.9.7 tag, with a small second sync
+      after it. The November text rewrite (PRs 607 to 614) has to reach
+      the lines only 2.0 has.
+- [ ] Sealed saves: 2.0 opens a sealed 1.9.7 career and copies it forward.
+  - [x] 1.9.7 refuses a career from a newer release line, local or cloud,
+        without changing it or setting it aside. The career stays listed.
+- [ ] One alpha build from the synced branch before the merge. The
+      snapshot workflow already builds `feat/career-2.0` on the alpha
+      channel by hand, and no alpha has been published yet, so nobody
+      outside an agent drive has played 2.0. The owner plays it first;
+      the merge into dev follows.
+- [ ] Live cattle ships to beta with its sounds unrecorded; recording
+      them spends ElevenLabs credits and waits for the owner's approval.
 
 ### November 4 traffic at the road's own pace (Found along the way)
 
@@ -3968,8 +4923,8 @@ one-channel rule is in [October 26](#october-26-the-road-to-the-20-nightlies-fou
       `1.9-tester-*` name and the release notes carry a 2.0 preview
       heading. The downloads page groups by the prerelease flag and needs
       no new row, only the alpha label.
-- [ ] Saves: a 1.9 career copies forward on the first 2.0 start, and
-      stable 1.9 refuses a 2.0 cloud save cleanly (new fields:
+- [ ] Saves: a 1.9 career copies forward on the first 2.0 start.
+      The 1.9.7 local and cloud newer-career refusal is done (new fields:
       parked facility, home terminal, home city, turnpike notice; 20
       carrier labels). Testers move from 1.9.6 to 2.0 on the channel.
 - [ ] The orinks.net profile export accepts the new fields and labels, on
@@ -4464,4 +5419,7 @@ a public build leaks.
 - [x] Add stable, beta and alpha subscriptions and configurable branch builds for alpha.
 - [x] Default automatic update offers to Remind me later and suppress held activation.
 - [x] Provision and back up the persistent sealing key; enable sealed careers in future release builds.
-- [ ] Verify packaged migration and production cloud round trips before release. See [release integration](docs/updater-and-sealed-saves.md).
+- [x] Verify packaged migration before release. Checked 2026-11-13 on the Linux x64 packages: a career made in the 1.9.5 release opened in the beta snapshot of 2026-11-12, was sealed, saved and reopened, and its backup matched the 1.9.5 file byte for byte.
+- [x] Verify a production cloud backup and restore from a sealed release build. See [release integration](docs/updater-and-sealed-saves.md). Run on production with the desktop tester build on 2026-11-18; it led to PRs 682 and 690.
+- [x] Careers an older release set aside come back. 1.9.5 cannot read a sealed career and renames it on its save scan, so one start of 1.9.5 on a 1.9.6 saves folder left 1.9.6 with no careers to list (found in the packaged check of 2026-11-13). The save listing now puts a set-aside sealed career back under its own name when no career holds that name and the file opens there.
+- [ ] A career made by 1.9.5 or earlier in a saves folder that a sealed release has already used is refused as unverified, because it cannot be told from a hand-edited file. A cloud restore is the way back; decide whether the message should say why.

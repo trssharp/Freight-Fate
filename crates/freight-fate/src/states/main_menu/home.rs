@@ -1,7 +1,18 @@
 //! Home menu presentation and safe automatic update offers.
 use super::*;
 
+fn quit(ctx: &mut GameContext) {
+    #[cfg(windows)]
+    log::info!("Menu quit requested");
+    ctx.quit();
+}
+
 impl Menu for MainMenuState {
+    /// The main menu: there is nothing to go back to.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -11,6 +22,8 @@ impl Menu for MainMenuState {
     }
 
     fn enter(&mut self, ctx: &mut GameContext) {
+        ctx.cloud_saves_service()
+            .check_resume(ctx.online_enabled(ctx.settings.cloud_resume));
         let (sequence, ambience) = reuse_loadable_saves_scan(|| {
             // The base `Menu::enter`: rebuild the rows, play the open sound,
             // announce.
@@ -35,7 +48,7 @@ impl Menu for MainMenuState {
         });
         let refs: Vec<&str> = sequence.iter().map(String::as_str).collect();
         ctx.play_music_sequence("menu", &refs);
-        ctx.audio.set_ambient(Some(ambience));
+        self.ambience = Some(ctx.claim_ambient(ambience));
         if ctx.settings.update_channel.is_empty() {
             let build = updater::load_build_info(version());
             let channel = updater::resolve_channel("", build.as_ref());
@@ -57,11 +70,32 @@ impl Menu for MainMenuState {
     }
 
     fn exit(&mut self, ctx: &mut GameContext) {
-        ctx.audio.set_ambient(None);
+        if let Some(claim) = self.ambience.take() {
+            ctx.release_ambient(claim);
+        }
     }
 
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {
+        let lines = ctx.cloud_saves_service().take_resume_lines();
+        if !lines.is_empty() {
+            if let Some(profile) = &ctx.profile {
+                ctx.profile = Profile::load(&profile.path()).ok();
+            }
+            self.refresh(ctx, true);
+            for line in lines {
+                ctx.say(&line);
+            }
+        }
         ctx.update_music_rotation(dt);
+        // The last run never quit: ask once, before the update prompt can
+        // land on top of the question.
+        if ctx.crash_offer_pending {
+            ctx.crash_offer_pending = false;
+            if ctx.settings.crash_report_offer {
+                ctx.push_state(CrashReportOfferState::new());
+                return;
+            }
+        }
         // The sound device now opens on a worker thread, so its verdict can
         // land a beat AFTER this menu's greeting already asked. Same rule
         // as at entry: silence with no word is never allowed.
@@ -161,8 +195,11 @@ impl Menu for MainMenuState {
             // labels in Choose career carry the explanation instead.
             warning.push_str(
                 "Your saved careers are from an earlier version of Freight \
-                 Fate; they are listed under Choose career. ",
+                 Fate. They are listed under Choose career. ",
             );
+        }
+        if loadable_saves().is_empty() && !newer_saves().is_empty() {
+            warning.push_str("Some saved careers need a newer version of Freight Fate. They are listed under Choose career. ");
         }
         let text = format!(
             "Freight Fate {}. {warning}",
@@ -185,7 +222,7 @@ impl Menu for MainMenuState {
                 .help(format!("Load the newest save for {}.", latest_profile.name)),
             );
         }
-        if !saves.is_empty() || !legacy_saves().is_empty() {
+        if !saves.is_empty() || !legacy_saves().is_empty() || !newer_saves().is_empty() {
             // Careers from earlier versions cannot continue, but they still
             // belong on the list: even with nothing loadable, Choose career is
             // where a player finds them and hears what happened.
@@ -196,7 +233,7 @@ impl Menu for MainMenuState {
                 .help("Any saved career, not only the newest."),
             );
         }
-        if !saves.is_empty() || !legacy_saves().is_empty() {
+        if !saves.is_empty() || !legacy_saves().is_empty() || !newer_saves().is_empty() {
             items.push(
                 MenuItem::new("Manage careers", |_s: &mut Self, ctx| {
                     ctx.push_state(ManageCareersState::new())
@@ -221,10 +258,12 @@ impl Menu for MainMenuState {
                 let hub = OnlineHubState::new(ctx);
                 ctx.push_state(hub)
             })
-            .help(
+            .help(if crate::device::phone() {
+                "Drivers on duty, your orinks.net account, and cloud backup and restore."
+            } else {
                 "Drivers on duty, your orinks.net account, cloud backup \
-                 and restore, and Discord presence.",
-            ),
+                 and restore, and Discord presence."
+            }),
         );
         items.push(
             MenuItem::new("How to play", |_s: &mut Self, ctx| {
@@ -238,17 +277,12 @@ impl Menu for MainMenuState {
             })
             .help("Any sound the road uses, and what it means."),
         );
-        items.push(
-            MenuItem::new("Practice keys and buttons", |_s: &mut Self, ctx| {
-                ctx.push_state(InputPracticeState::new())
-            })
-            .help("Names what each key or controller button does while driving."),
-        );
+        items.push(practice_row(ctx));
         items.push(
             MenuItem::new("Settings", |_s: &mut Self, ctx| {
                 ctx.push_state(SettingsState::new())
             })
-            .help(if !updater::self_updates() {
+            .help(if !super::settings::updates_category() {
                 "Units, transmission mode, volumes, weather, voices, and trip pacing."
             } else {
                 "Units, transmission mode, volumes, weather, voices, \
@@ -256,20 +290,22 @@ impl Menu for MainMenuState {
             }),
         );
         items.push(
-            MenuItem::new("Report a problem", |s: &mut Self, ctx| s.report_issue(ctx))
-                .help("The bug report page on GitHub, in your web browser."),
+            MenuItem::new("Report a problem", |s: &mut Self, ctx| s.report_issue(ctx)).help(
+                "The report form on orinks.net, in your web browser, with your game log \
+                 attached.",
+            ),
         );
-        // An iPhone app is never quit from inside; the system closes it.
-        if !cfg!(target_os = "ios") {
-            items.push(
-                MenuItem::new("Quit", |_s: &mut Self, ctx| ctx.quit()).help("Exit the game."),
-            );
+        // A phone or tablet app is never quit from inside; the system
+        // closes it.
+        if !crate::device::phone() {
+            items
+                .push(MenuItem::new("Quit", |_s: &mut Self, ctx| quit(ctx)).help("Exit the game."));
         }
         items
     }
 
     fn go_back(&mut self, ctx: &mut GameContext) {
-        if cfg!(target_os = "ios") {
+        if crate::device::phone() {
             return;
         }
         ctx.audio.play("ui/menu_back");

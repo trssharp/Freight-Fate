@@ -11,18 +11,21 @@ use ff_core::models::business::{
 };
 use ff_core::models::career::PendingCredential;
 use ff_core::models::credentials::{
-    course_eligibility, course_help_text, course_offer_text, credential, Credential, CREDENTIALS,
+    course_eligibility, course_help_text, course_offer_text, course_touch_help_text, credential,
+    Credential, CREDENTIALS,
 };
 use ff_core::models::enforcement::HOURS_PER_DAY;
 use ff_core::models::solvency::{apply_return_to_company_driving, company_return_buy_back};
 use ff_core::models::trailers::{TrailerType, DEFAULT_TRAILER_PROGRAMS, TRAILER_CATALOG};
 use ff_core::models::trucks::{TruckModel, Upgrade, TRUCK_CATALOG, UPGRADE_CATALOG};
 use ff_core::pyfmt::{fmt_f, fmt_grouped};
+use ff_core::sim::alertness::Alertness;
 use ff_core::sim::driving_modes::tuning_for_time_scale;
 use ff_core::sim::hos;
 use ff_core::sim::timezones::to_local;
 
 use crate::app::GameContext;
+use crate::bindings::{MenuCommand, TouchForm};
 use crate::impl_state_for_menu;
 use crate::meaningful_play::MeaningfulPlayReason;
 use crate::states::base::{Label, Menu, MenuCore, MenuItem};
@@ -353,7 +356,7 @@ impl Menu for BusinessStatusState {
                         })
                         .help(
                             "Keep the carrier's tractor and wages. The reminders about the \
-                             buy-in stop; the buy-in itself stays open here.",
+                             buy-in stop. The buy-in itself stays open here.",
                         ),
                     );
                 }
@@ -369,8 +372,16 @@ impl Menu for BusinessStatusState {
         } else {
             items.push(
                 MenuItem::new(
-                    Label::dynamic(|s: &Self, _ctx| {
-                        if s.return_armed {
+                    Label::dynamic(|s: &Self, ctx| {
+                        if s.return_armed && ctx.touch_hints() {
+                            match ctx.bindings.menu_moved(MenuCommand::Choose, TouchForm::Mid) {
+                                None => "Go back to company driving: double tap again to confirm"
+                                    .to_string(),
+                                Some(choose) => {
+                                    format!("Go back to company driving: {choose} again to confirm")
+                                }
+                            }
+                        } else if s.return_armed {
                             "Go back to company driving: press Enter again to confirm".to_string()
                         } else {
                             "Go back to company driving".to_string()
@@ -1208,12 +1219,12 @@ impl EndorsementCourseState {
 /// no speech category of its own: it is appended to the course completion
 /// line, so it is heard wherever that line is.
 pub fn course_fatigue_cue(fatigue: f64) -> Option<&'static str> {
-    if fatigue >= hos::FATIGUE_SEVERE {
-        Some("You're dangerously drowsy after the course. Sleep before you drive.")
-    } else if fatigue >= hos::FATIGUE_DROWSY {
-        Some("You're drowsy after the course. Sleep before you drive.")
-    } else {
-        None
+    match Alertness::from_fatigue(fatigue) {
+        Alertness::Severe => {
+            Some("You're dangerously drowsy after the course. Sleep before you drive.")
+        }
+        Alertness::Drowsy => Some("You're drowsy after the course. Sleep before you drive."),
+        Alertness::Rested | Alertness::Worn => None,
     }
 }
 
@@ -1299,7 +1310,10 @@ impl Menu for EndorsementCourseState {
                     ),
                     move |s: &mut Self, ctx| s.buy(ctx, key),
                 )
-                .help(course_help_text(cred)),
+                .help(course_help_text(cred))
+                .touch_help(Label::dynamic(move |_s: &Self, ctx| {
+                    course_touch_line(ctx, course_touch_help_text(cred))
+                })),
             );
         }
         items.push(
@@ -1311,3 +1325,17 @@ impl Menu for EndorsementCourseState {
 }
 
 impl_state_for_menu!(EndorsementCourseState);
+
+/// A course's touch help, its booking gesture following the menu layout.
+fn course_touch_line(ctx: &GameContext, text: String) -> String {
+    let Some(choose) = ctx
+        .bindings
+        .menu_moved(MenuCommand::Choose, TouchForm::Opening)
+    else {
+        return text;
+    };
+    match text.strip_suffix(" Double tap books it.") {
+        Some(rest) => format!("{rest} {choose} books it."),
+        None => text,
+    }
+}

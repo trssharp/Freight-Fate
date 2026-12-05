@@ -1,13 +1,14 @@
 //! The frame loop itself (`DrivingUpdateMixin.update`), the safety-call
 //! re-speak, and the retarder transcript trace.
 
+use ff_core::sim::touch_clutch::TouchClutchEvent;
 use ff_core::speech_pacing::SpeechCategory;
 
 use crate::speech::EventPriority;
 
 use crate::app::{GameContext, SayEvent, TRANSCRIPT_TARGET};
 use crate::audio::CH_BRAKE;
-use crate::bindings::Action;
+use crate::bindings::{Action, TouchCommand, TouchForm};
 use crate::states::base::Key;
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
@@ -111,6 +112,11 @@ impl DrivingState {
         // no-op here and stays only because every `State::update` owes it.
         ctx.update_music_rotation(dt);
         self.refresh_live_facts();
+        // A keyboard or controller picked up, or put down, mid-drive: the
+        // exit prompts name the control in hand now.
+        if self.exit_hint_device != ctx.controller.device() {
+            self.refresh_exit_hint(ctx);
+        }
         self.trace_engine_brake();
         // The curve call prices a bend by who holds the lane in it.
         self.trip.lane_steers = Self::lane_steers(ctx);
@@ -143,6 +149,7 @@ impl DrivingState {
             self.ladder_leg_index = leg;
             ctx.reset_ladder_leg_memory();
         }
+        self.scale_named_s = (self.scale_named_s - dt).max(0.0);
         if self.destination_exit_response_s > 0.0 {
             self.destination_exit_response_s = (self.destination_exit_response_s - dt).max(0.0);
             if self.destination_exit_response_s == 0.0 && self.exit_stop.is_none() {
@@ -460,6 +467,19 @@ impl DrivingState {
         if pad_on {
             clutch_val = clutch_val.max(ctx.controller.clutch());
         }
+        // A shift asked for by touch holds the clutch for itself. A keyboard
+        // or controller taking over, the automatic, or the co-driver lets it
+        // out.
+        let touch_clutch_event = if self.trip.truck.transmission.automatic
+            || self.co_driver_driving()
+            || !ctx.touch_hints()
+        {
+            TouchClutchEvent::Cancel
+        } else {
+            TouchClutchEvent::Tick { dt }
+        };
+        self.touch_clutch = self.touch_clutch.next(touch_clutch_event);
+        clutch_val = clutch_val.max(self.touch_clutch.pedal());
         self.trip.truck.transmission.clutch = if !self.trip.truck.transmission.automatic {
             clutch_val
         } else {
@@ -521,11 +541,13 @@ impl DrivingState {
             }
         }
 
+        self.arm_touch_neutral(ctx);
         let was_on = self.trip.truck.engine_on;
         let was_air_ready = self.trip.truck.air_ready();
         let was_low_air = self.trip.truck.air_low_warning();
         let was_spring_brake = self.trip.truck.spring_brakes_active();
         self.trip.truck.update(dt);
+        self.answer_touch_neutral(ctx);
         self.update_air_brake_announcements(
             ctx,
             was_on,
@@ -545,12 +567,64 @@ impl DrivingState {
                 // through neutral, which needs no clutch, then up into first.
                 // The pad has no neutral: it steps down to first on the
                 // clutch instead (2026-09-28).
-                let text = if tr.automatic || tr.in_neutral() {
+                let hints = self.driving_hints(ctx);
+                let pad = ctx.controller.device() == ff_core::input_hints::CONTROLLER;
+                // On touch the restart takes neutral itself, and a shift
+                // works its own clutch. The road no longer stalls a touch
+                // manual in a tall gear (`answer_touch_neutral`); the touch
+                // lines stay for a stall from anything else.
+                let touch = ctx.touch_hints();
+                let text = if !hints {
+                    if tr.automatic || tr.in_neutral() || touch {
+                        "Engine stalled.".to_string()
+                    } else if pad {
+                        "Engine stalled. Hold the clutch, restart, and shift down to first \
+                         before letting it out."
+                            .to_string()
+                    } else {
+                        "Engine stalled. Shift to neutral and restart, then clutch in and pick \
+                         first gear."
+                            .to_string()
+                    }
+                } else if (tr.automatic || tr.in_neutral()) && touch {
+                    ctx.touch_line(
+                        TouchCommand::StartEngine,
+                        TouchForm::Opening,
+                        "Engine stalled. Turn two fingers right to restart.",
+                        |gesture| format!("Engine stalled. {gesture} to restart."),
+                    )
+                    .unwrap_or_else(|| "Engine stalled.".to_string())
+                } else if tr.automatic || tr.in_neutral() {
                     format!(
                         "Engine stalled. Press {} to restart.",
                         ctx.control_hint("engine")
                     )
-                } else if ctx.controller.device() == ff_core::input_hints::CONTROLLER {
+                } else if touch {
+                    let commands = [
+                        TouchCommand::StartEngine,
+                        TouchCommand::Action(Action::ShiftUp),
+                    ];
+                    if ctx.bindings.touch_at_default(&commands) {
+                        "Engine stalled. Turn two fingers right to restart, then hold a pedal and \
+                         flick up with a second finger for first gear."
+                            .to_string()
+                    } else {
+                        let engine = ctx
+                            .bindings
+                            .touch_words(TouchCommand::StartEngine, TouchForm::Opening);
+                        let gear = ctx.touch_instruction_mid(Action::ShiftUp);
+                        match (engine, gear) {
+                            (Some(engine), Some(gear)) => format!(
+                                "Engine stalled. {engine} to restart, then {gear} for first gear."
+                            ),
+                            (Some(engine), None) => format!("Engine stalled. {engine} to restart."),
+                            (None, Some(gear)) => {
+                                format!("Engine stalled. Restart, then {gear} for first gear.")
+                            }
+                            (None, None) => "Engine stalled.".to_string(),
+                        }
+                    }
+                } else if pad {
                     format!(
                         "Engine stalled. Hold {}, press {} to restart, and shift down to first \
                          with {} before letting the clutch out.",
@@ -578,6 +652,7 @@ impl DrivingState {
         // change; the setter only re-renders cues when the choice actually flips.
         self.trip.set_imperial(ctx.settings.imperial_units);
         let pos_before = self.trip.position_mi;
+        let generation_before = self.trip_generation;
         // Tell the trip model which stop's exit is signaled or on the ramp so its
         // plan-cancelled warning can tell a driver who is taking the exit from one
         // who blew past it. Set before trip.update (which runs check_stops) and
@@ -591,8 +666,28 @@ impl DrivingState {
         // The yard is announced when the truck has turned into it, not when
         // it rolls over the driveway's milepost on its way past the turn.
         self.trip.yard_entry_held = self.driveway_turn_pending();
-        for event in self.trip.update(dt) {
+        // The lower of the two when both hold: a low-speed zone's keeper
+        // governs under an open-road cruise set point.
+        self.trip.speed_control_target_mph = match (self.cruise_mph, self.keeper_mph) {
+            (Some(cruise), Some(keeper)) => Some(cruise.min(keeper)),
+            (cruise, keeper) => cruise.or(keeper),
+        };
+        let frame_start_hour = self.absolute_game_hour(ctx, None);
+        let trip_already_finished = self.trip.finished;
+        let mut events = self.trip.update(dt);
+        let frame_elapsed_min = self.trip.last_frame_game_min;
+        let frame_end_hour = self.absolute_game_hour(ctx, None);
+        record_driving_frame(self, ctx, frame_start_hour, frame_end_hour);
+        // A chain law posted or lifted by the sky changing is said before
+        // the weather line of the same frame: with the weather first, the
+        // sign call was lost behind it, and a driver heard the snow begin
+        // with no word of the law it posted (agent drive, 2026-11-21).
+        events.sort_by_key(|event| event.data.chain_law.is_none());
+        for event in events {
             self.handle_trip_event(ctx, &event);
+        }
+        if self.trip_generation == generation_before {
+            self.note_road_tally(pos_before);
         }
         if self.selected_stop_key.is_some()
             && self.trip.planned_stop_key != self.selected_stop_key
@@ -638,6 +733,7 @@ impl DrivingState {
             self.update_ramp_light(ctx, 0.0);
         }
         self.update_departure_ramp(ctx, moved_mi);
+        self.update_touch_stop_offer(ctx);
         self.bound_departure_merge_recovery(moved_mi, dt);
         // Every clock pin is settled for the frame by here.
         self.trace_clock_override(dt);
@@ -655,7 +751,12 @@ impl DrivingState {
         // moved out of is only open once the bubble has been stepped.
         self.update_lane_gap(ctx, dt);
 
-        self.update_hours_and_fatigue(ctx, dt);
+        if trip_already_finished {
+            // The route clock stops at the gate, but waiting to check in is still duty time.
+            self.update_hours_and_fatigue(ctx, dt);
+        } else {
+            self.update_hours_and_fatigue_with_minutes(ctx, frame_elapsed_min);
+        }
         self.update_audio(ctx, dt);
         self.update_announcements(ctx, dt);
         self.update_ambient_events(ctx, dt);
@@ -680,7 +781,10 @@ impl DrivingState {
         self.update_engine_brake_zone(ctx, dt);
         self.update_pull_over(ctx, dt, braking || emergency);
         self.update_brake_heat_cue(ctx, dt);
+        // Before the traction cues, which consume the snap flag.
+        self.update_chain_set(ctx);
         self.update_traction_cues(ctx);
+        self.update_runaway(ctx);
         self.update_chain_reminder(ctx);
         self.update_chain_law(ctx);
         self.update_chain_checkpoint_hold(ctx);
@@ -700,14 +804,14 @@ impl DrivingState {
                 // At a road stop's lot, off its own streets.
                 self.handle_stop_chain_end(ctx);
             } else if self.phase == DRIVE_PHASE_PICKUP {
-                self.handle_pickup_gate(ctx);
+                self.update_pickup_gate(ctx, dt);
             } else if self.ramp_mi.is_some() {
                 // The ramp watch owns the arrival, so a trip that finishes
                 // under the truck here is not the gate (Python `return`).
             } else if !self.destination_exit_taken {
                 self.handle_missed_destination_exit(ctx);
             } else {
-                self.handle_arrival_gate(ctx);
+                self.update_arrival_gate(ctx, dt);
             }
         }
     }
@@ -724,6 +828,10 @@ impl DrivingState {
         live::set_damage_pct(self.trip.truck.damage_pct);
         live::set_position_mi(self.trip.position_mi);
         live::set_speed_mph(self.trip.truck.speed_mph());
+        live::set_gaining(
+            self.trip.truck.net_accel_mph_per_s(),
+            self.trip.speed_control_target_mph,
+        );
         live::set_hazard_active(self.hazard_deadline.is_some());
         live::set_move_lockout(if !self.trip.truck.engine_on {
             live::LOCKOUT_ENGINE_OFF
@@ -735,7 +843,8 @@ impl DrivingState {
             0
         });
         live::set_arrival_menu_open(self.arrival_menu_open);
-        live::set_gate_stop_prompted(self.arrival_full_stop_said);
+        live::set_stop_menu_open(false);
+        live::set_gate_stop_prompted(self.gate.stop_prompted());
         live::set_on_ramp(self.ramp_mi.is_some());
         live::set_posted_limit_mph(match self.trip.entered_zone.as_ref() {
             Some(zone) => zone.limit_mph,

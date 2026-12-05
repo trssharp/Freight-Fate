@@ -15,11 +15,13 @@
 //! * [`cues`] -- what the lane sounds like: the edge ladder, off-pavement
 //!   transitions, the curve run's verdict, the transverse strips, the
 //!   locator and steering tocks, and the guidance director.
-//! * [`engine_audio`] -- the engine bed, the shift duck, road joints, the
+//! * [`engine_audio`] -- the engine bed, the shift duck, the
 //!   jake growl, the air-fill loop, and automatic retarder management.
 //! * [`radio`] -- reception, the FM fringe, station rotation and personal
 //!   playlists, the dial keys, and the live-data source syncs.
 //! * [`radio_synth`] -- the Roadhouse in Synthesized mode.
+//! * [`road_texture`] -- seams and bridge joints under the wheels.
+//! * [`outside`] -- birds, insects and the river outside the truck.
 //! * [`hazards`] -- the braking budget, automatic emergency braking, hazard
 //!   resolution, and the grade advisory.
 //! * [`enforcement`] -- the dash overspeed alert, the pull-over and its
@@ -28,6 +30,7 @@
 //!   the session-log trace of the clock's real-time pins.
 //! * [`conditions`] -- hot brakes, the destination approach assist, traction
 //!   states and the chain law.
+//! * [`runaway`] -- the two lines at the edges of a runaway.
 //!
 //! [`pending`] is this task's TEMPORARY stub surface: every method
 //! `driving_updates.py` called on a mixin that has not been ported yet. Each
@@ -46,11 +49,15 @@ pub mod frame;
 pub mod hazards;
 pub mod lanes;
 pub mod live_sources;
+pub mod outside;
 pub mod pacing;
 pub mod pending;
 pub mod radio;
 pub mod radio_channel3000;
 pub mod radio_synth;
+pub mod road_tally;
+pub mod road_texture;
+pub mod runaway;
 pub mod stops;
 
 use std::cell::Cell;
@@ -276,12 +283,16 @@ pub mod live {
         static SPEED_MPH: Cell<f64> = const { Cell::new(0.0) };
         static HAZARD_ACTIVE: Cell<bool> = const { Cell::new(false) };
         static ARRIVAL_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+        static STOP_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
         static GATE_STOP_PROMPTED: Cell<bool> = const { Cell::new(false) };
+        static STOP_OFFER_OPEN: Cell<bool> = const { Cell::new(false) };
         static ON_RAMP: Cell<bool> = const { Cell::new(false) };
         static POSTED_LIMIT_MPH: Cell<f64> = const { Cell::new(0.0) };
         static RAMP_HOLDING: Cell<bool> = const { Cell::new(false) };
         static EXIT_SIGNAL_ON: Cell<bool> = const { Cell::new(false) };
         static MOVE_LOCKOUT: Cell<u8> = const { Cell::new(0) };
+        static GAINING_MPH_PER_S: Cell<f64> = const { Cell::new(0.0) };
+        static SPEED_TARGET_MPH: Cell<Option<f64>> = const { Cell::new(None) };
     }
 
     /// What is stopping the truck moving under its own throttle, if
@@ -354,6 +365,26 @@ pub mod live {
         EXIT_SIGNAL_ON.with(|cell| cell.get())
     }
 
+    /// How fast the truck is gaining, and the speed cruise or the keeper is
+    /// taking it to: a sharp bend's queued call is still true while the
+    /// truck will bring more than the bend's number to it, though it is
+    /// still under that number now.
+    pub fn set_gaining(mph_per_s: f64, target_mph: Option<f64>) {
+        GAINING_MPH_PER_S.with(|cell| cell.set(mph_per_s));
+        SPEED_TARGET_MPH.with(|cell| cell.set(target_mph));
+    }
+
+    /// The speed the truck will bring to a bend `ahead_mi` up the road
+    /// (`ff_core::sim::bend_approach`).
+    pub fn approach_speed_mph(ahead_mi: f64) -> f64 {
+        ff_core::sim::bend_approach::bend_approach_speed_mph(
+            speed_mph(),
+            GAINING_MPH_PER_S.with(|cell| cell.get()),
+            ahead_mi,
+            SPEED_TARGET_MPH.with(|cell| cell.get()),
+        )
+    }
+
     pub fn set_overspeed_active(value: bool) {
         OVERSPEED_ACTIVE.with(|cell| cell.set(value));
     }
@@ -414,6 +445,17 @@ pub mod live {
         ARRIVAL_MENU_OPEN.with(|cell| cell.get())
     }
 
+    /// Whether a road stop's menu is opening or open (a rest area, a truck
+    /// stop, a scale). Stamped where it opens, since the drive stops ticking
+    /// then, and cleared by the next frame of driving.
+    pub fn set_stop_menu_open(value: bool) {
+        STOP_MENU_OPEN.with(|cell| cell.set(value));
+    }
+
+    pub fn stop_menu_open() -> bool {
+        STOP_MENU_OPEN.with(|cell| cell.get())
+    }
+
     /// Whether the gate's own "At <facility>. Stop..." line has been
     /// spoken -- the mirror of `arrival_full_stop_said`. The "ahead" line
     /// that precedes it is only worth rescuing while this is still false:
@@ -427,6 +469,19 @@ pub mod live {
 
     pub fn gate_stop_prompted() -> bool {
         GATE_STOP_PROMPTED.with(|cell| cell.get())
+    }
+
+    /// Whether the touch line for the stop the truck is waiting at still
+    /// holds: false once the double tap has opened the stop or the truck
+    /// has left it, so a cut copy handed back over the stop's own menu is
+    /// dropped. Stamped where it moves; the drive stops ticking under the
+    /// stop menu.
+    pub fn set_stop_offer_open(value: bool) {
+        STOP_OFFER_OPEN.with(|cell| cell.set(value));
+    }
+
+    pub fn stop_offer_open() -> bool {
+        STOP_OFFER_OPEN.with(|cell| cell.get())
     }
 }
 

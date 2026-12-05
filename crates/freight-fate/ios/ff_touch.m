@@ -6,7 +6,8 @@
 // VoiceOver on or off. The standard VoiceOver actions (double tap to
 // activate, swipe up and down on an adjustable element, the two-finger
 // scrub, the magic tap, the three-finger scroll) are answered too, for when
-// direct touch is not active.
+// direct touch is not active. While the system keyboard is open, it owns
+// VoiceOver touch exploration instead.
 //
 // The core rule: a flick is one step, a swipe and hold is continuous. A
 // stroke that travels ff_flick_points and lifts within ff_flick_seconds is
@@ -18,7 +19,8 @@
 // cancels the horn. A second finger tapping or flicking while a pedal is
 // held is a gesture of its own. No screen position is used, only relative
 // distances and times, so everything works anywhere on the screen.
-// Every gesture is queued as a small integer code; the Rust side
+// While Practice gestures is open, a hold in a direction also reports how far
+// it travelled as it lifts. Every gesture is queued as a small integer code; the Rust side
 // (`touch.rs`) drains the queue each frame and hands each gesture to the
 // game. Speech never comes from here: Prism speaks through VoiceOver's
 // announcement channel.
@@ -75,6 +77,12 @@ enum {
     FF_ROTATE_LEFT = 47,
     FF_KEYBOARD_CONNECTED = 48,
     FF_KEYBOARD_DISCONNECTED = 49,
+    FF_THREE_FINGER_HOLD_BEGAN = 50, // fires once; its lift sends nothing
+    // A hold's furthest travel along its direction, in whole points, as
+    // FF_TRAVEL_BASE plus the points (at most FF_TRAVEL_MAX). Sent as the
+    // finger lifts, only while ff_report_travel is on (Practice gestures).
+    FF_TRAVEL_BASE = 1000,
+    FF_TRAVEL_MAX = 999,
 };
 
 enum {
@@ -85,6 +93,12 @@ enum {
     FF_SECOND_SWIPE_LEFT = 4,
     FF_SECOND_SWIPE_RIGHT = 5,
 };
+
+// ff_keyboard.m, and ff_fingers.m (the raw fingers for the shared
+// recognizer).
+int32_t ff_touch_keyboard_connected(void);
+void ff_fingers_attach(UIView *surface);
+void ff_fingers_touches(NSSet<UITouch *> *touches, UIView *view, int32_t kind);
 
 #define FF_QUEUE_CAPACITY 64
 
@@ -122,6 +136,7 @@ void ff_touch_haptic(int kind) {
 // The haptic every action gets: a tick for one step, a bump for a hold
 // starting or ending, a warning for the deep swipe, a success for the key.
 static int ff_haptic_kind(int32_t code) {
+    if (code >= FF_TRAVEL_BASE) return -1;
     switch (code) {
     case FF_KEYBOARD_CONNECTED:
     case FF_KEYBOARD_DISCONNECTED:
@@ -132,6 +147,7 @@ static int ff_haptic_kind(int32_t code) {
     case FF_HOLD_RIGHT_BEGAN:
     case FF_STILL_HOLD_BEGAN:
     case FF_HORN_HOLD_BEGAN:
+    case FF_THREE_FINGER_HOLD_BEGAN:
     case FF_SECOND_STEER_LEFT_BEGAN:
     case FF_SECOND_STEER_RIGHT_BEGAN:
     case FF_SECOND_STEER_ENDED:
@@ -196,6 +212,17 @@ static const CGFloat FF_TAP_SLOP = 16.0;
 // moving at least this fraction of ff_flick_points per half window.
 static const CGFloat FF_FLICK_MOVING_FRACTION = 0.4;
 static const int FF_FLICK_EXTENSIONS = 3;
+// The two-finger scrub (VoiceOver's "go back", a quick z): the fingers'
+// sideways travel has to turn back at least FF_SCRUB_REVERSALS times, each
+// leg at least FF_SCRUB_LEG_POINTS long, all within FF_SCRUB_SECONDS of the
+// first touch. A turn counts only once the fingers have come back
+// FF_SCRUB_TURN_POINTS from the leg's furthest point, so a rebound or a
+// wobble as the fingers lift is not a turn. It is decided when the fingers
+// lift.
+static const int FF_SCRUB_REVERSALS = 2;
+static const CGFloat FF_SCRUB_LEG_POINTS = 20.0;
+static const CGFloat FF_SCRUB_TURN_POINTS = 8.0;
+static const NSTimeInterval FF_SCRUB_SECONDS = 1.0;
 
 void ff_touch_set_tuning(double flick_points, double flick_ms, double deep_factor,
                          double still_ms, double rotate_degrees) {
@@ -206,11 +233,12 @@ void ff_touch_set_tuning(double flick_points, double flick_ms, double deep_facto
     ff_rotate_degrees = fmax(10.0, fmin(90.0, rotate_degrees));
 }
 
-int32_t ff_touch_keyboard_connected(void) {
-    if (@available(iOS 14.0, *)) {
-        return GCKeyboard.coalescedKeyboard != nil;
-    }
-    return 0;
+// Practice gestures turns this on to hear how far each hold went; the
+// drive's queue never carries a length.
+static BOOL ff_report_travel = NO;
+
+void ff_touch_set_report_travel(int enabled) {
+    ff_report_travel = enabled != 0;
 }
 
 typedef NS_ENUM(NSInteger, FFDirection) { FFNone, FFUp, FFDown, FFLeft, FFRight };
@@ -241,6 +269,7 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
     int _flickExtensions;
     NSTimer *_stillTimer;
     int32_t _hold;
+    CGFloat _travel;
     UITouch *_second;
     CGPoint _secondStart;
     NSTimeInterval _secondStartTime;
@@ -263,6 +292,7 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
             _first = touch;
             _start = [touch locationInView:self.view];
             _direction = FFNone;
+            _travel = 0;
             _stillTimer = [NSTimer scheduledTimerWithTimeInterval:ff_still_seconds
                                                            target:self
                                                          selector:@selector(stillElapsed)
@@ -312,6 +342,13 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
                                                      selector:@selector(flickElapsed)
                                                      userInfo:nil
                                                       repeats:NO];
+    }
+    if (_direction != FFNone) {
+        CGFloat along = _direction == FFUp     ? -dy
+                        : _direction == FFDown ? dy
+                        : _direction == FFLeft ? -dx
+                                               : dx;
+        _travel = fmax(_travel, along);
     }
     // Only a stroke that has outlasted the flick window (the down hold has
     // begun) can become the deep swipe; a fast long flick down stays a flick.
@@ -379,6 +416,7 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
         if (_hold) {
             [self flushPendingTap];
             [self endSecond];
+            [self reportTravel];
             ff_emit(FF_HOLD_ENDED);
             self.state = UIGestureRecognizerStateEnded;
         } else if (_direction != FFNone && self.state == UIGestureRecognizerStatePossible) {
@@ -407,6 +445,16 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
             self.state = UIGestureRecognizerStateFailed;
         }
     }
+}
+
+// How far a hold in a direction went, for Practice gestures. A still hold
+// and a horn have no direction, so they report nothing.
+- (void)reportTravel {
+    if (!ff_report_travel || _direction == FFNone || _hold == FF_STILL_HOLD_BEGAN) {
+        return;
+    }
+    CGFloat points = fmin((CGFloat)FF_TRAVEL_MAX, fmax(0.0, round(_travel)));
+    ff_emit(FF_TRAVEL_BASE + (int32_t)points);
 }
 
 - (void)secondMoved {
@@ -522,6 +570,7 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
     _first = nil;
     _second = nil;
     _hold = 0;
+    _travel = 0;
     _direction = FFNone;
     _secondDirection = FFNone;
     _secondSteering = NO;
@@ -529,12 +578,185 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
 
 @end
 
-@interface FFTouchView : UIView <UIGestureRecognizerDelegate>
+// The two-finger scrub. It watches the midpoint of two touches, counts each
+// time its sideways travel comes back FF_SCRUB_TURN_POINTS from the end of
+// a leg of FF_SCRUB_LEG_POINTS, and decides when the fingers lift: FF_SCRUB_REVERSALS turns within
+// FF_SCRUB_SECONDS is a scrub, anything else fails. The two-finger flicks
+// left and right wait for it to fail, so a plain flick still arrives, at
+// the lift. A third finger fails it at once.
+
+@interface FFScrubRecognizer : UIGestureRecognizer
 @end
+
+@implementation FFScrubRecognizer {
+    NSMutableSet<UITouch *> *_touches;
+    NSTimeInterval _began;
+    CGFloat _legStart;
+    CGFloat _extreme;
+    int _sign;
+    int _reversals;
+    BOOL _tracking;
+}
+
+- (instancetype)initWithTarget:(id)target action:(SEL)action {
+    self = [super initWithTarget:target action:action];
+    if (self) {
+        _touches = [NSMutableSet set];
+    }
+    return self;
+}
+
+- (CGFloat)midpointX {
+    CGFloat sum = 0;
+    for (UITouch *touch in _touches) {
+        sum += [touch locationInView:self.view].x;
+    }
+    return _touches.count ? sum / _touches.count : 0;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [_touches unionSet:touches];
+    if (_touches.count > 2) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    if (_touches.count == 2) {
+        _began = event.timestamp;
+        _legStart = [self midpointX];
+        _extreme = _legStart;
+        _sign = 0;
+        _reversals = 0;
+        _tracking = YES;
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_tracking) {
+        return;
+    }
+    CGFloat x = [self midpointX];
+    if (_sign == 0) {
+        // The first movement sets the direction of the first leg.
+        _sign = x > _legStart ? 1 : (x < _legStart ? -1 : 0);
+        _extreme = x;
+        return;
+    }
+    if (_sign * (x - _extreme) > 0) {
+        // Still going the leg's way: the leg reaches further.
+        _extreme = x;
+    } else if (_sign * (_extreme - x) >= FF_SCRUB_TURN_POINTS) {
+        // A real turn. It counts when the leg that ended was long enough,
+        // and the next leg starts where this one turned.
+        if (fabs(_extreme - _legStart) >= FF_SCRUB_LEG_POINTS) {
+            _reversals++;
+        }
+        _legStart = _extreme;
+        _extreme = x;
+        _sign = -_sign;
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self finish:touches event:event];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)finish:(NSSet<UITouch *> *)touches event:(UIEvent *)event {
+    BOOL scrub = _tracking && _reversals >= FF_SCRUB_REVERSALS &&
+                 event.timestamp - _began <= FF_SCRUB_SECONDS;
+    [_touches minusSet:touches];
+    if (scrub) {
+        self.state = UIGestureRecognizerStateRecognized;
+    } else if (_touches.count == 0 || !_tracking) {
+        self.state = UIGestureRecognizerStateFailed;
+    }
+}
+
+- (void)reset {
+    [super reset];
+    [_touches removeAllObjects];
+    _tracking = NO;
+    _sign = 0;
+    _reversals = 0;
+}
+
+@end
+
+@interface FFTextField : UITextField <UITextFieldDelegate>
+@property(nonatomic, copy) NSString *publishedText;
+@property(nonatomic) NSUInteger publishedCursor;
+@property(nonatomic, strong) NSData *publishedBytes;
+@end
+
+@implementation FFTextField
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    ff_emit(FF_ACTIVATE);
+    return NO;
+}
+
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    UIKeyCommand *escape = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape
+                                              modifierFlags:0
+                                                     action:@selector(cancelField:)];
+    UIKeyCommand *paste = [UIKeyCommand keyCommandWithInput:@"v"
+                                             modifierFlags:UIKeyModifierControl
+                                                    action:@selector(paste:)];
+    if (@available(iOS 15.0, *)) {
+        paste.wantsPriorityOverSystemBehavior = YES;
+    }
+    return [(super.keyCommands ?: @[]) arrayByAddingObjectsFromArray:@[escape, paste]];
+}
+
+- (void)cancelField:(UIKeyCommand *)command {
+    [self accessibilityPerformEscape];
+}
+
+- (BOOL)accessibilityPerformEscape {
+    ff_emit(FF_ESCAPE);
+    return YES;
+}
+
+@end
+
+@interface FFTouchView : UIView <UIGestureRecognizerDelegate>
+@property(nonatomic) BOOL softwareKeyboardShown;
+- (BOOL)setFieldLabel:(NSString *)label text:(NSString *)text cursor:(NSUInteger)cursor;
+- (const char *)takeFieldEdit:(size_t *)len cursor:(size_t *)cursor;
+@end
+
+static __weak FFTouchView *ff_touch_surface;
+
+int32_t ff_touch_voice_over_running(void) {
+    return UIAccessibilityIsVoiceOverRunning();
+}
+
+int32_t ff_touch_software_keyboard_shown(void) {
+    return ff_touch_surface.softwareKeyboardShown;
+}
+
+int32_t ff_touch_set_field(const uint8_t *label, size_t labelLen, const uint8_t *text, size_t len, size_t cursor) {
+    if (!text) {
+        [ff_touch_surface setFieldLabel:nil text:nil cursor:0];
+        return 0;
+    }
+    NSString *name = [[NSString alloc] initWithBytes:label length:labelLen encoding:NSUTF8StringEncoding];
+    NSString *value = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+    return [ff_touch_surface setFieldLabel:name text:value cursor:cursor];
+}
+
+const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
+    return [ff_touch_surface takeFieldEdit:len cursor:cursor];
+}
 
 @implementation FFTouchView {
     UILongPressGestureRecognizer *_twoHold;
+    UILongPressGestureRecognizer *_threeHold;
     UIRotationGestureRecognizer *_rotation;
+    FFTextField *_field;
     BOOL _rotationFired;
     BOOL _hornCancelled;
 }
@@ -561,6 +783,18 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
                selector:@selector(voiceOverChanged:)
                    name:UIAccessibilityVoiceOverStatusDidChangeNotification
                  object:nil];
+    [center addObserver:self
+               selector:@selector(keyboardWillShow:)
+                   name:UIKeyboardWillShowNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(keyboardDidShow:)
+                   name:UIKeyboardDidShowNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(keyboardDidHide:)
+                   name:UIKeyboardDidHideNotification
+                 object:nil];
     if (@available(iOS 14.0, *)) {
         [center addObserver:self
                    selector:@selector(keyboardChanged:)
@@ -576,8 +810,21 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
     return self;
 }
 
+// iOS 13 put undo, redo and the editing shortcut bar on three fingers, the
+// same fingers as the command list tap. A responder opts out with
+// UIEditingInteractionConfigurationNone (UIResponder, iOS 13 and later); the
+// surface and the root view controller both answer it, since Apple's
+// documentation does not say where in the responder chain it is read.
+- (UIEditingInteractionConfiguration)editingInteractionConfiguration API_AVAILABLE(ios(13.0)) {
+    return UIEditingInteractionConfigurationNone;
+}
+
 - (void)installRecognizers {
-    [self tapWithTouches:3 taps:1 code:FF_THREE_FINGER_TAP];
+    // Three fingers held still are one press. The tap waits for the hold to
+    // fail, which it does as soon as the fingers lift early or move.
+    _threeHold = [self addHoldWithTouches:3 code:FF_THREE_FINGER_HOLD_BEGAN];
+    UITapGestureRecognizer *threeTap = [self tapWithTouches:3 taps:1 code:FF_THREE_FINGER_TAP];
+    [threeTap requireGestureRecognizerToFail:_threeHold];
     UITapGestureRecognizer *twoDouble = [self tapWithTouches:2 taps:2 code:FF_MAGIC_TAP];
     UITapGestureRecognizer *twoSingle = [self tapWithTouches:2 taps:1 code:FF_TWO_FINGER_TAP];
     [twoSingle requireGestureRecognizerToFail:twoDouble];
@@ -599,12 +846,18 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
         {3, UISwipeGestureRecognizerDirectionLeft, FF_THREE_FINGER_SWIPE_LEFT},
         {3, UISwipeGestureRecognizerDirectionRight, FF_THREE_FINGER_SWIPE_RIGHT},
     };
+    FFScrubRecognizer *scrub = [[FFScrubRecognizer alloc] initWithTarget:self action:@selector(scrubbed:)];
+    [self addGestureRecognizer:scrub];
     for (size_t i = 0; i < sizeof(swipes) / sizeof(swipes[0]); i++) {
         UISwipeGestureRecognizer *swipe =
             [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swiped:)];
         swipe.numberOfTouchesRequired = swipes[i].touches;
         swipe.direction = swipes[i].direction;
         [swipe setValue:@(swipes[i].code) forKey:@"ffCode"];
+        // The message flicks wait for the scrub to fail, at the lift.
+        if (swipes[i].code == FF_TWO_FINGER_SWIPE_LEFT || swipes[i].code == FF_TWO_FINGER_SWIPE_RIGHT) {
+            [swipe requireGestureRecognizerToFail:scrub];
+        }
         [self addGestureRecognizer:swipe];
     }
 
@@ -615,7 +868,6 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
 
     _twoHold = [self addHoldWithTouches:2 code:FF_HORN_HOLD_BEGAN];
     _twoHold.delegate = self;
-    [self addHoldWithTouches:3 code:FF_HORN_HOLD_BEGAN];
     _rotation = [[UIRotationGestureRecognizer alloc] initWithTarget:self action:@selector(rotated:)];
     _rotation.delegate = self;
     [self addGestureRecognizer:_rotation];
@@ -640,6 +892,17 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
 
 - (void)held:(UILongPressGestureRecognizer *)hold {
     int32_t code = [[hold valueForKey:@"ffCode"] intValue];
+    if (hold == _threeHold) {
+        // A press, not a held control: nothing to let go of at the lift.
+        // A third finger on a sounding horn stays the horn, as the shared
+        // recognizer has it.
+        BOOL horn = _twoHold.state == UIGestureRecognizerStateBegan ||
+                    _twoHold.state == UIGestureRecognizerStateChanged;
+        if (hold.state == UIGestureRecognizerStateBegan && !horn) {
+            ff_emit(code);
+        }
+        return;
+    }
     if (hold.state == UIGestureRecognizerStateBegan) {
         if (hold == _twoHold) {
             _hornCancelled = NO;
@@ -678,7 +941,121 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
 }
 
 - (void)voiceOverChanged:(NSNotification *)notification {
-    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, self);
+    if (!_field && (self.accessibilityTraits & UIAccessibilityTraitAllowsDirectInteraction)) {
+        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, self);
+    }
+}
+
+- (void)keyboardWillShow:(NSNotification *)notification {
+    self.accessibilityTraits &= ~UIAccessibilityTraitAllowsDirectInteraction;
+}
+
+- (void)keyboardDidShow:(NSNotification *)notification {
+    self.softwareKeyboardShown = YES;
+}
+
+- (void)keyboardDidHide:(NSNotification *)notification {
+    self.softwareKeyboardShown = NO;
+    self.accessibilityTraits |= UIAccessibilityTraitAllowsDirectInteraction;
+    if (!_field && UIAccessibilityIsVoiceOverRunning()) {
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self);
+    }
+}
+
+- (BOOL)setFieldLabel:(NSString *)label text:(NSString *)text cursor:(NSUInteger)cursor {
+    if (!text) {
+        if (_field) {
+            FFTextField *closed = _field;
+            _field = nil;
+            self.isAccessibilityElement = YES;
+            [closed resignFirstResponder];
+            [closed removeFromSuperview];
+            if (!self.softwareKeyboardShown && UIAccessibilityIsVoiceOverRunning()) {
+                UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self);
+            }
+        }
+        return NO;
+    }
+    UIView *host = self.superview;
+    BOOL opening = !_field;
+    if (opening) {
+        if (!host.window) {
+            return NO;
+        }
+        _field = [[FFTextField alloc] initWithFrame:CGRectZero];
+        _field.delegate = _field;
+        _field.borderStyle = UITextBorderStyleRoundedRect;
+        _field.backgroundColor = UIColor.systemBackgroundColor;
+        _field.textColor = UIColor.labelColor;
+        _field.autocorrectionType = UITextAutocorrectionTypeNo;
+        _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        _field.spellCheckingType = UITextSpellCheckingTypeNo;
+        _field.smartQuotesType = UITextSmartQuotesTypeNo;
+        _field.smartDashesType = UITextSmartDashesTypeNo;
+        _field.translatesAutoresizingMaskIntoConstraints = NO;
+        [host addSubview:_field];
+        UILayoutGuide *safe = host.safeAreaLayoutGuide;
+        NSLayoutYAxisAnchor *bottom = safe.bottomAnchor;
+        if (@available(iOS 15.0, *)) {
+            bottom = host.keyboardLayoutGuide.topAnchor;
+        }
+        [NSLayoutConstraint activateConstraints:@[
+            [_field.bottomAnchor constraintEqualToAnchor:bottom constant:-8],
+            [_field.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
+            [_field.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+            [_field.heightAnchor constraintEqualToConstant:44],
+        ]];
+    }
+    if (![_field.accessibilityLabel isEqualToString:label]) {
+        _field.accessibilityLabel = label;
+    }
+    if (opening) {
+        if (![_field becomeFirstResponder]) {
+            [_field removeFromSuperview];
+            _field = nil;
+            return NO;
+        }
+        self.isAccessibilityElement = NO;
+    }
+
+    BOOL textChanged = ![_field.text isEqualToString:text];
+    if (textChanged) {
+        _field.text = text;
+    }
+    NSInteger current = [_field offsetFromPosition:_field.beginningOfDocument
+                                        toPosition:_field.selectedTextRange.start ?: _field.endOfDocument];
+    if (opening || textChanged || current != (NSInteger)cursor) {
+        UITextPosition *position = [_field positionFromPosition:_field.beginningOfDocument
+                                                        offset:(NSInteger)cursor];
+        if (position) {
+            _field.selectedTextRange = [_field textRangeFromPosition:position toPosition:position];
+        }
+    }
+    _field.publishedText = text;
+    _field.publishedCursor = cursor;
+    if (opening) {
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, _field);
+    }
+    return YES;
+}
+
+- (const char *)takeFieldEdit:(size_t *)len cursor:(size_t *)cursor {
+    FFTextField *field = _field;
+    if (!field || field.markedTextRange) {
+        return NULL;
+    }
+    NSString *text = field.text ?: @"";
+    NSUInteger offset = (NSUInteger)[field offsetFromPosition:field.beginningOfDocument
+                                                   toPosition:field.selectedTextRange.start ?: field.endOfDocument];
+    if ([text isEqualToString:field.publishedText] && offset == field.publishedCursor) {
+        return NULL;
+    }
+    field.publishedText = text;
+    field.publishedCursor = offset;
+    field.publishedBytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+    *len = field.publishedBytes.length;
+    *cursor = offset;
+    return *len ? field.publishedBytes.bytes : "";
 }
 
 - (void)keyboardChanged:(NSNotification *)notification {
@@ -707,10 +1084,37 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
     }
 }
 
+- (void)scrubbed:(FFScrubRecognizer *)scrub {
+    if (scrub.state == UIGestureRecognizerStateRecognized) {
+        ff_emit(FF_ESCAPE);
+    }
+}
+
 - (void)swiped:(UISwipeGestureRecognizer *)swipe {
     if (swipe.state == UIGestureRecognizerStateEnded) {
         ff_emit([[swipe valueForKey:@"ffCode"] intValue]);
     }
+}
+
+// Raw fingers for the shared recognizer, queued only while it is on.
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ff_fingers_touches(touches, self, 0);
+    [super touchesBegan:touches withEvent:event];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ff_fingers_touches(touches, self, 1);
+    [super touchesMoved:touches withEvent:event];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ff_fingers_touches(touches, self, 2);
+    [super touchesEnded:touches withEvent:event];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ff_fingers_touches(touches, self, 3);
+    [super touchesCancelled:touches withEvent:event];
 }
 
 - (BOOL)accessibilityActivate {
@@ -773,22 +1177,9 @@ static const void *FF_CODE_KEY = &FF_CODE_KEY;
 }
 @end
 
-// Ask iOS to defer its edge gestures (Home, Control Center, Notification
-// Center) to a second swipe, so a stroke that starts at an edge still
-// reaches the game. SDL's controller answers this from a hint; ours always
-// answers every edge.
-static void ff_defer_screen_edges(UIViewController *controller) {
-    if (!controller) {
-        return;
-    }
-    SEL selector = @selector(preferredScreenEdgesDeferringSystemGestures);
-    Method base = class_getInstanceMethod([UIViewController class], selector);
-    IMP all_edges = imp_implementationWithBlock(^UIRectEdge(__unused id me) {
-        return UIRectEdgeAll;
-    });
-    class_replaceMethod(object_getClass(controller), selector, all_edges, method_getTypeEncoding(base));
-    [controller setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
-}
+// ff_window.m.
+void ff_defer_screen_edges(UIViewController *controller);
+void ff_no_editing_gestures(UIViewController *controller);
 
 // Lay the touch surface over SDL's view. `window` is the UIWindow SDL made
 // (what its window-manager info reports); a UIView is accepted as well.
@@ -810,94 +1201,10 @@ int32_t ff_touch_install(void *window) {
     }
     FFTouchView *surface = [[FFTouchView alloc] initWithFrame:host.bounds];
     [host addSubview:surface];
+    ff_touch_surface = surface;
+    ff_fingers_attach(surface);
     ff_defer_screen_edges(host.window.rootViewController);
+    ff_no_editing_gestures(host.window.rootViewController);
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, surface);
     return 1;
 }
-
-// The scene lifecycle. iOS 27 refuses to launch an app built against its SDK
-// without one (an Info.plist UIApplicationSceneManifest naming a scene
-// delegate), and SDL2 predates scenes: it makes its windows with
-// -initWithFrame:, which puts them on no scene, so they would never show.
-// FFSceneDelegate is the manifest's delegate, and every window made with
-// -initWithFrame: is moved onto the app's one window scene, whether it was
-// made before the scene connected (SDL's launch window) or after (the game
-// window). SDL still hears background and foreground through the
-// UIApplication notifications, which iOS posts under scenes too.
-
-static UIWindowScene *ff_scene;
-static NSPointerArray *ff_unplaced_windows;
-
-static void ff_place_window(UIWindow *window) {
-    if (window.windowScene) {
-        return;
-    }
-    if (ff_scene) {
-        window.windowScene = ff_scene;
-        return;
-    }
-    if (!ff_unplaced_windows) {
-        ff_unplaced_windows = [NSPointerArray weakObjectsPointerArray];
-    }
-    [ff_unplaced_windows addPointer:(__bridge void *)window];
-}
-
-@interface FFSceneDelegate : UIResponder <UIWindowSceneDelegate>
-@end
-
-@implementation FFSceneDelegate
-- (void)scene:(UIScene *)scene
-    willConnectToSession:(__unused UISceneSession *)session
-                 options:(__unused UISceneConnectionOptions *)options {
-    if (![scene isKindOfClass:[UIWindowScene class]]) {
-        return;
-    }
-    ff_scene = (UIWindowScene *)scene;
-    // The window shown last before the scene existed is the one to show now.
-    UIWindow *shown = nil;
-    for (UIWindow *window in ff_unplaced_windows.allObjects) {
-        window.windowScene = ff_scene;
-        if (!window.hidden) {
-            shown = window;
-        }
-    }
-    ff_unplaced_windows = nil;
-    [shown makeKeyAndVisible];
-}
-
-- (void)sceneDidDisconnect:(UIScene *)scene {
-    if (scene == ff_scene) {
-        ff_scene = nil;
-    }
-}
-@end
-
-@interface UIWindow (FFScene)
-@end
-
-@implementation UIWindow (FFScene)
-+ (void)load {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        SEL original = @selector(initWithFrame:);
-        SEL placed = @selector(initFFPlacedWithFrame:);
-        Method placed_method = class_getInstanceMethod(self, placed);
-        // UIWindow may inherit -initWithFrame: from UIView; give it its own
-        // copy first so the exchange never touches every UIView.
-        class_addMethod(self, original,
-                        method_getImplementation(class_getInstanceMethod(self, original)),
-                        method_getTypeEncoding(placed_method));
-        method_exchangeImplementations(class_getInstanceMethod(self, original), placed_method);
-    });
-}
-
-// An init-family name, so ARC gives it initializer ownership; after the
-// exchange this calls the original -initWithFrame:.
-- (instancetype)initFFPlacedWithFrame:(CGRect)frame {
-    UIWindow *window = [self initFFPlacedWithFrame:frame];
-    if (window) {
-        ff_place_window(window);
-    }
-    return window;
-}
-@end

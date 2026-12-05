@@ -1,11 +1,11 @@
 //! The spoken route POI menu: actions come from the corridor metadata
 //! (`RestStopState`).
 
-use ff_core::achievements::increment_stat;
 use ff_core::data::amenities::{classify_brand, spoken_amenities};
 use ff_core::data::buffs::{buffs_for_stop, Buff};
 use ff_core::models::solvency;
 use ff_core::pyfmt::{fmt_f, fmt_grouped, round_py_int, round_py_n};
+use ff_core::sim::alertness::Alertness;
 use ff_core::sim::hos;
 use ff_core::sim::roadside_inspection::InspectionLevel;
 use ff_core::sim::trip_models::RoadStop;
@@ -19,11 +19,12 @@ use crate::states::base::{Menu, MenuCore, MenuItem};
 use crate::states::city::PayDebtState;
 use crate::states::driving::{DrivingState, StopVisit};
 use crate::states::driving_core::{
-    advance_rest_clock, clock_text, deadline_text, hos_mut_of, hos_of, pay_advance_grant,
-    pay_advance_unavailable_reason, player_pays_operating_costs, poi_ambient_key, profile_mut_of,
-    profile_of, record_inspection, road_repair_cost, shut_down_engine, wake_air_instruction,
-    FacilityEngine, RigBuff, FIELD_REPAIR_DAMAGE_PCT, MECHANIC_CALLOUT_FEE, MECHANIC_WAIT_MIN,
-    MOTEL_COST, ROAD_BRAKE_COST_PER_PCT, ROAD_BRAKE_MIN, ROAD_TIRE_COST_PER_PCT, ROAD_TIRE_MIN,
+    advance_on_duty_clock, advance_rest_clock, clock_text, deadline_text, hos_mut_of, hos_of,
+    pay_advance_grant, pay_advance_unavailable_reason, player_pays_operating_costs,
+    poi_ambient_key, profile_mut_of, profile_of, record_inspection, road_repair_cost,
+    settle_lift_before_sleep, shut_down_engine, wake_air_instruction, FacilityEngine, RigBuff,
+    FIELD_REPAIR_DAMAGE_PCT, MECHANIC_CALLOUT_FEE, MECHANIC_WAIT_MIN, MOTEL_COST,
+    ROAD_BRAKE_COST_PER_PCT, ROAD_BRAKE_MIN, ROAD_TIRE_COST_PER_PCT, ROAD_TIRE_MIN,
     ROAD_TIRE_SPECIALIST_COST_PER_PCT, ROAD_TIRE_SPECIALIST_MIN, WALK_AROUND_MIN, WAVE_THROUGH_MIN,
 };
 use crate::states::driving_menu_states::{keep_rows, DriveRef};
@@ -31,12 +32,14 @@ use crate::states::driving_rest_states::back_on_the_road_line;
 use crate::states::driving_rest_states::fuel_pump::FuelPump;
 use crate::states::driving_rest_states::loyalty::LoyaltyRewardsState;
 use crate::states::driving_rest_states::rest_preview::{sleep_preview, SleepChoice};
+use crate::states::driving_rest_states::short_stay::{ShortStay, BREAK_ROW, FOOD_ROW};
 
 mod cat_scale;
 mod chains;
+mod services;
 
 const REST_STOP_INTRO_HELP: &str =
-    "Select a choice. Sleep reads a preview; select again to sleep. Breaks and sleep move the clock and the deadline.";
+    "Select a choice. Sleep reads a preview. Select again to sleep. Breaks and sleep move the clock and the deadline.";
 
 /// One-time menu focus when the driver arrives at a selected rest stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,10 +115,10 @@ impl RestStopState {
         if self.preferred_rest != RestFocus::Default {
             let focus = self.preferred_rest;
             let wanted = |text: &str| match focus {
-                RestFocus::Break => text == "Take a 30-minute break",
+                RestFocus::Break => text == BREAK_ROW,
                 // The fuel row's label carries the gallons and the price.
                 RestFocus::Fuel => text.starts_with("Refuel ") || text.starts_with("Fuel: "),
-                RestFocus::Food => text == "Food and coffee break",
+                RestFocus::Food => text == FOOD_ROW,
                 RestFocus::Sleep | RestFocus::Default => text == "Sleep 10 hours",
             };
             let index = self
@@ -165,8 +168,7 @@ impl RestStopState {
     }
 
     fn announce_over_drive(&mut self, ctx: &mut GameContext, d: &mut DrivingState) {
-        ctx.audio
-            .set_ambient(Some(poi_ambient_key(&self.stop, d.trip.local_hour())));
+        ctx.set_ambient(Some(poi_ambient_key(&self.stop, d.trip.local_hour())));
         let mut parts = vec![format!("{}.", self.stop.spoken_name())];
         if self.stop.stop_type == "weigh_station" {
             // An inspection, not hospitality: no parking chatter, no live lot
@@ -241,10 +243,8 @@ impl RestStopState {
             items.push(self.facility_engine_item_for(d.trip.truck.engine_on));
             let label = self.fuel_label(ctx, d);
             items.push(
-                MenuItem::new(label, |s: &mut Self, ctx| s.refuel(ctx)).help(
-                    "Fills the tank at the posted diesel price plus a 35 dollar service fee. Buys \
-                     what you can afford if cash is short. Engine must be off.",
-                ),
+                MenuItem::new(label, |s: &mut Self, ctx| s.refuel(ctx))
+                    .help(self.fuel_help(ctx, d)),
             );
         }
         if self.has_cat_scale() {
@@ -254,26 +254,10 @@ impl RestStopState {
             items.push(self.chains_item(ctx));
         }
         if has("food") {
-            items.push(
-                MenuItem::new("Food and coffee break", |s: &mut Self, ctx| {
-                    s.food_break(ctx)
-                })
-                .help(
-                    "Fifteen minutes off duty. Coffee eases fatigue a little, but does not \
-                     satisfy the 30-minute break rule.",
-                ),
-            );
+            items.push(Self::food_item());
         }
         if has("break") {
-            items.push(
-                MenuItem::new("Take a 30-minute break", |s: &mut Self, ctx| {
-                    s.take_break(ctx)
-                })
-                .help(
-                    "Satisfies the 30-minute break rule and eases fatigue. Clock and deadline \
-                     advance half an hour.",
-                ),
-            );
+            items.push(Self::break_item());
         }
         if has("sleep") {
             for hours in [2, 3, 7, 8] {
@@ -293,13 +277,13 @@ impl RestStopState {
                         "Sleep {} more to finish a 10-hour reset",
                         hos::duration_text(left / 60.0)
                     ),
-                    "Your rest since you parked counts. Full reset, fresh hours of service and \
-                     zero fatigue.",
+                    "Your rest since you parked counts. Full reset and fresh hours of service. \
+                     Sleep takes off 8 points of fatigue an hour.",
                 ),
                 None => (
                     "Sleep 10 hours".to_string(),
-                    "Full reset, fresh hours of service and zero fatigue. Clock and deadline \
-                     advance 10 hours.",
+                    "Full reset and fresh hours of service. Sleep takes off 8 points of fatigue \
+                     an hour. Clock and deadline advance 10 hours.",
                 ),
             };
             items.push(MenuItem::new(label, |s: &mut Self, ctx| s.sleep(ctx)).help(help));
@@ -315,8 +299,8 @@ impl RestStopState {
                     s.emergency_lot_sleep(ctx)
                 })
                 .help(
-                    "A legal 10-hour reset with poor rest, you wake still tired. Clock and \
-                     deadline advance 10 hours.",
+                    "A legal 10-hour reset with poor rest: 5 points of fatigue off an hour, \
+                     never below 30. Clock and deadline advance 10 hours.",
                 ),
             );
             items.push(
@@ -328,8 +312,8 @@ impl RestStopState {
                     |s: &mut Self, ctx| s.motel_sleep(ctx),
                 )
                 .help(
-                    "A real bed, paid from your own pocket. Legal reset, you wake fresh. Clock \
-                     and deadline advance 10 hours.",
+                    "A real bed, paid from your own pocket. Legal reset, and sleep takes off 8 \
+                     points of fatigue an hour. Clock and deadline advance 10 hours.",
                 ),
             );
         }
@@ -444,18 +428,14 @@ impl RestStopState {
             MenuItem::new("Walk around the truck", |s: &mut Self, ctx| {
                 s.walk_around(ctx)
             })
-            .help(
+            .help(format!(
                 "A pre-trip walk-around: what an inspector would find on the tractor and the \
-                 trailer. Fifteen minutes on duty.",
-            ),
+                 trailer. {} minutes on duty.",
+                fmt_f(d.hand_work_min(ctx, WALK_AROUND_MIN), 0)
+            )),
         );
         if has("save") {
-            items.push(
-                MenuItem::new("Save at this stop", |s: &mut Self, ctx| {
-                    s.save_here(ctx, false)
-                })
-                .help("Saves the drive at this stop."),
-            );
+            items.push(Self::save_item());
         }
         if self.pay_advance_available(ctx) {
             items.push(
@@ -532,60 +512,6 @@ impl RestStopState {
         ctx.push_state(state);
     }
 
-    fn take_break(&mut self, ctx: &mut GameContext) {
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            advance_rest_clock(d, ctx, 30.0, None, "");
-            hos_mut_of(ctx).take_break(30.0);
-            {
-                let p = profile_mut_of(ctx);
-                p.fatigue = hos::rest_break(p.fatigue);
-            }
-            format!(
-                "You took a 30-minute break. It is {}. Break requirement reset. {}",
-                clock_text(d.trip.local_hour()),
-                deadline_text(d, ctx)
-            )
-        }) else {
-            return;
-        };
-        // Twenty-five proper breaks. The 30-minute one is the break that
-        // counts -- the 15-minute food and coffee stop eases fatigue but
-        // resets nothing, so it is not one of these. Counted before the
-        // save, so a quit afterwards cannot lose it.
-        let breaks = increment_stat(profile_mut_of(ctx), "breaks_taken");
-        self.save_here(ctx, true);
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        ctx.award_achievement("break_taken");
-        if breaks >= 25 {
-            ctx.award_achievement("coffee_regular");
-        }
-        // The break counts toward a 10-hour reset; the reset row says so.
-        self.refresh(ctx, true);
-    }
-
-    fn food_break(&mut self, ctx: &mut GameContext) {
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            advance_rest_clock(d, ctx, 15.0, Some("off_duty"), "food and coffee");
-            hos_mut_of(ctx).take_break(15.0);
-            {
-                let p = profile_mut_of(ctx);
-                p.fatigue = hos::rest_coffee_break(p.fatigue);
-            }
-            format!(
-                "Coffee break. {}. Eases fatigue; does not count as your 30-minute break. {}",
-                clock_text(d.trip.local_hour()),
-                deadline_text(d, ctx)
-            )
-        }) else {
-            return;
-        };
-        self.save_here(ctx, true);
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        self.refresh(ctx, true);
-    }
-
     fn sleeper_split_rest(&mut self, ctx: &mut GameContext, hours: i64) {
         if self.confirm_sleep(ctx, SleepChoice::Sleeper(hours), 0.0) {
             return;
@@ -593,7 +519,8 @@ impl RestStopState {
         let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
             let minutes = (hours * 60) as f64;
             let engine_off = shut_down_engine(d, ctx);
-            advance_rest_clock(d, ctx, minutes, None, "");
+            advance_rest_clock(d, ctx, minutes, Some("sleeper_berth"), "");
+            settle_lift_before_sleep(d, ctx);
             let completed = hos_mut_of(ctx).sleeper_split_rest(minutes);
             let full_reset = hos_of(ctx)
                 .history
@@ -602,7 +529,7 @@ impl RestStopState {
             {
                 let p = profile_mut_of(ctx);
                 p.fatigue = if full_reset {
-                    hos::rest_sleep(p.fatigue)
+                    hos::rest_sleep(p.fatigue, minutes)
                 } else {
                     hos::rest_sleeper_split(p.fatigue, minutes, completed)
                 };
@@ -676,7 +603,8 @@ impl RestStopState {
         self.save_here(ctx, true);
         ctx.audio.play("ui/notify");
         ctx.say(&text);
-        ctx.award_achievement("slept_on_route");
+        // No Five-by-Two here: the badge is a full ten hours asleep in the
+        // lot, and a split rest is the night broken in two.
         self.refresh(ctx, true);
     }
 
@@ -685,21 +613,34 @@ impl RestStopState {
             return;
         }
         let before_fatigue = profile_of(ctx).fatigue;
+        // Finishing a reset already under way sleeps only what is left of it,
+        // which is not the full ten hours the badge asks for.
+        let full_night = hos_of(ctx).reset_minutes_left().is_none();
         let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
             let engine_off = shut_down_engine(d, ctx);
             let owed = hos_of(ctx).reset_minutes_left();
-            advance_rest_clock(d, ctx, owed.unwrap_or(hos::SLEEP_MIN), None, "");
+            let minutes = owed.unwrap_or(hos::SLEEP_MIN);
+            advance_rest_clock(d, ctx, minutes, Some("sleeper_berth"), "");
+            settle_lift_before_sleep(d, ctx);
             hos_mut_of(ctx).sleep();
-            {
+            // Sleep takes fatigue off by the hour, so a driver who went to
+            // bed exhausted can wake with some left.
+            let rested = {
                 let p = profile_mut_of(ctx);
-                p.fatigue = hos::rest_sleep(p.fatigue);
-            }
-            let slept = match owed {
-                Some(left) => format!(
+                p.fatigue = hos::rest_sleep(p.fatigue, minutes);
+                Alertness::from_fatigue(p.fatigue) == Alertness::Rested
+            };
+            let slept = match (owed, rested) {
+                (Some(left), true) => format!(
                     "You slept {} more, 10 hours of rest in a row, and woke rested.",
                     hos::duration_text(left / 60.0)
                 ),
-                None => "You slept 10 hours and woke rested.".to_string(),
+                (Some(left), false) => format!(
+                    "You slept {} more, 10 hours of rest in a row, and woke still tired.",
+                    hos::duration_text(left / 60.0)
+                ),
+                (None, true) => "You slept 10 hours and woke rested.".to_string(),
+                (None, false) => "You slept 10 hours and woke still tired.".to_string(),
             };
             format!(
                 "{engine_off}{slept} It is {}. Driving and duty clocks reset. {}{}",
@@ -713,8 +654,10 @@ impl RestStopState {
         self.save_here(ctx, true);
         ctx.audio.play("ui/notify");
         ctx.say(&text);
-        ctx.award_achievement("slept_on_route");
-        if before_fatigue < hos::FATIGUE_SEVERE {
+        if full_night {
+            ctx.award_achievement("slept_on_route");
+        }
+        if Alertness::from_fatigue(before_fatigue) < Alertness::Severe {
             ctx.award_achievement("sleep_before_exhaustion");
         }
         self.refresh(ctx, true);
@@ -746,8 +689,12 @@ impl RestStopState {
             // that skipped it while still sending the driver off to bed.
             let engine_off = shut_down_engine(d, ctx);
             advance_rest_clock(d, ctx, hos::SLEEP_MIN, None, "");
+            settle_lift_before_sleep(d, ctx);
             hos_mut_of(ctx).sleep();
-            profile_mut_of(ctx).fatigue = 0.0;
+            {
+                let p = profile_mut_of(ctx);
+                p.fatigue = hos::rest_sleep(p.fatigue, hos::SLEEP_MIN);
+            }
             let money = profile_of(ctx).money();
             format!(
                 "{engine_off}Motel, {} dollars, 10 hours. {}. Driving and duty clocks reset. \
@@ -780,13 +727,14 @@ impl RestStopState {
         let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
             let engine_off = shut_down_engine(d, ctx);
             advance_rest_clock(d, ctx, hos::SLEEP_MIN, None, "");
+            settle_lift_before_sleep(d, ctx);
             hos_mut_of(ctx).sleep();
             {
                 let p = profile_mut_of(ctx);
-                p.fatigue = hos::rest_shoulder(p.fatigue);
+                p.fatigue = hos::rest_poor_sleep(p.fatigue, hos::SLEEP_MIN);
             }
             format!(
-                "{engine_off}Slept 10 hours in the lot. {}. Driving and duty clocks reset; rest was poor. \
+                "{engine_off}Slept 10 hours in the lot. {}. Driving and duty clocks reset. Rest was poor. \
                  {}{}",
                 clock_text(d.trip.local_hour()),
                 deadline_text(d, ctx),
@@ -799,561 +747,6 @@ impl RestStopState {
         ctx.audio.play("ui/notify");
         ctx.say(&text);
         ctx.award_achievement("slept_on_route");
-    }
-
-    fn repair(&mut self, ctx: &mut GameContext) {
-        let damage = self
-            .driving
-            .read(|d| d.trip.truck.damage_pct)
-            .unwrap_or(0.0);
-        if damage < 1.0 {
-            ctx.say("The truck does not need repair.");
-            return;
-        }
-        let carrier = !player_pays_operating_costs(&profile_of(ctx).business_status);
-        if !carrier {
-            let cost = ff_core::models::economy::Economy::repair_cost(damage);
-            if profile_of(ctx).money() < cost {
-                ctx.audio.play("ui/error");
-                ctx.say(&format!(
-                    "Repair costs {} dollars. You cannot afford it.",
-                    fmt_grouped(cost, 0)
-                ));
-                return;
-            }
-            profile_mut_of(ctx).spend(cost);
-            let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-                d.trip.truck.damage_pct = 0.0;
-                advance_rest_clock(d, ctx, 60.0, None, "");
-                hos_mut_of(ctx).on_duty(60.0);
-                let money = profile_of(ctx).money();
-                format!(
-                    "Truck repaired for {} dollars. It is {}. You have {} dollars. {}",
-                    fmt_grouped(cost, 0),
-                    clock_text(d.trip.local_hour()),
-                    fmt_grouped(money, 0),
-                    deadline_text(d, ctx)
-                )
-            }) else {
-                return;
-            };
-            self.save_here(ctx, true);
-            ctx.audio.play("ui/notify");
-            ctx.say(&text);
-        } else {
-            let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-                d.trip.truck.damage_pct = 0.0;
-                advance_rest_clock(d, ctx, 60.0, None, "");
-                hos_mut_of(ctx).on_duty(60.0);
-                format!(
-                    "Shop repaired {} percent damage on the carrier account. It is {}. {}",
-                    fmt_f(damage, 0),
-                    clock_text(d.trip.local_hour()),
-                    deadline_text(d, ctx)
-                )
-            }) else {
-                return;
-            };
-            self.save_here(ctx, true);
-            ctx.audio.play("ui/notify");
-            ctx.say(&text);
-        }
-        ctx.award_achievement("garage_repair");
-        if damage >= 75.0 {
-            ctx.award_achievement("deep_repair");
-        }
-    }
-
-    fn roadside_assistance(&mut self, ctx: &mut GameContext) {
-        let damage = self
-            .driving
-            .read(|d| d.trip.truck.damage_pct)
-            .unwrap_or(0.0);
-        if damage < 1.0 {
-            ctx.say("The truck does not need roadside assistance.");
-            return;
-        }
-        // A field patch only brings damage down to its own floor; under it,
-        // the call-out bought nothing and the line claimed a repair.
-        if damage <= FIELD_REPAIR_DAMAGE_PCT {
-            ctx.say(&format!(
-                "A roadside patch cannot bring the truck under {} percent damage. A repair \
-                 shop can.",
-                fmt_f(FIELD_REPAIR_DAMAGE_PCT, 0)
-            ));
-            return;
-        }
-        let cost = road_repair_cost(damage, FIELD_REPAIR_DAMAGE_PCT, MECHANIC_CALLOUT_FEE);
-        let carrier_paid = !player_pays_operating_costs(&profile_of(ctx).business_status);
-        if !carrier_paid {
-            let money = profile_of(ctx).money();
-            if money < cost {
-                ctx.audio.play("ui/error");
-                ctx.say(&format!(
-                    "Roadside assistance costs {} dollars and you have {} dollars.",
-                    fmt_grouped(cost, 0),
-                    fmt_grouped(money, 0)
-                ));
-                return;
-            }
-            profile_mut_of(ctx).spend(cost);
-        }
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            d.trip.truck.damage_pct = damage.min(FIELD_REPAIR_DAMAGE_PCT);
-            advance_rest_clock(d, ctx, MECHANIC_WAIT_MIN, None, "");
-            hos_mut_of(ctx).on_duty(MECHANIC_WAIT_MIN);
-            let billing = if carrier_paid {
-                "on the carrier breakdown account".to_string()
-            } else {
-                format!("for {} dollars", fmt_grouped(cost, 0))
-            };
-            format!(
-                "Roadside assistance patched the truck to {} percent damage {billing}. It is {}. \
-                 {}",
-                fmt_f(d.trip.truck.damage_pct, 0),
-                clock_text(d.trip.local_hour()),
-                deadline_text(d, ctx)
-            )
-        }) else {
-            return;
-        };
-        self.save_here(ctx, true);
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        ctx.award_achievement("roadside_fix");
-    }
-
-    fn tire_bay(&self) -> bool {
-        classify_brand(&self.stop.name).is_some_and(|b| b.signature.contains(&"tires"))
-    }
-
-    fn tire_rate(&self) -> f64 {
-        if self.tire_bay() {
-            ROAD_TIRE_SPECIALIST_COST_PER_PCT
-        } else {
-            ROAD_TIRE_COST_PER_PCT
-        }
-    }
-
-    fn tire_label(&self, ctx: &GameContext, d: &DrivingState) -> String {
-        let wear = d.trip.truck.tire_wear_pct;
-        if wear < 1.0 {
-            return "Tires: top shape".to_string();
-        }
-        if !player_pays_operating_costs(&profile_of(ctx).business_status) {
-            return format!(
-                "Replace tires: {} percent wear, carrier billed",
-                fmt_f(wear, 0)
-            );
-        }
-        let cost = round_py_n(wear * self.tire_rate(), 2);
-        format!(
-            "Replace tires: {} percent wear for {} dollars",
-            fmt_f(wear, 0),
-            fmt_grouped(cost, 0)
-        )
-    }
-
-    fn service_wear(&mut self, ctx: &mut GameContext, meter: WearMeter) {
-        let (cost_per_pct, minutes, duty_note, fresh_say, service_noun, carrier_done, done_say) =
-            match meter {
-                WearMeter::Tire => (
-                    self.tire_rate(),
-                    if self.tire_bay() {
-                        ROAD_TIRE_SPECIALIST_MIN
-                    } else {
-                        ROAD_TIRE_MIN
-                    },
-                    "road tire service",
-                    "The tires are already in top shape.",
-                    "tire service",
-                    "replaced the tires",
-                    "Tires replaced.",
-                ),
-                WearMeter::Brake => (
-                    ROAD_BRAKE_COST_PER_PCT,
-                    ROAD_BRAKE_MIN,
-                    "road brake service",
-                    "The brakes are already in top shape.",
-                    "a brake job",
-                    "relined the brakes",
-                    "Brakes relined.",
-                ),
-            };
-        self.road_wear_service(
-            ctx,
-            meter,
-            cost_per_pct,
-            minutes,
-            duty_note,
-            fresh_say,
-            service_noun,
-            carrier_done,
-            done_say,
-        );
-    }
-
-    /// Brand-shop wear service on the road, all-or-nothing like road repair.
-    ///
-    /// Partial service stays a terminal-garage courtesy; a road shop sells
-    /// the whole job or none of it.
-    #[allow(clippy::too_many_arguments)]
-    fn road_wear_service(
-        &mut self,
-        ctx: &mut GameContext,
-        meter: WearMeter,
-        cost_per_pct: f64,
-        minutes: f64,
-        duty_note: &str,
-        fresh_say: &str,
-        service_noun: &str,
-        carrier_done: &str,
-        done_say: &str,
-    ) {
-        let wear = self
-            .driving
-            .read(|d| match meter {
-                WearMeter::Tire => d.trip.truck.tire_wear_pct,
-                WearMeter::Brake => d.trip.truck.brake_wear_pct,
-            })
-            .unwrap_or(0.0);
-        if wear < 1.0 {
-            ctx.say(fresh_say);
-            return;
-        }
-        let carrier = !player_pays_operating_costs(&profile_of(ctx).business_status);
-        let cost = round_py_n(wear * cost_per_pct, 2);
-        if !carrier && profile_of(ctx).money() < cost {
-            ctx.audio.play("ui/error");
-            ctx.say(&format!(
-                "{} costs {} dollars here. You cannot afford it.",
-                py_capitalize(service_noun),
-                fmt_grouped(cost, 0)
-            ));
-            return;
-        }
-        if !carrier {
-            profile_mut_of(ctx).spend(cost);
-        }
-        let duty_note = duty_note.to_string();
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            match meter {
-                WearMeter::Tire => d.trip.truck.tire_wear_pct = 0.0,
-                WearMeter::Brake => d.trip.truck.brake_wear_pct = 0.0,
-            }
-            advance_rest_clock(d, ctx, minutes, Some("on_duty_not_driving"), &duty_note);
-            hos_mut_of(ctx).on_duty(minutes);
-            if carrier {
-                format!(
-                    "The shop {carrier_done} at {} percent wear on the carrier account. It is \
-                     {}. {}",
-                    fmt_f(wear, 0),
-                    clock_text(d.trip.local_hour()),
-                    deadline_text(d, ctx)
-                )
-            } else {
-                let money = profile_of(ctx).money();
-                format!(
-                    "{done_say} {} dollars. It is {}. You have {} dollars. {}",
-                    fmt_grouped(cost, 0),
-                    clock_text(d.trip.local_hour()),
-                    fmt_grouped(money, 0),
-                    deadline_text(d, ctx)
-                )
-            }
-        }) else {
-            return;
-        };
-        self.save_here(ctx, true);
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        self.refresh(ctx, true);
-    }
-
-    fn buff_price(&self, buff: &Buff) -> f64 {
-        if buff.free_with_fuel && (self.visit.fueled || self.visit.free_shower) {
-            return 0.0;
-        }
-        buff.price
-    }
-
-    /// Spoken cost for a buff row or purchase line.
-    ///
-    /// Free showers after fuel keep the fuel wording; catalog-free items (Wall
-    /// Drug ice water) just say free. Sub-dollar prices speak in cents so
-    /// five-cent coffee is not rounded to "0 dollars".
-    fn format_buff_price_amount(price: f64) -> String {
-        if price < 1.0 {
-            let cents = round_py_int(price * 100.0).max(1);
-            if cents == 1 {
-                "1 cent".to_string()
-            } else {
-                format!("{cents} cents")
-            }
-        } else {
-            format!("{} dollars", fmt_grouped(price, 0))
-        }
-    }
-
-    fn buff_label(&self, buff: &Buff) -> String {
-        let price = self.buff_price(buff);
-        if price <= 0.0 {
-            if buff.free_with_fuel && self.visit.fueled {
-                return format!("{}: free with your fuel purchase", buff.label);
-            }
-            if buff.free_with_fuel {
-                return format!("{}: free with your loyalty reward", buff.label);
-            }
-            return format!("{}: free", buff.label);
-        }
-        format!("{}: {}", buff.label, Self::format_buff_price_amount(price))
-    }
-
-    /// Apply a consumable buff purchase (`data/buffs.rs`).
-    ///
-    /// Food, drink, and showers are personal money even for company drivers
-    /// -- the carrier pays for the truck, not your dinner. Rig care (lube,
-    /// tires) is truck work, so the carrier covers it.
-    fn buy_buff(&mut self, ctx: &mut GameContext, buff_id: &str) {
-        let action_refs: Vec<&str> = self.stop.actions.iter().map(String::as_str).collect();
-        let Some(buff) = buffs_for_stop(&self.stop.name, &action_refs)
-            .into_iter()
-            .find(|b| b.id == buff_id)
-        else {
-            return;
-        };
-        let price = self.buff_price(buff);
-        let rig_buff = buff.group == "engine" || buff.group == "tire";
-        let carrier_pays =
-            rig_buff && !player_pays_operating_costs(&profile_of(ctx).business_status);
-        if !carrier_pays && profile_of(ctx).money() < price {
-            ctx.audio.play("ui/error");
-            ctx.say(&format!(
-                "The {} costs {} and you have {} dollars.",
-                buff.label.to_lowercase(),
-                Self::format_buff_price_amount(price),
-                fmt_grouped(profile_of(ctx).money(), 0)
-            ));
-            return;
-        }
-        if !carrier_pays {
-            profile_mut_of(ctx).spend(price);
-        }
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            if rig_buff {
-                d.rig_buffs.insert(
-                    buff.group.clone(),
-                    RigBuff {
-                        id: buff.id.clone(),
-                        label: buff.label.clone(),
-                        rate: buff.rate,
-                    },
-                );
-                advance_rest_clock(
-                    d,
-                    ctx,
-                    buff.stop_minutes,
-                    Some("on_duty_not_driving"),
-                    &buff.label.to_lowercase(),
-                );
-                hos_mut_of(ctx).on_duty(buff.stop_minutes);
-            } else {
-                if buff.fatigue_instant > 0.0 {
-                    let p = profile_mut_of(ctx);
-                    p.fatigue = (p.fatigue - buff.fatigue_instant).max(0.0);
-                }
-                let expires_h = d.absolute_game_hour(ctx, None) + buff.duration_game_h;
-                profile_mut_of(ctx).add_timed_buff(json!({
-                    "id": buff.id,
-                    "label": buff.label,
-                    "group": buff.group,
-                    "rate": buff.rate,
-                    "expires_h": expires_h,
-                    "worn_off": buff.worn_off,
-                }));
-                // Real off-duty time: a 30-minute meal also satisfies the
-                // break rule, same as any other break. Never extra hours.
-                advance_rest_clock(
-                    d,
-                    ctx,
-                    buff.stop_minutes,
-                    Some("off_duty"),
-                    &buff.label.to_lowercase(),
-                );
-                hos_mut_of(ctx).take_break(buff.stop_minutes);
-            }
-            let from_reward = buff.free_with_fuel && price <= 0.0 && !self.visit.fueled;
-            if from_reward {
-                // A redeemed shower is one shower.
-                d.stop_visit(&self.stop).free_shower = false;
-            }
-            let billing = if carrier_pays {
-                "Billed to the carrier.".to_string()
-            } else if price <= 0.0 {
-                if from_reward {
-                    "Free with your loyalty reward.".to_string()
-                } else if buff.free_with_fuel {
-                    "Free with your fuel purchase.".to_string()
-                } else {
-                    "Free.".to_string()
-                }
-            } else {
-                format!(
-                    "{}. You have {} dollars.",
-                    Self::format_buff_price_amount(price),
-                    fmt_grouped(profile_of(ctx).money(), 0)
-                )
-            };
-            format!(
-                "{} {billing} It is {}. {}",
-                buff.purchased,
-                clock_text(d.trip.local_hour()),
-                deadline_text(d, ctx)
-            )
-        }) else {
-            return;
-        };
-        self.save_here(ctx, true);
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        self.refresh(ctx, true);
-    }
-
-    fn inspect(&mut self, ctx: &mut GameContext) {
-        // Nobody is in a closed scale house: the row says so and nothing
-        // else happens. It used to run the check-in all the same -- marking
-        // the stop inspected, playing the notify tone and saving -- for a
-        // scale that settles nothing (QA, 2026-10-07). No time, no record.
-        let open = self
-            .driving
-            .read(|d| d.scale_is_open(&self.stop))
-            .unwrap_or(false);
-        if !open {
-            ctx.say(&format!(
-                "{} is closed. Pull back onto the highway.",
-                self.stop.spoken_name()
-            ));
-            return;
-        }
-        let Some((text, waved)) = self.check_in(ctx) else {
-            return;
-        };
-        self.refresh(ctx, true);
-        ctx.say(&text);
-        ctx.say_with(self.current_text(ctx), Say::queued().review(false));
-        if waved {
-            record_inspection(ctx);
-        }
-    }
-
-    /// Whether this is an open scale the driver has not checked in at yet.
-    fn check_in_pending(&self) -> bool {
-        self.stop.actions.iter().any(|a| a == "inspect")
-            && !self.visit.inspected
-            && self
-                .driving
-                .read(|d| d.scale_is_open(&self.stop))
-                .unwrap_or(false)
-    }
-
-    /// The scale check-in itself, settled and saved: the spoken result, and
-    /// whether the lane waved the truck through.
-    ///
-    /// Open scales only: `inspect` answers a closed one before this runs,
-    /// and Back runs it only while `check_in_pending`, which is open-only.
-    fn check_in(&mut self, ctx: &mut GameContext) -> Option<(String, bool)> {
-        let stop = self.stop.clone();
-        let result = self.driving.clone().with(ctx, |d, ctx| {
-            d.stop_visit(&stop).inspected = true;
-            ctx.audio.play("ui/notify");
-            // A valid decal is waved through on sight (CVSA Operational
-            // Policy 5), unless the record is targeted.
-            if d.decal_waves_through(ctx) {
-                advance_rest_clock(d, ctx, WAVE_THROUGH_MIN, None, "");
-                hos_mut_of(ctx).on_duty(WAVE_THROUGH_MIN);
-                return (
-                    format!(
-                        "Inspection check-in complete at {}. The inspection decal on the \
-                         windshield gets you waved straight back onto the highway. It is {}. {}",
-                        stop.spoken_name(),
-                        clock_text(d.trip.local_hour()),
-                        deadline_text(d, ctx)
-                    ),
-                    true,
-                );
-            }
-            // Whether the screening lane waves you through or pulls you in is
-            // the safety record's job. A clean career is waved through nearly
-            // every time; a career carrying citations, out-of-service history
-            // and a beaten-up truck is pulled in at every open scale.
-            if !d.scale_selects_driver(ctx, &stop) {
-                advance_rest_clock(d, ctx, WAVE_THROUGH_MIN, None, "");
-                hos_mut_of(ctx).on_duty(WAVE_THROUGH_MIN);
-                return (
-                    format!(
-                        "Inspection check-in complete at {}. Officers wave you straight back \
-                         onto the highway. {} It is {}. {}",
-                        stop.spoken_name(),
-                        d.safety_record_line(ctx),
-                        clock_text(d.trip.local_hour()),
-                        deadline_text(d, ctx)
-                    ),
-                    true,
-                );
-            }
-            // The lane is a real Level 1: driver, paperwork, walk-around and
-            // under the truck, settled where it stands.
-            let report = d.inspection_report(ctx, InspectionLevel::Full);
-            let outcome = d.settle_inspection(ctx, &report);
-            (
-                format!(
-                    "Inspection check-in complete at {}. Officers pull you into the inspection \
-                     lane. {outcome} {} It is {}. {}",
-                    stop.spoken_name(),
-                    d.safety_record_line(ctx),
-                    clock_text(d.trip.local_hour()),
-                    deadline_text(d, ctx)
-                ),
-                false,
-            )
-        })?;
-        // The fine, the citation and the done check-in are on disk before a
-        // quit could take them back.
-        self.save_here(ctx, true);
-        Some(result)
-    }
-
-    /// The driver's own pre-trip: what an inspector would find on the
-    /// tractor and the hooked trailer, before an inspector does.
-    fn walk_around(&mut self, ctx: &mut GameContext) {
-        let Some(text) = self.driving.clone().with(ctx, |d, ctx| {
-            let lines = d.walk_around_lines(ctx);
-            advance_rest_clock(
-                d,
-                ctx,
-                WALK_AROUND_MIN,
-                Some("on_duty_not_driving"),
-                "pre-trip walk-around",
-            );
-            hos_mut_of(ctx).on_duty(WALK_AROUND_MIN);
-            let body = if lines.is_empty() {
-                "Nothing to write up: tires, brakes, lights and the trailer would all pass."
-                    .to_string()
-            } else {
-                lines.join(" ")
-            };
-            format!(
-                "Walk-around done, {} minutes. {body} It is {}. {}",
-                fmt_f(WALK_AROUND_MIN, 0),
-                clock_text(d.trip.local_hour()),
-                deadline_text(d, ctx)
-            )
-        }) else {
-            return;
-        };
-        ctx.audio.play("ui/notify");
-        ctx.say(&text);
-        ctx.say_with(self.current_text(ctx), Say::queued().review(false));
     }
 
     /// [`FacilityEngine::facility_engine_item`] with engine state already in hand
@@ -1460,7 +853,14 @@ impl FuelPump for RestStopState {
     }
 }
 
+impl ShortStay for RestStopState {}
+
 impl Menu for RestStopState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -1548,8 +948,9 @@ impl Menu for RestStopState {
         Some(PresenceState::new("Resting at a stop", &detail))
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         self.presence(ctx)
+            .map(crate::online_presence::OnlineReport::hauling)
     }
 
     fn go_back(&mut self, ctx: &mut GameContext) {

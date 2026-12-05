@@ -592,7 +592,7 @@ fn arrive_driven(
         // Stopped at the gate with the hold prompt spoken IS the arrival: the
         // assist holds there and waits for the driver to pull in.
         if harness
-            .read_drive(|d| d.arrival_full_stop_said && d.truck().speed_mph() <= DOCKING_MAX_MPH)
+            .read_drive(|d| d.gate.stop_prompted() && d.truck().speed_mph() <= DOCKING_MAX_MPH)
         {
             ready = true;
             break;
@@ -1410,7 +1410,7 @@ fn arrive_from_the_sign(
                 d.ramp_terminal_done,
                 d.truck().speed_mph(),
                 d.surface_chain,
-                d.arrival_full_stop_said,
+                d.gate.stop_prompted(),
             )
         });
         on_chain |= chain;
@@ -1561,7 +1561,7 @@ fn test_with_the_assist_off_the_clear_sign_still_hands_the_last_stretch_to_the_d
     let release = arrive_from_the_sign(destination, false, false);
     assert!(release.stopped_at_sign, "{}", release.report(destination));
     assert!(
-        release.said("Stopped at the sign. Clear; pull ahead onto the streets."),
+        release.said("Stopped at the sign. Clear. Pull ahead onto the streets."),
         "{}",
         release.report(destination)
     );
@@ -1665,8 +1665,11 @@ fn test_shelby_cross_dock_approach_assist_reaches_the_arrival_gate() {
             "level {level}: gate crawl exceeded its throttle authority: {}",
             arrival.report(&destination)
         );
+        // One line says the assist has the pedals: the entrance's, or the
+        // ramp's where the ramp ends at the gate (owner, 2026-10-25), never
+        // both.
         assert!(
-            arrival.said("Slowing for the entrance."),
+            arrival.said("Slowing for the entrance.") != arrival.said("Slowing for the ramp."),
             "level {level}: {}",
             arrival.report(&destination)
         );

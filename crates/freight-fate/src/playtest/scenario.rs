@@ -22,9 +22,59 @@ use ff_core::models::credentials::credential_keys;
 use ff_core::models::profile::Profile;
 use ff_core::playtest_levers::{apply_city, apply_clock, resolve_city_forgiving};
 use ff_core::pyfmt::fmt_grouped;
+use ff_core::sim::alertness::Alertness;
+use ff_core::sim::hos::HosClock;
+use ff_core::sim::road_texture::song::HeldSong;
 use ff_core::sim::vehicle::TruckState;
+use ff_core::sim::weather::WeatherKind;
 
 use crate::app::GameContext;
+
+/// The co-driver's logbook counters, in game minutes. `None` leaves that
+/// counter as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CoDriverHos {
+    pub driving_min: Option<f64>,
+    pub duty_min: Option<f64>,
+    pub since_break_min: Option<f64>,
+    /// Unbroken rest so far, in the sleeper, toward their 10 hours.
+    pub rest_min: Option<f64>,
+}
+
+impl CoDriverHos {
+    /// True when no counter was asked for.
+    pub fn is_empty(&self) -> bool {
+        *self == CoDriverHos::default()
+    }
+
+    /// Put the counters on the co-driver's logbook.
+    pub fn apply(&self, hos: &mut HosClock) {
+        if let Some(minutes) = self.driving_min {
+            hos.driving_min = minutes;
+        }
+        if let Some(minutes) = self.duty_min {
+            hos.duty_min = minutes;
+        }
+        if let Some(minutes) = self.since_break_min {
+            hos.since_break_min = minutes;
+        }
+        if let Some(minutes) = self.rest_min {
+            hos.off_duty_min = minutes;
+            hos.non_driving_min = minutes;
+            hos.status = "sleeper_berth".to_string();
+        }
+    }
+
+    /// What the counters are now, for the agent to hear back.
+    fn note(&self, hos: &HosClock) -> String {
+        let left = ff_core::models::co_driver::shift_left_min(hos, "realistic").unwrap_or(0.0);
+        format!(
+            "Co-driver's logbook: {:.0} minutes driven, {:.0} on duty, {:.0} since a break, \
+             {:.0} of rest; {left:.0} minutes of driving left on Realistic hours.",
+            hos.driving_min, hos.duty_min, hos.since_break_min, hos.off_duty_min
+        )
+    }
+}
 
 /// The situation asked for. `None` leaves that part of the career alone.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -48,6 +98,11 @@ pub struct Scenario {
     /// inspection reads.
     pub tire_wear_pct: Option<f64>,
     pub brake_wear_pct: Option<f64>,
+    /// A set of snow chains aboard (true) or none (false), how worn the set
+    /// is, 0 to 100, and its spare repair links.
+    pub chains: Option<bool>,
+    pub chain_wear_pct: Option<f64>,
+    pub chain_repair_links: Option<i64>,
     /// The driving record's lifetime citation count and the career's
     /// out-of-service events: together with damage they set the safety
     /// record band that decides who gets pulled into the inspection lane.
@@ -55,11 +110,29 @@ pub struct Scenario {
     pub out_of_service_events: Option<i64>,
     /// A full sleep taken: hours of service and fatigue reset.
     pub rested: bool,
+    /// The first-run walkthrough taught again on the next drive.
+    pub first_run: bool,
+    /// Open Touch gestures over the terminal: the iPhone and iPad settings
+    /// screen, which a desktop build's Controls list leaves out.
+    pub touch_gestures: bool,
+    /// Tilt steering on or off (Touch gestures, Tilt steering). The agent
+    /// server's `tilt` tool is the phone's motion sensor.
+    pub tilt_steering: Option<bool>,
+    /// Play as an iPhone (true) or as this desktop again (false): the phone's
+    /// menus, rows and help, starting with no hardware keyboard, so prompts
+    /// name gestures. Applied before anything else in the scenario.
+    pub phone: Option<bool>,
+    /// The fatigue number, 0 to 100, set after `rested`.
+    pub fatigue: Option<f64>,
     /// Sandbox HOS counters for a near-limit road start. These are staged
     /// before `start_at`, which carries the clock into the new drive.
     pub hos_driving_min: Option<f64>,
     pub hos_duty_min: Option<f64>,
     pub hos_since_break_min: Option<f64>,
+    /// The co-driver's own logbook counters, the way the `hos_` ones stage
+    /// the player's: put on the load in progress if it has a co-driver, and
+    /// on the next co-driver paired otherwise.
+    pub co_driver_hos: CoDriverHos,
     /// Drop any load in progress so the career is parked at the terminal.
     pub clear_load: bool,
     pub market_seed: Option<i64>,
@@ -70,6 +143,42 @@ pub struct Scenario {
     pub came_from: Option<String>,
     /// Settings by field name, applied to this session.
     pub settings: Map<String, Value>,
+    /// The driver window every drive from here on starts with: `Some(true)`
+    /// all the way down, `Some(false)` up.
+    pub window_down: Option<bool>,
+    /// The road surface every drive from here on keeps: `Some(true)` jointed
+    /// the whole way, `Some(false)` smooth.
+    pub road_jointed: Option<bool>,
+    /// The tires' song every drive from here on holds, over what the layer
+    /// reads.
+    pub tire_song: Option<HeldSong>,
+    /// The simulated sky every drive from here on starts under:
+    /// `Some(Some(kind))` forced, `Some(None)` free (`parse_weather`).
+    pub weather: Option<Option<WeatherKind>>,
+    /// The driver newspaper: `Some(Some(path))` holds the issue in that file
+    /// (the site's body, version 1), `Some(None)` holds none.
+    pub newspaper: Option<Option<String>>,
+}
+
+/// A `weather` field: a condition by name ("snow", "ice", "cloudy",
+/// "heavy_rain", or its spoken value such as "freezing rain") to force, or
+/// "free" to unlock the sky.
+pub fn parse_weather(value: &str) -> Result<Option<WeatherKind>, String> {
+    let value = value.trim().to_lowercase();
+    if value == "free" {
+        return Ok(None);
+    }
+    WeatherKind::ALL
+        .into_iter()
+        .find(|kind| kind.name().to_lowercase() == value || kind.value() == value)
+        .map(Some)
+        .ok_or_else(|| {
+            let names: Vec<String> = WeatherKind::ALL
+                .iter()
+                .map(|kind| kind.name().to_lowercase())
+                .collect();
+            format!("weather must be free or one of {}", names.join(", "))
+        })
 }
 
 fn number(args: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
@@ -133,6 +242,32 @@ impl Scenario {
                 }
             }
         }
+        let window_down = match text(args, "window")?.as_deref() {
+            None => None,
+            Some("down") => Some(true),
+            Some("up") => Some(false),
+            Some(other) => return Err(format!("window must be up or down, not {other}")),
+        };
+        let road_jointed = match text(args, "road_surface")?.as_deref() {
+            None => None,
+            Some("jointed") => Some(true),
+            Some("smooth") => Some(false),
+            Some(other) => {
+                return Err(format!(
+                    "road_surface must be jointed or smooth, not {other}"
+                ))
+            }
+        };
+        let tire_song = match text(args, "tire_song")?.as_deref() {
+            None => None,
+            Some(name) => Some(
+                HeldSong::from_name(name)
+                    .ok_or_else(|| format!("tire_song must be quiet or hum, not {name}"))?,
+            ),
+        };
+        let weather = text(args, "weather")?
+            .map(|value| parse_weather(&value))
+            .transpose()?;
         let settings = match args.get("settings") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
@@ -150,7 +285,14 @@ impl Scenario {
                 return Err(format!("level must be from 1 to {MAX_CAREER_LEVEL}"));
             }
         }
-        for key in ["fuel_pct", "damage_pct", "tire_wear_pct", "brake_wear_pct"] {
+        for key in [
+            "fuel_pct",
+            "damage_pct",
+            "tire_wear_pct",
+            "brake_wear_pct",
+            "chain_wear_pct",
+            "fatigue",
+        ] {
             if let Some(pct) = number(args, key)? {
                 if !(0.0..=100.0).contains(&pct) {
                     return Err(format!("{key} must be from 0 to 100"));
@@ -164,7 +306,15 @@ impl Scenario {
                 }
             }
         }
-        for key in ["hos_driving_min", "hos_duty_min", "hos_since_break_min"] {
+        for key in [
+            "hos_driving_min",
+            "hos_duty_min",
+            "hos_since_break_min",
+            "co_driver_driving_min",
+            "co_driver_duty_min",
+            "co_driver_since_break_min",
+            "co_driver_rest_min",
+        ] {
             if let Some(minutes) = number(args, key)? {
                 if minutes < 0.0 {
                     return Err(format!("{key} must be zero or more"));
@@ -200,12 +350,32 @@ impl Scenario {
             damage_pct: number(args, "damage_pct")?,
             tire_wear_pct: number(args, "tire_wear_pct")?,
             brake_wear_pct: number(args, "brake_wear_pct")?,
+            chains: args.get("chains").and_then(Value::as_bool),
+            chain_wear_pct: number(args, "chain_wear_pct")?,
+            chain_repair_links: integer(args, "chain_repair_links")?,
             citations: integer(args, "citations")?,
             out_of_service_events: integer(args, "out_of_service_events")?,
             rested: args.get("rested").and_then(Value::as_bool).unwrap_or(false),
+            first_run: args
+                .get("first_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            touch_gestures: args
+                .get("touch_gestures")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            tilt_steering: args.get("tilt_steering").and_then(Value::as_bool),
+            phone: args.get("phone").and_then(Value::as_bool),
+            fatigue: number(args, "fatigue")?,
             hos_driving_min: number(args, "hos_driving_min")?,
             hos_duty_min: number(args, "hos_duty_min")?,
             hos_since_break_min: number(args, "hos_since_break_min")?,
+            co_driver_hos: CoDriverHos {
+                driving_min: number(args, "co_driver_driving_min")?,
+                duty_min: number(args, "co_driver_duty_min")?,
+                since_break_min: number(args, "co_driver_since_break_min")?,
+                rest_min: number(args, "co_driver_rest_min")?,
+            },
             clear_load: args
                 .get("clear_load")
                 .and_then(Value::as_bool)
@@ -214,6 +384,14 @@ impl Scenario {
             board_seed: integer(args, "board_seed")?,
             came_from: text(args, "came_from")?,
             settings,
+            window_down,
+            road_jointed,
+            tire_song,
+            weather,
+            newspaper: text(args, "newspaper")?.map(|value| match value.as_str() {
+                "none" => None,
+                _ => Some(value),
+            }),
         })
     }
 
@@ -221,6 +399,27 @@ impl Scenario {
     pub fn is_empty(&self) -> bool {
         *self == Scenario::default()
     }
+}
+
+/// Put the co-driver's counters on the load in progress, when it has a
+/// co-driver: the snapshot always holds their logbook as the one off the
+/// wheel, so the resumed drive starts with it. None when the load in
+/// progress has no co-driver, or there is none.
+fn stage_co_driver_hos(p: &mut Profile, staged: &CoDriverHos) -> Option<String> {
+    let team = p
+        .active_trip
+        .as_mut()
+        .and_then(|trip| trip.get_mut("team"))
+        .and_then(Value::as_object_mut);
+    let team = team?;
+    let mut hos = team
+        .get("co_driver_hos")
+        .map(HosClock::from_dict)
+        .unwrap_or_default();
+    staged.apply(&mut hos);
+    let note = staged.note(&hos);
+    team.insert("co_driver_hos".to_string(), hos.to_dict());
+    Some(note)
 }
 
 /// A career to stage on when none is loaded: a bench career, one delivery
@@ -242,6 +441,7 @@ fn fresh_career(world: &World, scenario: &Scenario) -> Result<Profile, String> {
 /// sentence per part, for the agent to hear back.
 pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, String> {
     let mut notes: Vec<String> = Vec::new();
+    let mut pending_co_driver = None;
     let world = ctx.world;
     if ctx.profile.is_none() {
         ctx.profile = Some(fresh_career(world, scenario)?);
@@ -350,6 +550,43 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
                 }
             }
         }
+        if scenario.chains.is_some()
+            || scenario.chain_wear_pct.is_some()
+            || scenario.chain_repair_links.is_some()
+        {
+            // Every truck record, for the same reason as the wear meters.
+            let fields: Vec<(&str, Value)> = [
+                ("chains_owned", scenario.chains.map(Value::from)),
+                ("chain_wear_pct", scenario.chain_wear_pct.map(Value::from)),
+                (
+                    "chain_repair_links",
+                    scenario.chain_repair_links.map(|n| Value::from(n.max(0))),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|v| (key, v)))
+            .collect();
+            if let Some(owned) = scenario.chains {
+                p.set_chains_owned(owned);
+            }
+            if let Some(pct) = scenario.chain_wear_pct {
+                p.set_chain_wear_pct(pct);
+            }
+            if let Some(links) = scenario.chain_repair_links {
+                p.set_chain_repair_links(links);
+            }
+            for record in p.truck_conditions.values_mut() {
+                for (key, value) in &fields {
+                    record.insert((*key).to_string(), value.clone());
+                }
+            }
+            notes.push(format!(
+                "Snow chains: {}, {} percent worn, {} spare links.",
+                if p.chains_owned() { "aboard" } else { "none" },
+                p.chain_wear_pct().round(),
+                p.chain_repair_links()
+            ));
+        }
         // Dated now, so the safety record's window counts them.
         if let Some(count) = scenario.citations {
             p.driving_record.citations = count;
@@ -360,6 +597,10 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
             p.out_of_service_events = count;
             p.driving_record.out_of_service_times = vec![p.game_hours; count.max(0) as usize];
             notes.push(format!("Out-of-service events: {count}."));
+        }
+        if scenario.first_run {
+            p.tutorial_done = false;
+            notes.push("The next drive teaches the first run.".to_string());
         }
         if scenario.rested {
             p.hos.sleep();
@@ -390,15 +631,73 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
                 world.spoken_city(&from, Some(true))
             ));
         }
+        if !scenario.co_driver_hos.is_empty() {
+            match stage_co_driver_hos(p, &scenario.co_driver_hos) {
+                Some(note) => notes.push(note),
+                None => {
+                    pending_co_driver = Some(scenario.co_driver_hos);
+                    notes.push(
+                        "The co-driver's logbook counters go on the next co-driver paired for \
+                         a load."
+                            .to_string(),
+                    );
+                }
+            }
+        }
         // Whatever the board showed before, it shows the new situation now.
         p.dispatch_board_cache = None;
+    }
+    if pending_co_driver.is_some() {
+        ctx.playtest_co_driver_hos = pending_co_driver;
     }
     if let Some(hour) = scenario.hour {
         notes.extend(apply_clock(ctx, hour));
     }
+    // After the clock: a jump past ten hours rests the driver, and the
+    // fatigue asked for must be the one the scenario ends with.
+    if let Some(fatigue) = scenario.fatigue {
+        if let Some(p) = ctx.profile.as_mut() {
+            p.fatigue = fatigue;
+            notes.push(format!(
+                "Fatigue {fatigue:.0} percent, {}.",
+                Alertness::from_fatigue(fatigue).key()
+            ));
+        }
+    }
+    if let Some(down) = scenario.window_down {
+        ctx.playtest_window_down = Some(down);
+        notes.push(if down {
+            "Drives start with the driver window down.".to_string()
+        } else {
+            "Drives start with the driver window up.".to_string()
+        });
+    }
+    if let Some(song) = scenario.tire_song {
+        ctx.playtest_tire_song = Some(song);
+        notes.push(format!("Drives hold the tire song {}.", song.name()));
+    }
+    if let Some(weather) = scenario.weather {
+        ctx.playtest_weather = Some(weather);
+        notes.push(match weather {
+            Some(kind) => format!("Drives start under forced {}.", kind.value()),
+            None => "Drives start under a free sky.".to_string(),
+        });
+    }
+    if let Some(jointed) = scenario.road_jointed {
+        ctx.playtest_road_jointed = Some(jointed);
+        notes.push(if jointed {
+            "Drives keep a jointed road surface.".to_string()
+        } else {
+            "Drives keep a smooth road surface.".to_string()
+        });
+    }
     if let Some(seed) = scenario.board_seed {
         ctx.dispatch_board_seed = Some(seed);
         notes.push(format!("Dispatch board seed {seed}."));
+    }
+    if let Some(on) = scenario.tilt_steering {
+        ctx.settings.touch_tilt_steering = on;
+        notes.push(format!("Tilt steering {}.", if on { "on" } else { "off" }));
     }
     for (name, value) in &scenario.settings {
         if !ctx.settings.set_field(name, value) {
@@ -407,6 +706,29 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
             ));
         }
         notes.push(format!("Setting {name} is now {value}."));
+    }
+    // A moved key, button or gesture takes effect at once, as it does when
+    // the player moves one in Settings.
+    if scenario.settings.keys().any(|name| {
+        matches!(
+            name.as_str(),
+            "key_bindings" | "pad_bindings" | "touch_bindings" | "touch_menu_bindings"
+        )
+    }) {
+        ctx.apply_bindings();
+    }
+    if let Some(paper) = &scenario.newspaper {
+        match paper {
+            Some(path) => {
+                let issue = crate::newspaper::issue_from_file(std::path::Path::new(path))?;
+                notes.push(format!("The game holds newspaper issue {}.", issue.issue));
+                ctx.services.newspaper.stage(Some(issue));
+            }
+            None => {
+                ctx.services.newspaper.stage(None);
+                notes.push("The game holds no newspaper.".to_string());
+            }
+        }
     }
     ctx.save_profile();
     Ok(notes)
@@ -425,13 +747,15 @@ mod tests {
         assert!(bad(r#"{"hour": 24}"#).contains("hour"));
         assert!(bad(r#"{"level": 0}"#).contains("level"));
         assert!(bad(r#"{"fuel_pct": 120}"#).contains("fuel_pct"));
+        assert!(bad(r#"{"fatigue": -1}"#).contains("fatigue"));
         assert!(bad(r#"{"hos_since_break_min": -1}"#).contains("hos_since_break_min"));
         assert!(bad(r#"{"business": "owner"}"#).contains("business"));
         assert!(bad(r#"{"endorsements": ["rocket"]}"#).contains("unknown endorsement"));
         assert!(bad(r#"{"settings": 3}"#).contains("settings"));
         let args: Map<String, Value> = serde_json::from_str(
             r#"{"city": "Tonopah", "level": 5, "business": "leased", "endorsements": ["hazmat"],
-                "hour": 6.5, "fuel_pct": 25, "rested": true, "settings": {"real_traffic": true}}"#,
+                "hour": 6.5, "fuel_pct": 25, "rested": true, "fatigue": 64,
+                "settings": {"real_traffic": true}}"#,
         )
         .unwrap();
         let scenario = Scenario::from_json(&args).unwrap();
@@ -440,6 +764,7 @@ mod tests {
         assert_eq!(scenario.business.as_deref(), Some(LEASED_OWNER_OPERATOR));
         assert_eq!(scenario.endorsements, Some(vec!["hazmat".to_string()]));
         assert!(scenario.rested);
+        assert_eq!(scenario.fatigue, Some(64.0));
         assert_eq!(
             scenario.settings.get("real_traffic"),
             Some(&Value::Bool(true))

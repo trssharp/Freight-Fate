@@ -1,34 +1,33 @@
 # Rust checks: the quick ones, on every push and PR that can affect them.
 #
 # Windows clippy runs here so PR CI and direct pushes catch `cfg(windows)`
-# lints without waiting on the nightly snapshot. Full tests and clippy on
-# the other platforms stay on the Career 1.9 snapshot
-# (build-career-1.9.yml), slow tests included on Linux x86_64, before it
-# packages anything. Local and cloud sessions can still run the full suite.
+# lints. The full suite, slow tests and clippy included, is the Tests
+# workflow (tests.yml): each night on dev and feat/career-2.0, and on request. The Career 1.9
+# snapshot (build-career-1.9.yml) builds and packages only. Local and cloud
+# sessions run the full suite before a PR is ready.
 #
 # The changelog gate has its own workflow (changelog.yml) because it must
 # report on every change, and this one is path filtered: a required check
 # that a path filter skips stays "expected -- waiting for status" forever,
 # so nothing here may be made required while the filter stays.
 #
-#   checks         fmt, the translation files, the test-target layout and the
-#                  Hearken leaf-type grep. No game build and a sparse checkout:
-#                  well under a minute, on GitHub's hosted runners (free for this
-#                  public repository).
+#   checks         fmt, the translation files, the test-target layout, the
+#                  Hearken leaf-type grep and the workflow script tests. No
+#                  game build and a sparse checkout: well under a minute, on
+#                  GitHub's hosted runners (free for this public repository).
 #   clippy_windows cargo clippy on windows-2025 via rust-setup (cache-key
-#                  clippy). The snapshot workflow skips Windows clippy so
-#                  Release stays fast.
+#                  clippy, with sccache).
 
 name: Rust
 
 permissions:
   contents: read
 
+# Fork policy: start workflows manually.
 on:
   workflow_dispatch:
 
 # A newer push to the same branch or PR supersedes the run in flight.
-
 concurrency:
   group: rust-${{ github.ref }}
   cancel-in-progress: true
@@ -61,6 +60,7 @@ jobs:
             !/*/
             /.cargo/
             /.github/actions/update-source/
+            /.github/scripts/
             /crates/
             /vendor/
             /lang/
@@ -75,10 +75,15 @@ jobs:
       - name: Check shared channel source resolver
         run: node --test .github/actions/update-source/resolve.test.cjs
 
+      - name: Check the TestFlight What to Test note rules
+        run: node --test .github/scripts/what-to-test.test.cjs
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: tools-light
-          save-if: ${{ github.event_name != 'pull_request' }}
+          # Main and dev only: an entry saved anywhere else is seen by no
+          # later run and only crowds the 10 GB cache budget.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Build the tooling (no world feature)
         run: cargo build -p ff-tools --no-default-features --locked
@@ -108,7 +113,8 @@ jobs:
     # Windows-only clippy for PR CI and the watched push branches. The
     # snapshot workflow skips Windows clippy so Release is not held up; this
     # job owns that platform instead. Reuses rust-setup (windows-deps,
-    # Defender exclusions, sccache, rust-cache with cache-key clippy).
+    # Defender exclusions, rust-cache with cache-key clippy) and turns on
+    # sccache, which rechecks an unchanged ff-core from its cache.
     name: clippy (Windows)
     runs-on: windows-2025
     timeout-minutes: 60
@@ -124,6 +130,7 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           cache-key: clippy
+          sccache: "true"
 
       - name: Lint Rust targets
         run: cargo clippy --all-targets --locked -- -D warnings

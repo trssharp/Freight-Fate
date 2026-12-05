@@ -2,15 +2,17 @@
 //! intent, and opening a route point's own menu. Planning a stop by its
 //! purpose is `stop_plan`.
 
-use ff_core::sim::hos;
+use ff_core::sim::stop_lot::StopLot;
 use ff_core::sim::trip_models::RoadStop;
 use ff_core::speech_pacing::SpeechCategory;
 
 use crate::app::{GameContext, Say};
+use crate::bindings::{Action, TouchCommand, TouchForm};
 use crate::states::base::TimedMessageState;
 use crate::states::driving::{DrivingState, StopVisit};
 use crate::states::driving_core::*;
 use crate::states::driving_rest_states::RestFocus;
+use crate::states::driving_updates::live;
 
 use super::stop_plan::StopPlanPurpose;
 use super::with_drive;
@@ -39,12 +41,31 @@ impl DrivingState {
         let exit_hint = ctx.control_hint("take_exit");
         if self.pull_over.is_some() {
             self.set_status("Rest-stop planning unavailable during a police stop.");
-            self.say_plain(
-                ctx,
+            let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+                .then(|| {
+                    ctx.touch_action_line(
+                        Action::TakeExit,
+                        TouchForm::Opening,
+                        "Resolve the police stop first. Double tap to signal the trooper stop.",
+                        |touch_signal| {
+                            format!(
+                                "Resolve the police stop first. {touch_signal} to signal the \
+                                 trooper stop."
+                            )
+                        },
+                    )
+                })
+                .flatten();
+            let message = if let Some(touch) = touch {
+                touch
+            } else if self.driving_hints(ctx) && !ctx.touch_hints() {
                 format!(
                     "Resolve the police stop first. Press {exit_hint} to signal the trooper stop."
-                ),
-            );
+                )
+            } else {
+                "Resolve the police stop first.".to_string()
+            };
+            self.say_plain(ctx, message);
             return;
         }
         // An open scale ahead is not optional, so the rest key must not plan
@@ -73,13 +94,35 @@ impl DrivingState {
                 .as_ref()
                 .expect("checked above")
                 .spoken_name();
-            self.say_plain(
-                ctx,
+            let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+                .then(|| {
+                    ctx.touch_line(
+                        TouchCommand::AnswerRoad,
+                        TouchForm::Mid,
+                        &format!(
+                            "On the ramp for {name}. Stop at the scale, then double tap to check \
+                             in."
+                        ),
+                        |check_in| {
+                            format!(
+                                "On the ramp for {name}. Stop at the scale, then {check_in} to \
+                                 check in."
+                            )
+                        },
+                    )
+                })
+                .flatten();
+            let message = if let Some(touch) = touch {
+                touch
+            } else if self.driving_hints(ctx) && !ctx.touch_hints() {
                 format!(
                     "On the ramp for {name}. Stop at the scale, then press {rest_hint} to check \
                      in."
-                ),
-            );
+                )
+            } else {
+                format!("On the ramp for {name}. Stop at the scale, then check in.")
+            };
+            self.say_plain(ctx, message);
             return;
         }
         let stop = self.trip.nearest_stop_within(1.5).cloned();
@@ -326,7 +369,7 @@ impl DrivingState {
             String::new()
         };
         let message = format!(
-            "{prefix}, {}, {distance} ahead{exit_text}.{note}{next_step}{assist}",
+            "{prefix}, {}{exit_text}, {distance}.{note}{next_step}{assist}",
             stop.spoken_name()
         );
         self.set_status(message.clone());
@@ -349,6 +392,18 @@ impl DrivingState {
     }
 
     /// `_open_poi_stop(stop, *, settle=False, preferred_rest=None)`.
+    /// The lot at `stop` if the truck pulled in now. The one rule the
+    /// player's stop menu and the co-driver both read.
+    pub fn lot_at(&self, stop: &RoadStop) -> StopLot {
+        StopLot::on_arrival(
+            &stop.actions,
+            self.trip_seed,
+            stop.at_mi,
+            self.trip.local_hour(),
+            stop.parking_spaces,
+        )
+    }
+
     pub fn open_poi_stop(
         &mut self,
         ctx: &mut GameContext,
@@ -394,6 +449,9 @@ impl DrivingState {
             return;
         }
 
+        // A line about reaching the stop is spent once its menu opens: held
+        // or cut off, it was said again over the menu (phone walk E2).
+        live::set_stop_menu_open(true);
         if settle {
             // A POI stop that pulls in through this wait is a menu-driven
             // stop like a roadside inspection: the frame loop that eases
@@ -401,8 +459,8 @@ impl DrivingState {
             // takes over, so without this the engine audio froze at
             // whatever rev the approach left it at for the whole stop.
             self.settle_engine_to_idle(ctx);
-            advance_rest_clock(self, ctx, STOP_PULL_IN_MIN, None, "");
-            hos_mut_of(ctx).on_duty(STOP_PULL_IN_MIN);
+            let pull_in = self.hand_work_min(ctx, STOP_PULL_IN_MIN);
+            advance_on_duty_clock(self, ctx, pull_in, None, "");
             let snapshot = self.snapshot(ctx);
             profile_mut_of(ctx).active_trip = Some(snapshot);
             ctx.save_profile();
@@ -427,16 +485,8 @@ impl DrivingState {
             return;
         }
 
-        let can_sleep = stop.actions.iter().any(|action| action == "sleep");
-        if can_sleep
-            && hos::parking_is_full(
-                self.trip_seed,
-                stop.at_mi,
-                self.trip.local_hour(),
-                stop.parking_spaces,
-            )
-        {
-            self.push_parking_full_state(ctx, stop);
+        if self.lot_at(stop).is_full() {
+            self.push_parking_full_state(ctx, stop, preferred_rest);
             return;
         }
         self.push_rest_stop_state(ctx, stop, preferred_rest);

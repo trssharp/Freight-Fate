@@ -1,6 +1,7 @@
 //! The live drivers board (the second half of
 //! `freight_fate/states/online_states.py`, split out for length).
 
+use crate::states::base::default_enter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use crate::online_presence;
 use crate::states::base::{Menu, MenuCore, MenuItem};
 
 use super::profile::DriverProfileState;
-use super::support::{menu_default_enter, online_transport, run_worker, wall_time, Mailbox};
+use super::support::{online_transport, run_worker, wall_time, Mailbox};
 
 /// A speakable freshness phrase from a server epoch-milliseconds stamp.
 pub fn updated_text(updated_at_ms: f64) -> String {
@@ -53,6 +54,11 @@ const BOARD_POLL_S: f64 = 60.0;
 /// the same person across a re-check.
 fn row_driver_id(entry: &Value) -> String {
     field_text(entry, "driverId")
+}
+
+/// A guest driver: on the board with no account, so no profile to open.
+fn is_guest_row(entry: &Value) -> bool {
+    entry.get("guest") == Some(&Value::Bool(true))
 }
 
 /// Sort a board by name, and keep it that way.
@@ -308,7 +314,7 @@ impl Menu for DriversOnlineState {
 
     fn enter(&mut self, ctx: &mut GameContext) {
         self.start_fetch();
-        menu_default_enter(self, ctx);
+        default_enter(self, ctx);
     }
 
     fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
@@ -352,6 +358,14 @@ impl Menu for DriversOnlineState {
                     };
                     let driver_id = row_driver_id(entry);
                     let gone = held_id.as_deref() == Some(driver_id.as_str());
+                    let guest = is_guest_row(entry);
+                    // A guest has no profile, so its name says why Enter
+                    // opens nothing.
+                    let name = if guest {
+                        format!("{name}, guest")
+                    } else {
+                        name
+                    };
                     let mut bits = vec![name, field_text(entry, "activity")];
                     let detail = field_text(entry, "detail");
                     if !detail.is_empty() {
@@ -370,10 +384,13 @@ impl Menu for DriversOnlineState {
                         .filter(|bit| !bit.is_empty())
                         .collect::<Vec<_>>()
                         .join(". ");
-                    items.push(
+                    items.push(if guest {
+                        MenuItem::new(label, |s: &mut Self, ctx| s.speak_current(ctx))
+                            .help("A guest driver, with no orinks.net account and no profile.")
+                    } else {
                         MenuItem::new(label, |s: &mut Self, ctx| s.open_selected_profile(ctx))
-                            .help("Opens this driver's public profile."),
-                    );
+                            .help("Opens this driver's public profile.")
+                    });
                     self.row_keys.push(RowKey::Driver(driver_id));
                 }
             }

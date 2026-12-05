@@ -3,6 +3,10 @@
 //! backup menus share. Split out of `cloud_saves.rs` so the wording is one
 //! file to read; everything is re-exported from `crate::cloud_saves`.
 
+pub const STALE_BACKUP_STATUS: &str =
+    "The cloud has a newer copy of this career. Nothing was changed. \
+     Choose Use the cloud copy on this computer to pick it up.";
+
 // The spoken guidance for CloudAuthError, shared by every cloud menu so the
 // player always hears the same recovery path. orinks.net issues one token
 // per computer, so a refusal means this computer's token was signed out
@@ -17,9 +21,9 @@
 // "orinks.net account: connected", not "Set up orinks.net account".
 pub const AUTH_HELP: &str = "orinks.net no longer accepts this computer's sign-in. Usually this \
 computer was signed out from the computer list on your driver setup page. To connect it \
-again, open the Online menu, choose orinks.net account, then Set up this computer with \
-orinks.net, and enter the activation code in your browser. If your driver is not on that \
-page at all, the account itself is gone. Make a new account and connect it the same way.";
+again, open the Online menu and choose orinks.net account. Then choose Set up this computer \
+with orinks.net and enter the activation code in your browser. If your driver is not on \
+that page, the account is gone. Make a new account and connect it the same way.";
 
 // -- upload failure classification ---------------------------------------------
 //
@@ -157,9 +161,9 @@ update. It is not something you did. Your local career is safe."
     if CATALOG_REJECTION_REASONS.contains(&reason) {
         return format!(
             "{name}: backup not accepted. The server does not recognize the \
-town this career is parked in, which usually means it has not \
-caught up with this build yet. Your local career is safe, and \
-backups start working again on their own once it has."
+town this career is parked in. Usually the server has not caught \
+up with this version of the game yet. Your local career is safe, \
+and backups start working again on their own once it has."
         );
     }
     if SLOTS_FULL_REJECTION_REASONS.contains(&reason) {
@@ -173,8 +177,7 @@ Your local career is safe."
     if SERVER_FAULT_REJECTION_REASONS.contains(&reason) {
         return format!(
             "{name}: backup not accepted. The server could not finish signing \
-this backup, which is a problem at our end and not anything about \
-your career. Your local career is safe, and backups start working \
+this backup. The problem is at our end, not with your career. Your local career is safe, and backups start working \
 again on their own once it is fixed."
         );
     }
@@ -221,6 +224,16 @@ pub fn backup_status(name: &str) -> String {
 /// [`backup_status`].
 pub fn recovery_status(name: &str) -> String {
     format!("{name} is backed up again.")
+}
+
+pub const RESUME_CHECKING: &str = "Checking careers on your other devices. Try Continue shortly.";
+
+pub fn resume_status(name: &str) -> String {
+    format!("Picked up {name} where you left off on another device.")
+}
+
+pub fn resume_conflict_status(name: &str) -> String {
+    format!("{name} changed on another device. Open Cloud backup to choose which copy to keep.")
 }
 
 pub(crate) fn accepted_outcome(result: &serde_json::Map<String, serde_json::Value>) -> String {

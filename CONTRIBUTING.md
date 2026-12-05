@@ -1,14 +1,11 @@
 # Contributing to Freight Fate
 
-Thanks for helping make Freight Fate better. This project is audio-first and
-accessibility-first, so contributions should keep blind and low-vision players
-at the center of every change.
+Thanks for helping make Freight Fate better.
 
 ## Contributions by release line
 
-Freight Fate 1.9 is in development on `feat/career-1.9`, with preview
-snapshots available for testing. The 1.8 line is in maintenance and accepts
-bug fixes only.
+Work lands on `dev`, and tester snapshots are built from it. Stable releases
+come from `main`. The 1.8 line gets no further releases.
 
 For a new feature, open an issue first so maintainers can agree on its scope
 and release line. Check [the roadmap](ROADMAP.md) for the work planned for
@@ -39,8 +36,10 @@ untracked `[patch]` recipe in [CLAUDE.md](CLAUDE.md#rust-engineering-practices).
   `cargo test -p freight-fate` for anything the player can hear or do. That
   run skips the whole-map sweeps and other long tests (marked
   `#[cfg_attr(not(feature = "slow-tests"), ignore = ...)]`); `cargo test-all`
-  runs them too, and so does the nightly snapshot. Run it before pushing a
-  change to driving, traffic, the assists or world data.
+  runs them too, and so does the nightly Tests workflow. Run it before
+  pushing a change to driving, traffic, the assists or world data. The
+  snapshot and release builds run no tests, so run `cargo test-all` and
+  Clippy before a pull request is ready.
 - Changes to the build, release, translation or data tools: run
   `cargo test -p ff-tools`.
 - For user-facing changes, include how you checked the spoken text, keyboard
@@ -109,6 +108,25 @@ and `benches/`), plus `CHANGELOG.md`, `README.md`, `pyproject.toml`,
 - A change with nothing player-facing in it (internal refactors, CI, tests,
   tooling) can skip the entry by putting `[skip changelog]` or
   `changelog: none` in every commit message of the pull request.
+
+## Skipping a platform's build
+
+Each push to dev builds the desktop snapshot and an iPhone TestFlight build.
+A change that only affects one side can skip the other with a tag in every
+commit message and in the pull request title (the merge commit carries the
+title):
+
+- `[skip desktop]`: an iPhone-only change. No desktop snapshot is built.
+- `[skip ios]`: a desktop-only change. No TestFlight build is made.
+
+A push builds everything as soon as one of its commits lacks the tag.
+
+The TestFlight build also skips itself when a push changes nothing the app is
+built from, such as documentation, tests or the Android app (see
+`docs/ios/testflight.md`). Put `[build ios]` in a commit message or the pull
+request title to build anyway. The
+desktop snapshot ships Windows, macOS and Linux together, so there is no tag
+for skipping one of them.
 
 ## Pull request notes
 

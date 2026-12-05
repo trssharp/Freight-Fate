@@ -34,10 +34,12 @@ use crate::states::base::{InputEvent, Key, Mods, State};
 use crate::states::driving::DrivingState;
 use crate::states::main_menu::{
     opens_input_practice, opens_input_practice_pad, ConfirmQuitState, InputPracticeState,
-    TouchPracticeState,
 };
 use crate::touch::Gesture;
 
+mod ambient;
+#[cfg(target_os = "android")]
+mod android_touch;
 pub mod boot_timing;
 mod co_driver;
 pub mod context;
@@ -46,12 +48,15 @@ mod crash_log;
 pub mod held_keys;
 pub mod key_probe;
 pub mod language;
+pub(crate) mod lifecycle;
 pub mod logging;
 pub mod loop_watch;
 pub mod sdl_shell;
 pub mod speech_delivery;
 pub mod synth_music;
 pub mod testing;
+pub mod tilt;
+mod touch_holds;
 #[cfg(any(windows, test))]
 mod win_keys;
 
@@ -79,7 +84,7 @@ pub fn version() -> &'static str {
 
 /// `package_version` from the `build_info.json` next to the executable.
 fn baked_version() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = ff_core::settings::paths::game_executable().ok()?;
     let resource_dir =
         ff_core::data::data_resources::resource_dir_for_executable(&exe, cfg!(target_os = "macos"));
     let info = std::fs::read_to_string(resource_dir.join("build_info.json")).ok()?;
@@ -123,7 +128,7 @@ impl FrameClock {
 }
 
 /// The rest of the frame, asleep.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
 fn wait_out_frame(rest: Duration) {
     std::thread::sleep(rest);
 }
@@ -134,7 +139,16 @@ fn wait_out_frame(rest: Duration) {
 /// main run loop runs. Sleeping made each of those questions wait for the
 /// next event pump, and a swipe's beep and line came about a quarter of a
 /// second late. Speech handed to the main thread waits on it the same way.
-#[cfg(target_os = "ios")]
+///
+/// A Mac is the same: AppKit answers VoiceOver's accessibility questions
+/// only while the main run loop runs, one per question. Asleep, each waited
+/// up to a frame (17.6 ms measured), and VoiceOver asks a couple of hundred
+/// of them when the player switches back to the game, so the game sat deaf
+/// to the keyboard for about three seconds after every Command-Tab.
+/// VoiceOver announcements are posted on the main queue and wait the same.
+/// Off the main thread (the tests) the run loop has nothing to run, and
+/// this sleeps as before.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 fn wait_out_frame(rest: Duration) {
     use std::ffi::c_void;
 
@@ -187,6 +201,9 @@ pub struct App {
     // join the SDL batch in `frame`, so they retain the normal held-key,
     // controller, speech and state-dispatch behavior.
     queued_player_input: Vec<InputEvent>,
+    /// The role each held pad bumper was pressed as, under the Second layer
+    /// bumper row (see `controller::bumpers`).
+    bumper_roles: crate::controller::bumpers::BumperRoles,
     /// Agent sessions: the operator's keyboard never reaches the game. The
     /// window is minimized at launch, and still the owner's typing in the
     /// next window arrived as Space readouts and an S limit report mid-run
@@ -199,14 +216,16 @@ pub struct App {
     world_held: bool,
     /// The key probe, while one is running (see `app::key_probe`).
     key_probe: Option<KeyProbe>,
-    /// A two- or three-finger touch hold resolved through the live keyboard
-    /// bindings. Pedal holds live in `TouchInput`; these actions can be rebound.
-    touch_bound_hold: Option<crate::bindings::Chord>,
     /// The co-driver's place on the screens over the drive.
     co_driver: co_driver::CoDriverHands,
     /// The watch that logs a frame part holding the loop (see
     /// `app::loop_watch`); only the windowed loop starts one.
     loop_watch: Option<loop_watch::LoopWatch>,
+    /// Where a phone app is (`ff_core::app_lifecycle`); moved only by
+    /// `handle_app_event`.
+    app_lifecycle: ff_core::app_lifecycle::AppLifecycle,
+    /// The drive saved as the app reached the background, until it returns.
+    background_save: Option<lifecycle::BackgroundSave>,
 }
 
 /// Read-only driving facts available to a normal-input policy.
@@ -233,10 +252,74 @@ pub struct DrivingObservation {
     /// The limit enforcement is holding the truck to, once one has been
     /// read off the road (None on a drive's first frames).
     pub speed_limit_mph: Option<f64>,
+    /// True when the limit is an assumed town figure rather than a posting
+    /// (`sim::town_limits`).
+    pub town_limit_assumed: bool,
     /// Adaptive cruise's set point, when it is engaged.
     pub cruise_set_mph: Option<f64>,
     /// The speed keeper's hold, when it has the zone.
     pub keeper_mph: Option<f64>,
+    /// Whether the keeper is matching a slower vehicle ahead.
+    pub keeper_following: bool,
+    /// The fatigue band the road last cued.
+    pub alertness: ff_core::sim::alertness::Alertness,
+    /// The nod-off machine: where it stands, its timer and the misses.
+    pub nod: ff_core::sim::alertness::NodState,
+    /// In a runaway or not.
+    pub runaway: ff_core::sim::runaway::Runaway,
+    /// A coffee or drink's lift owed back, and the game hours until it is.
+    pub lift_owed: Option<(f64, f64)>,
+    /// This load's rest call to dispatch; `None` with no load on.
+    pub rest_call: Option<ff_core::sim::fatigue_costs::RestCall>,
+    /// The stop at the facility gate, while the trip has ended at one.
+    pub gate: Option<ff_core::sim::arrival_gate::GateStop>,
+    /// What the driver has been told about the no engine brake zone ahead
+    /// or under the truck.
+    pub jake_zone: &'static str,
+    /// What a double tap at the wheel answers right now.
+    pub road_offer: crate::touch::RoadOffer,
+    /// The clutch a touch shift works in a manual truck.
+    pub touch_clutch: ff_core::sim::touch_clutch::TouchClutch,
+    /// On a load with a co-driver: where their shift stands, and the
+    /// driving time or duty window their own logbook has left (None with
+    /// hours off).
+    pub co_driver: Option<(ff_core::sim::team_shift::TeamShift, Option<f64>)>,
+    /// The driver window's state machine.
+    pub window: ff_core::sim::cab::Window,
+    /// What is alive outside, and the bed playing for it ("none" if quiet).
+    pub outside: ff_core::sim::outside::OutsideScene,
+    pub outside_bed: &'static str,
+    /// The temperature the scene was last judged on; `None` with seasons off.
+    pub outside_temperature_c: Option<f64>,
+    /// Over a river or away from one.
+    pub water: ff_core::sim::outside::Water,
+    /// Jointed (seams heard) or smooth road under the wheels, and how the
+    /// game knows.
+    pub road_surface: ff_core::sim::road_texture::RoadSurface,
+    /// What the tires are singing, and how the game knows.
+    pub tire_song: ff_core::sim::road_texture::song::TireSong,
+    /// The structure the pavement layer puts under the truck, with its
+    /// length in miles.
+    pub structure: Option<(ff_core::data::pavement::StructureKind, f64)>,
+    /// The chain law posted at the truck, and the chains against the road.
+    pub chain_control: ff_core::sim::chain_control::ChainControl,
+    pub chains: ff_core::sim::chain_control::ChainSet,
+    /// Who does the chain work now, and the chain stop they are making.
+    pub chain_worker: ff_core::sim::chain_work::ChainWorker,
+    pub chain_stop: Option<ff_core::sim::chain_work::ChainStopKind>,
+    /// The set's wear in percent.
+    pub chain_wear_pct: f64,
+    /// The air supply in psi, the service brake demand (0 to 1), and
+    /// whether cruise is snubbing the drums now.
+    pub air_psi: f64,
+    pub brake: f64,
+    pub cruise_snubbing: bool,
+    /// The engine brake stage now (0 is off).
+    pub jake_stage: i32,
+    /// The lane the truck is in, by its spoken name, and whether a stick or
+    /// a tilt has asked for one lane and not come back yet.
+    pub lane: &'static str,
+    pub lane_push: ff_core::sim::lane_push::LanePush,
 }
 
 /// The only capability a windowed input policy receives for one frame.
@@ -253,14 +336,143 @@ fn staged_road_handoff(description: &str, start_mi: f64) -> String {
 }
 
 impl PlayerInputFrame<'_> {
+    /// The driver newspaper's state: "no_issue" or "holding issue N".
+    pub fn newspaper_state(&self) -> String {
+        self.app.ctx.services.newspaper.status()
+    }
+
+    /// The drivers-board duty state and its clocks (`ff_core::online_duty`),
+    /// for the agent server's `status`.
+    pub fn duty_state(&self) -> String {
+        self.app.ctx.services.online.duty_status().line()
+    }
+
+    /// The agent server's `duty_clocks`: set the duty clocks, and the DUTY
+    /// line they leave.
+    pub fn set_duty_clocks(
+        &mut self,
+        quiet_s: Option<f64>,
+        paused_s: Option<f64>,
+        terminal_s: Option<f64>,
+    ) -> String {
+        let online = &self.app.ctx.services.online;
+        online.set_duty_clocks(quiet_s, paused_s, terminal_s);
+        online.duty_status().line()
+    }
+
+    pub fn cloud_resume_state(&self) -> ff_core::cloud_resume::CheckState {
+        self.app.ctx.cloud_saves_service().resume_state()
+    }
+
     pub fn driving_observation(&self) -> Option<DrivingObservation> {
         self.app.driving_observation()
     }
 
+    /// How a touch gesture is read on the screen on top.
+    pub fn touch_mode(&self) -> crate::touch::TouchMode {
+        self.app.touch_mode()
+    }
+
+    /// The gesture thresholds from the Touch gestures settings.
+    pub fn touch_tuning(&self) -> crate::touch::recognizer::Tuning {
+        crate::touch::fingers::tuning(&self.app.ctx.settings)
+    }
+
+    /// Where a phone app is, and whether its sound is taken
+    /// (`ff_core::app_lifecycle`).
+    pub fn app_lifecycle(&self) -> ff_core::app_lifecycle::AppLifecycle {
+        self.app.app_lifecycle()
+    }
+
+    /// The dispatch board's state for `status`, when the board is on top:
+    /// `; board_mode ...; board_offer ...; board_reason ...; board_gate ...`.
+    pub fn dispatch_board_state(&self) -> Option<String> {
+        let state = self.app.state()?;
+        let state = state.borrow();
+        let board = state
+            .as_any()
+            .downcast_ref::<crate::states::city::JobBoardState>()?
+            .dispatch_board();
+        let offer = board
+            .offer()
+            .map_or("none".to_string(), |i| format!("job {}", i + 1));
+        let reason = match board.mode {
+            ff_core::models::dispatch_board::BoardMode::Assigned { .. } => "assigned",
+            ff_core::models::dispatch_board::BoardMode::Browse => {
+                board.recommendation.map_or("none", |r| r.reason.key())
+            }
+        };
+        Some(format!(
+            "; board_mode {}; board_offer {offer}; board_reason {reason}; board_gate {}",
+            board.mode_key(),
+            board.gate.key()
+        ))
+    }
+
+    /// The voices as `status` reports them: the saved main voice choice
+    /// ("automatic" when empty), the bound main voice, and the bound event
+    /// voice ("main voice" when events share it).
+    /// The input machine as `status` reports it: whether this run is a
+    /// phone, the input the prompts name, and what is connected.
+    pub fn input_state(&self) -> String {
+        let input = self.app.ctx.controller.input();
+        format!(
+            "phone {}; device {}; last_used {}; keyboard {}; controller {}",
+            crate::device::phone(),
+            input.device().key(),
+            input.last_used().key(),
+            if input.keyboard_connected() {
+                "connected"
+            } else {
+                "none"
+            },
+            if input.controller_connected() {
+                "connected"
+            } else {
+                "none"
+            },
+        )
+    }
+
+    pub fn speech_state(&self) -> (String, String, String) {
+        let ctx = &self.app.ctx;
+        let choice = match ctx.settings.main_backend.as_str() {
+            "" => "automatic".to_string(),
+            name => name.to_string(),
+        };
+        let event = if ctx.speech.has_separate_event_voice() {
+            ctx.speech.event_backend_name()
+        } else {
+            "main voice".to_string()
+        };
+        (choice, ctx.speech.backend_name(), event)
+    }
+
     /// The player's own shortcut table, for a tool call that names a
     /// control rather than a key.
+    /// Tilt steering's state, level and last angle, as `status` reports it.
+    pub fn tilt_status(&self) -> String {
+        self.app.ctx.tilt.status_line()
+    }
+
+    /// The agent server holds the phone at this angle from flat, or sends
+    /// no samples for `None` (it stands in for the motion sensor).
+    pub fn set_tilt_pose(&mut self, degrees: Option<f64>) {
+        self.app.ctx.tilt.set_agent_pose(degrees);
+    }
+
+    /// The pose the agent server holds the phone in, once it holds one.
+    pub fn tilt_pose(&self) -> Option<Option<f64>> {
+        self.app.ctx.tilt.agent_pose()
+    }
+
     pub fn bindings(&self) -> &crate::bindings::KeyBindings {
         &self.app.ctx.bindings
+    }
+
+    /// What the touch holds are pressing, for the agent server's `status`.
+    pub fn touch_holds(&self) -> ff_core::touch_holds::TouchHolds {
+        self.app.ctx.touch_holds
     }
 
     pub fn queue_player_input(&mut self, event: InputEvent) {
@@ -361,11 +573,94 @@ impl PlayerInputFrame<'_> {
     /// terminal on it, whatever screen was up. Scenario staging like
     /// `stage_road_hit`: it swaps the whole screen stack for a fresh
     /// terminal, so the board, garage and clock read the new career.
+    /// The agent server's `hazard` tool: fire a catalog hazard by name on
+    /// the drive under way. The event lands through the normal route-event
+    /// path on the next frame, so the call, the assists and the outcome are
+    /// exactly a drawn hazard's.
+    pub fn stage_hazard(&mut self, name: &str) -> Result<String, String> {
+        let state = self
+            .app
+            .state()
+            .ok_or_else(|| "not at the wheel: no screen is up".to_string())?;
+        let mut state = state.borrow_mut();
+        let drive = state
+            .as_any_mut()
+            .downcast_mut::<crate::states::driving::DrivingState>()
+            .ok_or_else(|| "not at the wheel (a menu or stop screen is up)".to_string())?;
+        if drive.ramp_mi.is_some() {
+            return Err("on a ramp or a facility road, where hazards pass you by".to_string());
+        }
+        let staged = drive.trip.stage_hazard(name)?;
+        Ok(format!(
+            "Staged {staged} at mile {:.2}; it fires on the next rolling frame, so listen \
+             for the call.",
+            drive.trip.position_mi
+        ))
+    }
+
+    /// The agent server's `weather` tool, and `start_at`'s `weather` field:
+    /// force the simulated sky (or free it with `None`) on every drive
+    /// staged from here on, and on the drive under way when there is one,
+    /// paused or not.
+    pub fn force_weather(&mut self, kind: Option<ff_core::sim::weather::WeatherKind>) -> String {
+        self.app.ctx.playtest_weather = Some(kind);
+        let mut live = false;
+        for state in self.app.states() {
+            let mut state = state.borrow_mut();
+            if let Some(drive) = state
+                .as_any_mut()
+                .downcast_mut::<crate::states::driving::DrivingState>()
+            {
+                drive.trip.weather.forced = kind;
+                live = true;
+            }
+        }
+        let sky = kind.map_or("a free sky".to_string(), |kind| {
+            format!("forced {}", kind.value())
+        });
+        if live {
+            format!("The drive under way, and drives staged after it, run under {sky}.")
+        } else {
+            format!("Drives staged from here on run under {sky}.")
+        }
+    }
+
+    /// The agent server's `nod` tool: open a nod-off's reaction window on
+    /// the drive under way, on its next rolling frame, with the warning,
+    /// the reaction check and the outcome a counted nod has.
+    pub fn stage_nod(&mut self) -> Result<String, String> {
+        let state = self
+            .app
+            .state()
+            .ok_or_else(|| "not at the wheel: no screen is up".to_string())?;
+        let mut state = state.borrow_mut();
+        let drive = state
+            .as_any_mut()
+            .downcast_mut::<crate::states::driving::DrivingState>()
+            .ok_or_else(|| "not at the wheel (a menu or stop screen is up)".to_string())?;
+        if drive.co_driver_driving() {
+            return Err("the co-driver has the wheel".to_string());
+        }
+        drive.nod_staged = true;
+        Ok(format!(
+            "Staged a nod at mile {:.2}, {} missed in a row so far; it opens on the next \
+             rolling frame, so listen for the warning.",
+            drive.trip.position_mi, drive.nod.misses
+        ))
+    }
+
     pub fn stage_scenario(
         &mut self,
         scenario: &crate::playtest::scenario::Scenario,
     ) -> Result<String, String> {
         use crate::states::city::CityMenuState;
+        if let Some(phone) = scenario.phone {
+            crate::device::force_phone(phone);
+            self.app
+                .ctx
+                .controller
+                .restart_input(crate::device::phone());
+        }
         let notes = crate::playtest::scenario::apply(&mut self.app.ctx, scenario)?;
         // Down to the title screen, never past it: an empty stack is how the
         // loop knows the game is over, and the first live scenario quit the
@@ -402,7 +697,14 @@ impl PlayerInputFrame<'_> {
             text.push(' ');
             text.push_str(&notes.join(" "));
         }
-        text.push_str(" The terminal menu is open; listen for it.");
+        if scenario.touch_gestures {
+            self.app
+                .push_state(crate::states::main_menu::TouchGesturesState::new());
+            self.app.ctx.run_deferred();
+            text.push_str(" Touch gestures is open over the terminal; listen for it.");
+        } else {
+            text.push_str(" The terminal menu is open; listen for it.");
+        }
         Ok(text)
     }
 
@@ -464,8 +766,7 @@ impl App {
         // Prism on its own worker thread: a wedged screen-reader or SAPI
         // call costs sentences, never the drive (a synchronous call here
         // froze the whole game at an I-77 merge -- Shane, 2026-08-30).
-        let speech: Box<dyn SpeechSink> =
-            Box::new(crate::speech::ThreadedSpeech::spawn(crate::speech::env()));
+        let speech: Box<dyn SpeechSink> = Box::new(crate::speech::spawn_worker());
         boot_timing::mark("speech");
         // Deferred: the output-device open runs on a worker thread, so a
         // machine where the probe hangs boots reading input instead of deaf.
@@ -554,7 +855,7 @@ impl App {
             ..Default::default()
         });
         let journal = JournalOutbox::new(
-            identity,
+            crate::online_guest::profile_identity(identity, &data_dir),
             settings.online_presence,
             &store.path().with_file_name("online-outbox.json"),
         );
@@ -565,12 +866,18 @@ impl App {
                 backup.queue_backup(&profile.name, serde_json::Value::Object(profile.to_dict()));
             },
         )));
+        let newspaper = crate::newspaper::Newspaper::new(crate::newspaper::NewspaperOptions {
+            enabled: settings.online_services,
+            cache_path: Some(data_dir.join(ff_core::newspaper::PAPER_FILE)),
+            ..Default::default()
+        });
         boot_timing::mark("online services");
         let pads_allowed = crate::controller::pads_allowed(
             settings.controller_enabled,
             std::env::var_os(crate::controller::NO_CONTROLLER_ENV).as_deref(),
         );
-        let controller = match &shell {
+        let detection = Instant::now();
+        let mut controller = match &shell {
             Some(shell) => ControllerManager::new(
                 pads_allowed,
                 settings.haptics_enabled,
@@ -578,6 +885,7 @@ impl App {
             ),
             None => ControllerManager::detached(pads_allowed, settings.haptics_enabled),
         };
+        crate::controller::sdl::redo_a_stalled_detection(&mut controller, detection.elapsed());
         boot_timing::mark("controller");
         let clipboard: Box<dyn Clipboard> = match &shell {
             Some(shell) => Box::new(shell.clipboard()),
@@ -600,6 +908,7 @@ impl App {
                 jaws_script: JawsScript::new(),
                 cloud,
                 journal,
+                newspaper,
             },
         });
         // The windowed game speaks the player's language. Headless runs (the
@@ -621,12 +930,14 @@ impl App {
             clock: FrameClock::new(true),
             initial_state: None,
             queued_player_input: Vec::new(),
+            bumper_roles: Default::default(),
             operator_keys_ignored: false,
             world_held: false,
             key_probe: None,
-            touch_bound_hold: None,
             co_driver: co_driver::CoDriverHands::default(),
             loop_watch: None,
+            app_lifecycle: Default::default(),
+            background_save: None,
         }
     }
 
@@ -731,9 +1042,14 @@ impl App {
     fn driving_observation(&self) -> Option<DrivingObservation> {
         let state = self.state()?;
         let state = state.borrow();
-        let drive = state
-            .as_any()
-            .downcast_ref::<crate::states::driving::DrivingState>()?;
+        // A Driving School lesson is a drive in a wrapper.
+        let any = state.as_any();
+        let drive = any
+            .downcast_ref::<crate::states::driving::DrivingState>()
+            .or_else(|| {
+                any.downcast_ref::<crate::states::driving_school::SchoolDrivingState>()
+                    .map(crate::states::driving_school::SchoolDrivingState::drive)
+            })?;
         Some(DrivingObservation {
             position_mi: drive.trip.position_mi,
             air_ready: drive.trip.truck.air_ready(),
@@ -750,8 +1066,57 @@ impl App {
             cargo_damage_pct: drive.trip.truck.cargo_damage_pct,
             speed_mph: drive.trip.truck.speed_mph(),
             speed_limit_mph: drive.enforced_limit_prev,
+            town_limit_assumed: drive
+                .trip
+                .town_limit_source_at(drive.trip.position_mi)
+                .is_some(),
             cruise_set_mph: drive.cruise_mph,
             keeper_mph: drive.keeper_mph,
+            keeper_following: drive.keeper_follow.following(),
+            alertness: drive.alertness,
+            nod: drive.nod,
+            runaway: drive.runaway,
+            lift_owed: self
+                .ctx
+                .profile
+                .as_ref()
+                .and_then(|p| match p.stimulant_loan() {
+                    ff_core::sim::stimulant::Loan::Open { amount, due_h, .. } => {
+                        Some((amount, due_h - drive.absolute_game_hour(&self.ctx, None)))
+                    }
+                    ff_core::sim::stimulant::Loan::Clear => None,
+                }),
+            rest_call: drive.rest_call_state(),
+            gate: drive.arrival_gate_query_text(&self.ctx).map(|_| drive.gate),
+            jake_zone: drive.jake_zone_notice.key(),
+            road_offer: drive.road_offer(&self.ctx),
+            touch_clutch: drive.touch_clutch,
+            co_driver: drive.team.as_ref().map(|team| {
+                let left = ff_core::models::co_driver::shift_left_min(
+                    team.co_driver_hos(&self.ctx),
+                    &self.ctx.settings.hos_mode,
+                );
+                (team.shift, left)
+            }),
+            window: drive.cab.window(),
+            outside: drive.outside.scene,
+            outside_bed: drive.outside.nature.bed.map_or("none", |bed| bed.name),
+            outside_temperature_c: drive.outside.temperature_c(),
+            water: drive.outside.water,
+            road_surface: drive.road_texture.surface,
+            tire_song: drive.road_texture.song,
+            structure: drive.trip.structure_at_mile(drive.trip.position_mi),
+            chain_control: drive.trip.chain_control,
+            chains: drive.chain_set,
+            chain_worker: drive.chain_worker(&self.ctx),
+            chain_stop: drive.chain_stop.as_ref().map(|stop| stop.kind),
+            chain_wear_pct: drive.trip.truck.chain_wear_pct,
+            air_psi: drive.trip.truck.air_pressure_psi(),
+            brake: drive.trip.truck.brake,
+            cruise_snubbing: drive.cruise_snubbing,
+            jake_stage: drive.trip.truck.engine_brake_stage,
+            lane: drive.lane.lane_name(),
+            lane_push: drive.lane_push,
         })
     }
 
@@ -883,104 +1248,101 @@ impl App {
     }
 
     /// Hand a touch gesture to the active state, or press its key when the
-    /// state leaves it to the keyboard table.
+    /// state leaves it to the keyboard table. What happens is chosen by the
+    /// screen's touch mode alone ([`crate::touch::route`]).
     ///
     /// Spoken hints follow: from here on they name gestures, until a key or
     /// a controller button is pressed.
     pub fn dispatch_gesture(&mut self, gesture: Gesture) {
-        if matches!(
-            gesture,
-            Gesture::KeyboardConnected | Gesture::KeyboardDisconnected
-        ) {
-            self.ctx.controller.hardware_keyboard = gesture == Gesture::KeyboardConnected;
+        use crate::touch::Route;
+        let mode = self.touch_mode();
+        let route = crate::touch::route(mode, gesture);
+        if route == Route::Keyboard {
+            self.ctx
+                .controller
+                .set_hardware_keyboard(gesture == Gesture::KeyboardConnected);
             return;
         }
         self.ctx.controller.note_touch();
-        if self
-            .ctx
-            .state()
-            .is_some_and(|state| state.borrow().as_any().is::<TouchPracticeState>())
-        {
-            let state = self
-                .ctx
-                .state()
-                .expect("the touch practice state is still on top");
-            let taken = state.borrow_mut().handle_gesture(&mut self.ctx, gesture);
-            self.ctx.run_deferred();
-            if taken {
+        // A lift lets go of what the holds pressed, over any screen; only
+        // a lift that let go of nothing goes on to the screen.
+        if let Some(event) = Self::lift_event(gesture) {
+            if self.release_touch_holds(event) {
                 return;
             }
         }
-        let driving = self
-            .ctx
-            .state()
-            .is_some_and(|state| state.borrow().as_any().is::<DrivingState>());
-        // Gas may release the parking brake first, and a deep swipe at a stop
-        // is the parking brake: the drive answers those before any key.
-        if driving
-            && matches!(
-                gesture,
-                Gesture::HoldUpperBegan | Gesture::DeepSwipeDownBegan
-            )
-        {
-            let state = self.ctx.state().expect("the drive is still on top");
-            let taken = state.borrow_mut().handle_gesture(&mut self.ctx, gesture);
-            self.ctx.run_deferred();
-            if taken {
-                return;
+        match route {
+            Route::Keyboard | Route::Nothing => {}
+            Route::Practice => {
+                self.state_takes_gesture(gesture);
             }
-        }
-        // Full lane keeping leaves the lanes to the flicks alone.
-        if driving && gesture.steers() && self.ctx.settings.lane_is_automated() {
-            self.ctx
-                .say("Lane keeping is on full. Flick left or right to change lanes.");
-            return;
-        }
-        if let Some(action) = match gesture {
-            Gesture::EmergencyBrakeHoldBegan => Some(crate::bindings::Action::EmergencyBrake),
-            Gesture::DeepSwipeDownBegan if driving => Some(crate::bindings::Action::EmergencyBrake),
-            Gesture::HornHoldBegan => Some(crate::bindings::Action::Horn),
-            Gesture::StillHoldBegan if driving => Some(crate::bindings::Action::Straighten),
-            _ => None,
-        } {
-            if let Some(previous) = self.touch_bound_hold.take() {
-                self.handle_event(&InputEvent::KeyUp {
-                    key: previous.key,
-                    mods: previous.mods,
-                });
-            }
-            if let Some(chord) = self.ctx.bindings.chords(action).into_iter().next() {
-                self.touch_bound_hold = Some(chord);
-                self.handle_event(&InputEvent::KeyDown {
-                    key: chord.key,
-                    mods: chord.mods,
-                    text: None,
-                    repeat: false,
-                });
-            }
-            return;
-        }
-        if gesture == Gesture::HoldEnded {
-            if let Some(chord) = self.touch_bound_hold.take() {
-                self.handle_event(&InputEvent::KeyUp {
-                    key: chord.key,
-                    mods: chord.mods,
-                });
-                return;
-            }
-        }
-        let events = if gesture.held_key().is_some() {
-            gesture.hold_events()
-        } else {
-            if let Some(state) = self.ctx.state() {
-                let taken = state.borrow_mut().handle_gesture(&mut self.ctx, gesture);
-                self.ctx.run_deferred();
-                if taken {
-                    return;
+            Route::StopSpeech => self.ctx.stop_speech(),
+            Route::Key(key) => self.press_touch_keys(crate::touch::key_press(key)),
+            Route::Screen(key) => {
+                if !self.state_takes_gesture(gesture) {
+                    if let Some(key) = key {
+                        self.press_touch_keys(crate::touch::key_press(key));
+                    }
                 }
             }
-            gesture.key_events()
+            Route::Lift => {
+                self.state_takes_gesture(gesture);
+            }
+            Route::Menu(row) => {
+                let command = self
+                    .ctx
+                    .bindings
+                    .menu_command(row)
+                    .unwrap_or(crate::bindings::MenuCommand::Nothing);
+                self.run_menu_command(command);
+            }
+        }
+    }
+
+    /// Run a menu command a gesture ran: Stop speech stops it, the screen
+    /// answers what it takes (Read it again, Resume from pause), and a
+    /// command it leaves goes to it as its key, the way a keyboard player
+    /// presses it.
+    fn run_menu_command(&mut self, command: crate::bindings::MenuCommand) {
+        if command == crate::bindings::MenuCommand::StopSpeech {
+            self.ctx.stop_speech();
+            return;
+        }
+        if let Some(state) = self.ctx.state() {
+            let taken = state
+                .borrow_mut()
+                .handle_menu_command(&mut self.ctx, command);
+            self.ctx.run_deferred();
+            if taken {
+                return;
+            }
+        }
+        if let Some(key) = command.key() {
+            self.press_touch_keys(crate::touch::key_press(key));
+        }
+    }
+
+    /// The touch mode of the screen on top; a menu when there is none.
+    pub fn touch_mode(&self) -> crate::touch::TouchMode {
+        self.ctx
+            .state()
+            .map_or(crate::touch::TouchMode::Menu, |state| {
+                state.borrow().touch_mode()
+            })
+    }
+
+    /// Offer `gesture` to the screen on top; `true` when it took it.
+    fn state_takes_gesture(&mut self, gesture: Gesture) -> bool {
+        let Some(state) = self.ctx.state() else {
+            return false;
         };
+        let taken = state.borrow_mut().handle_gesture(&mut self.ctx, gesture);
+        self.ctx.run_deferred();
+        taken
+    }
+
+    /// Key events a gesture stands for, marked as the screen's.
+    fn press_touch_keys(&mut self, events: Vec<InputEvent>) {
         self.ctx.controller.touch_keys = true;
         for event in events {
             self.handle_event(&event);
@@ -1000,7 +1362,24 @@ impl App {
     /// confirmation the player cannot get past would be a worse bug than the
     /// one it fixes -- if speech has dropped, or the dialog is somehow
     /// unreachable, Alt+F4 twice always closes the game.
+    ///
+    /// A phone or tablet never asks. There the close request is the system
+    /// ending the app (Android's activity being destroyed, from the app
+    /// switcher or for memory), which no answer can refuse, and SDL's
+    /// activity waits on the game's thread until it returns: a question here
+    /// froze the app until Android offered to close it, and the next start
+    /// then offered a crash report. The run is marked as ended cleanly at
+    /// once, before the shutdown: Android's launcher kills the process well
+    /// under a second after closing it from the app switcher, so a shutdown
+    /// slowed by a save or a cloud backup would otherwise read as a crash.
     pub fn handle_close_request(&mut self) {
+        #[cfg(windows)]
+        log::info!("Window close requested");
+        if crate::device::phone() {
+            crate::problem_reports::end_session();
+            self.ctx.running = false;
+            return;
+        }
         let already_asking = self
             .ctx
             .state()
@@ -1057,6 +1436,7 @@ impl App {
                 self.dispatch_to_state(event);
             }
             InputEvent::Quit => self.handle_close_request(),
+            InputEvent::App(event) => self.handle_app_event(*event),
             InputEvent::Gesture(gesture) => self.dispatch_gesture(*gesture),
             InputEvent::KeyDown { key, mods, .. } => {
                 self.ctx.input.press(*key, *mods);
@@ -1260,6 +1640,21 @@ impl App {
             },
             None => Vec::new(),
         };
+        #[cfg(target_os = "ios")]
+        if let Some((text, cursor)) = self
+            .shell
+            .as_mut()
+            .and_then(SdlShell::take_native_field_edit)
+        {
+            if let Some(state) = self.ctx.state() {
+                state.borrow_mut().apply_ios_field_edit(&text, cursor);
+            }
+        }
+        // The pad's own presses, not the queued ones (the agent server and
+        // tests press the game's buttons, which are already the roles).
+        events = self
+            .bumper_roles
+            .map(events, self.ctx.settings.left_bumper_layer);
         if self.operator_keys_ignored {
             events = without_operator_keys(events);
         }
@@ -1289,6 +1684,7 @@ impl App {
             probe.end_frame(&self.ctx.input);
         }
         self.mark(loop_watch::Phase::Update);
+        self.update_tilt(dt);
         self.tick(dt);
         self.co_driver_fast_forward();
         self.sync_text_field();
@@ -1302,12 +1698,36 @@ impl App {
         let Some(shell) = self.shell.as_mut() else {
             return;
         };
-        let open = self.ctx.state().is_some_and(|state| {
-            state
-                .try_borrow()
-                .is_ok_and(|state| state.captures_text_input())
-        });
+        let state = self.ctx.state();
+        let state = state.as_ref().and_then(|state| state.try_borrow().ok());
+        let open = state
+            .as_ref()
+            .is_some_and(|state| state.captures_text_input());
+        #[cfg(target_os = "ios")]
+        let open = {
+            let field = if open && sdl_shell::voice_over_running() {
+                state.as_ref().and_then(|state| state.ios_field())
+            } else {
+                None
+            };
+            let native = shell.set_native_field(field, |label| self.ctx.tr(label));
+            open && !native
+        };
+        // With TalkBack suspended and no keyboard plugged in, the game's own
+        // talking keyboard types instead of the system's silent one.
+        #[cfg(target_os = "android")]
+        let open = {
+            let talking = open && crate::states::text_entry::talking_keyboard_wanted(&self.ctx);
+            shell.set_talking_keyboard(talking);
+            open && !talking
+        };
         shell.set_text_field(open);
+        let practice = self.touch_mode() == crate::touch::TouchMode::Practice;
+        let shared = self.ctx.settings.touch_shared_recogniser;
+        if let Some(shell) = self.shell.as_mut() {
+            shell.set_report_travel(practice);
+            shell.set_shared_recogniser(shared);
+        }
     }
 
     /// Main loop. `max_frames` runs that many frames then exits cleanly;
@@ -1336,6 +1756,7 @@ impl App {
         self.ctx.services.online.start(); // opt-in drivers board; dormant unless confirmed
         self.ctx.services.duty.start(); // opt-in on/off duty notices; dormant unless on
         self.ctx.services.cloud.start(); // opt-in save backup; dormant unless confirmed
+        self.ctx.services.newspaper.start(); // one read; holds nothing until the site publishes
         boot_timing::mark("background services started");
         self.loop_watch = loop_watch::LoopWatch::start();
         let mut frames = 0u32;
@@ -1407,6 +1828,7 @@ impl App {
         let online = self.ctx.services.online.clone();
         let duty = self.ctx.services.duty.clone();
         let cloud = self.ctx.services.cloud.clone();
+        let newspaper = self.ctx.services.newspaper.clone();
         run_while_pumping(
             move || {
                 let started = Instant::now();
@@ -1427,6 +1849,9 @@ impl App {
                 let started = Instant::now();
                 cloud.shutdown(); // flushes the final save's backup, bounded
                 log::info!("quit: cloud backup in {} ms", started.elapsed().as_millis());
+                let started = Instant::now();
+                newspaper.shutdown();
+                log::info!("quit: newspaper in {} ms", started.elapsed().as_millis());
             },
             &mut pump,
         );
@@ -1583,7 +2008,16 @@ pub fn main_with(options: CliOptions) -> i32 {
     // Before anything is read from the game folder: an update stopped
     // part-way is put back first (the main menu says so).
     crate::updater::note_interrupted_update();
+    // The crash marker: set now, cleared on the way out, so a run that
+    // ends any other way is offered as a report next time.
+    crate::problem_reports::begin_session(&ff_core::settings::data_dir());
+    // Before the audio engine opens: the sound session plays through the
+    // silent switch, mixes with other apps' sound if the player wants it,
+    // and its interruptions reach the loop.
+    #[cfg(target_os = "ios")]
+    lifecycle::native::install(ff_core::settings::Settings::load().other_apps_audio);
     let code = run_game(&options);
+    crate::problem_reports::end_session();
     guard.release();
     boot_timing::mark("quit: done");
     code

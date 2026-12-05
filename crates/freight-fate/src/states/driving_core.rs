@@ -22,6 +22,7 @@
 pub mod constants;
 pub mod siren;
 mod state_helpers;
+mod tutorial;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -48,7 +49,7 @@ use ff_core::sim::trip_models::{RoadStop, TripEvent, TripEventKind};
 use ff_core::sim::vehicle::TruckState;
 use ff_core::speech_pacing::SpeechCategory;
 
-use crate::app::{GameContext, Say};
+use crate::app::GameContext;
 use crate::audio::{youtube, RADIO_TUNE_FADE_MS};
 use crate::states::base::{Menu, MenuItem};
 use crate::states::driving::DrivingState;
@@ -60,6 +61,7 @@ pub use siren::{
     SIREN_HOLD_TIMEOUT_S, SIREN_RISE_S, SIREN_START_LEVEL,
 };
 pub use state_helpers::*;
+pub use tutorial::{Instructor, Tutorial};
 
 // -- the names `from .driving_core import *` carried ---------------------------------
 //
@@ -97,8 +99,10 @@ pub use ff_core::radio::{
 };
 pub use ff_core::radio_content::{content_duration_s, plan_break};
 pub use ff_core::settings::{acc_gap_seconds, ACC_GAP_CHOICES, ACC_GAP_DEFAULT};
+pub use ff_core::sim::alertness::{Alertness, BandCue, Nod, NodEvent, NodOutcome, NodState};
 pub use ff_core::sim::driving_modes::tuning_for_time_scale;
 pub use ff_core::sim::enforcement_observe::OBSERVE_LEEWAY_MPH;
+pub use ff_core::sim::fatigue_costs::RestCall;
 pub use ff_core::sim::hos::{clock_text, is_night, time_of_day};
 pub use ff_core::sim::lane::{lane_label, lane_phrase, LaneKeeping};
 pub use ff_core::sim::lane_guidance::LaneGuidance;
@@ -482,6 +486,11 @@ pub struct PendingAmbient {
     /// miles" was performed with two left and the building in sight (Brandon,
     /// 2026-08-20). Returning None means the moment passed; drop, not speak.
     pub render: Option<AmbientRender>,
+    /// The mile of the stop a stop notice names: once spoken late, the line
+    /// is still true only while the exit is ahead (see [`Ambient::stop_at`]).
+    ///
+    /// [`Ambient::stop_at`]: crate::states::driving_events::ambient::Ambient::stop_at
+    pub stop_at: Option<f64>,
 }
 
 /// The re-render hook of a [`PendingAmbient`]: given the drive as it is at
@@ -519,6 +528,7 @@ impl PendingAmbient {
             key: None,
             priority: None,
             render: None,
+            stop_at: None,
         }
     }
 }
@@ -547,162 +557,6 @@ pub type RigBuffs = BTreeMap<String, RigBuff>;
 
 /// `_pending_sounds` entry: `(delay_s, key, volume, pan)`.
 pub type PendingSound = (f64, String, f64, f64);
-
-// -- the first-run tutorial and the instructor hook -----------------------------------------
-
-/// What a drive calls on its instructor, if it has one: the first-run
-/// [`Tutorial`], or a driving-school lesson that duck-typed it in Python.
-pub trait Instructor {
-    fn begin(&mut self, ctx: &mut GameContext);
-    fn on_engine_started(&mut self, ctx: &mut GameContext);
-    /// True when the instructor spoke its own release line, which then
-    /// stands in for the plain confirmation.
-    fn on_parking_brake_released(&mut self, ctx: &mut GameContext) -> bool;
-    fn on_gear_engaged(&mut self, ctx: &mut GameContext);
-    fn update(&mut self, ctx: &mut GameContext, dt: f64, truck: &TruckState);
-}
-
-/// First-drive guidance, spoken step by step as the player succeeds.
-///
-/// Deliberately verbosity-blind (research doc, R15): terse speech is a
-/// filter on running commentary, and first-run teaching is not commentary.
-/// A brand-new player who picks terse before their first drive -- exactly
-/// the player who hates chatty games -- must still be told the status,
-/// help, and hazard keys exist, or they can never pull information they
-/// were never told about. The gate is `tutorial_done` itself: this type
-/// is only constructed while the walkthrough is unfinished, and finishing
-/// it then flipping terse on resurrects nothing.
-#[derive(Debug, Default)]
-pub struct Tutorial {
-    pub stage: i32,
-    timer: f64,
-    hinted: bool,
-}
-
-impl Tutorial {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Instructor for Tutorial {
-    fn begin(&mut self, ctx: &mut GameContext) {
-        let text = format!(
-            "Your first run. Press {} to start the engine.",
-            ctx.control_hint("engine")
-        );
-        ctx.say_with(text, Say::queued());
-    }
-
-    fn on_engine_started(&mut self, ctx: &mut GameContext) {
-        if self.stage == 0 {
-            self.stage = 1;
-            self.timer = 0.0;
-            self.hinted = false;
-            let text = if ctx.settings.automatic_transmission {
-                format!(
-                    "At air ready, press {} to release the parking brake, then hold {} to \
-                     accelerate.",
-                    ctx.control_hint("parking_brake"),
-                    ctx.control_hint("accelerate")
-                )
-            } else {
-                format!(
-                    "At air ready, press {} to release the parking brake, then hold {}, select \
-                     {} for first gear, and release the clutch.",
-                    ctx.control_hint("parking_brake"),
-                    ctx.control_hint("clutch"),
-                    ctx.control_hint("gear_first")
-                )
-            };
-            ctx.say_with(text, Say::queued());
-        }
-    }
-
-    fn on_parking_brake_released(&mut self, ctx: &mut GameContext) -> bool {
-        if self.stage == 1 && ctx.settings.automatic_transmission {
-            self.stage = 2;
-            self.timer = 0.0;
-            self.hinted = false;
-            let text = format!(
-                "Parking brake released. Hold {} to accelerate.",
-                ctx.control_hint("accelerate")
-            );
-            ctx.say_with(text, Say::queued());
-            true
-        } else if self.stage == 1 {
-            self.timer = 0.0;
-            self.hinted = false;
-            ctx.say_with(
-                "Parking brake released. Shift into first gear.",
-                Say::queued(),
-            );
-            true
-        } else {
-            false
-        }
-    }
-
-    fn on_gear_engaged(&mut self, ctx: &mut GameContext) {
-        if self.stage == 1 {
-            self.stage = 2;
-            self.timer = 0.0;
-            self.hinted = false;
-            let text = format!(
-                "In gear. Hold {} to accelerate.",
-                ctx.control_hint("accelerate")
-            );
-            ctx.say_with(text, Say::queued());
-        }
-    }
-
-    fn update(&mut self, ctx: &mut GameContext, dt: f64, truck: &TruckState) {
-        self.timer += dt;
-        if self.stage == 2 && truck.speed_mph() > 20.0 {
-            self.stage = 3;
-            let text = format!(
-                "Rolling. {} for your speed, {} for a full report, {} for all the controls. Brake \
-                 hard at a hazard warning; {} stops fast.",
-                ctx.control_hint("speed"),
-                ctx.control_hint("status_menu"),
-                ctx.control_hint("help"),
-                ctx.control_hint("emergency_brake")
-            );
-            ctx.say_with(text, Say::queued());
-            profile_mut_of(ctx).tutorial_done = true;
-            ctx.save_profile();
-        } else if (self.stage == 0 || self.stage == 1) && self.timer > 25.0 && !self.hinted {
-            self.hinted = true;
-            let text = if self.stage == 0 {
-                format!(
-                    "Reminder: press {} to start the engine.",
-                    ctx.control_hint("engine")
-                )
-            } else if truck.parking_brake && truck.air_ready() {
-                // The timer does not know the compressor finished: "wait for
-                // air" right after "Air ready" contradicted the truck (agent
-                // drive, 2026-09-01). Air is up, so the only step left is P.
-                format!(
-                    "Reminder: air is ready. Press {} to release the parking brake.",
-                    ctx.control_hint("parking_brake")
-                )
-            } else if truck.parking_brake {
-                format!(
-                    "Reminder: wait for air pressure to reach 100 psi, then press {} to release \
-                     the parking brake.",
-                    ctx.control_hint("parking_brake")
-                )
-            } else {
-                format!(
-                    "Reminder: hold {}, select {}, then release the clutch.",
-                    ctx.control_hint("clutch"),
-                    ctx.control_hint("gear_first")
-                )
-            };
-            ctx.say_with(text, Say::queued());
-        }
-    }
-}
 
 // -- the radio playback adapter ---------------------------------------------------------
 
@@ -773,8 +627,8 @@ impl RadioPlaybackBackend for DrivingRadioBackend<'_> {
     fn refusal_note(&self, station: &RadioStation) -> Option<String> {
         youtube::needs_yt_dlp(&station.playlist_entries).then(|| {
             format!(
-                "{} needs yt-dlp for its YouTube links, and it is not installed; \
-                 it is off the dial for the rest of this session.",
+                "{} needs yt-dlp for its YouTube links, and it is not installed. \
+                 It is off the dial for the rest of this session.",
                 station.display_name()
             )
         })

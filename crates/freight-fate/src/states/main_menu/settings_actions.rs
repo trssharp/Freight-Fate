@@ -15,6 +15,7 @@ use ff_core::speech_pacing::DRIVING_SPEECH_MODES;
 
 use super::settings::{save_settings, SettingsCategoryState};
 use super::settings_items::assist_flag;
+use super::speech_voices::{event_voice_step, main_voice_step};
 use crate::app::{language, version, GameContext, Say};
 use crate::audio::VolumeUpdate;
 use crate::bindings::Action;
@@ -150,17 +151,6 @@ pub(super) fn cue_loudness_label(s: &Settings) -> &'static str {
     }
 }
 
-pub(super) fn event_voice_label(s: &Settings) -> String {
-    if !s.sapi_events {
-        return "main voice".to_string();
-    }
-    match s.event_backend.as_str() {
-        "OneCore" => "Windows OneCore".to_string(),
-        crate::speech::BUILTIN_BACKEND => "built-in voice".to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// The spoken value of the "Output" row.
 pub(super) fn output_label(s: &Settings) -> &'static str {
     if s.braille_only {
@@ -207,8 +197,18 @@ impl SettingsCategoryState {
             let note = if ctx.settings.lane_is_automated()
                 && ctx.controller.device() == ff_core::input_hints::TOUCH
             {
-                "Lane keeping full: the truck holds the lane, swipe left or right to change lanes."
-                    .to_string()
+                use crate::bindings::{PairWords, TouchForm};
+                match ctx.bindings.lane_change_words(TouchForm::Mid) {
+                    PairWords::Default => "Lane keeping full: the truck holds the lane, flick \
+                                           left or right to change lanes."
+                        .to_string(),
+                    PairWords::Moved(lanes) => {
+                        format!("Lane keeping full: the truck holds the lane, {lanes}.")
+                    }
+                    PairWords::Missing => {
+                        "Lane keeping full: the truck holds the lane.".to_string()
+                    }
+                }
             } else if ctx.settings.lane_is_automated() {
                 format!(
                     "Lane keeping full: the truck holds the lane, tap {} or {} to change lanes.",
@@ -339,6 +339,8 @@ impl SettingsCategoryState {
             "music_volume" => &mut s.music_volume,
             "radio_volume" => &mut s.radio_volume,
             "weather_volume" => &mut s.weather_volume,
+            "outside_volume" => &mut s.outside_volume,
+            "road_surface_volume" => &mut s.road_surface_volume,
             "engine_volume" => &mut s.engine_volume,
             "ui_volume" => &mut s.ui_volume,
             "speech_rate" => &mut s.speech_rate,
@@ -535,6 +537,13 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn toggle_other_apps_audio(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.other_apps_audio = !ctx.settings.other_apps_audio;
+        save_settings(&ctx.settings);
+        crate::app::lifecycle::share_sound_with_other_apps(ctx.settings.other_apps_audio);
+        self.announce(ctx);
+    }
+
     pub(super) fn toggle_menu_accelerator_keys(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.menu_accelerator_keys = !ctx.settings.menu_accelerator_keys;
         self.announce(ctx);
@@ -543,6 +552,11 @@ impl SettingsCategoryState {
     pub(super) fn toggle_controller(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.controller_enabled = !ctx.settings.controller_enabled;
         ctx.apply_controller();
+        self.announce(ctx);
+    }
+
+    pub(super) fn toggle_left_bumper_layer(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.left_bumper_layer = !ctx.settings.left_bumper_layer;
         self.announce(ctx);
     }
 
@@ -585,6 +599,16 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn toggle_driving_hints(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.driving_hints = !ctx.settings.driving_hints;
+        self.announce(ctx);
+    }
+
+    pub(super) fn toggle_crash_report_offer(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.crash_report_offer = !ctx.settings.crash_report_offer;
+        self.announce(ctx);
+    }
+
     pub(super) fn toggle_menu_position(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.announce_menu_position = !ctx.settings.announce_menu_position;
         self.announce(ctx);
@@ -603,18 +627,25 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn cycle_main_voice(&mut self, ctx: &mut GameContext, d: i64) {
+        // Automatic, then every voice that can speak right now. The choice
+        // is saved as it is and never rewritten when that voice goes away.
+        let options = ctx.speech.main_backend_options();
+        ctx.settings.main_backend =
+            main_voice_step(&ctx.settings.main_backend, &options, d).unwrap_or_default();
+        save_settings(&ctx.settings);
+        ctx.apply_speech();
+        // Spoken once the switch has run, so the new voice speaks it and
+        // the rows below are the new voice's.
+        self.announce_voice_change(ctx);
+    }
+
     pub(super) fn cycle_event_voice(&mut self, ctx: &mut GameContext, d: i64) {
         // None = the main voice; the rest are the available separate voices.
-        let mut options: Vec<Option<String>> = vec![None];
-        options.extend(ctx.speech.event_backend_options().into_iter().map(Some));
-        let current = if ctx.settings.sapi_events {
-            Some(ctx.settings.event_backend.clone())
-        } else {
-            None
-        };
-        let i = options.iter().position(|o| *o == current).unwrap_or(0) as i64;
-        let choice = options[(i + d).rem_euclid(options.len() as i64) as usize].clone();
-        match choice {
+        // An event voice naming the main voice already is the main voice.
+        let options = ctx.speech.event_backend_options();
+        let main_name = ctx.speech.backend_name();
+        match event_voice_step(&ctx.settings, &main_name, &options, d) {
             None => ctx.settings.sapi_events = false,
             Some(backend) => {
                 ctx.settings.sapi_events = true;
@@ -623,7 +654,7 @@ impl SettingsCategoryState {
         }
         save_settings(&ctx.settings);
         ctx.apply_speech();
-        self.announce(ctx);
+        self.announce_voice_change(ctx);
     }
 
     pub(super) fn toggle_braille_only(&mut self, ctx: &mut GameContext, _d: i64) {

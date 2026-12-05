@@ -115,6 +115,8 @@ pub struct Services {
     pub jaws_script: JawsScript,
     pub cloud: CloudSaves,
     pub journal: JournalOutbox,
+    /// The driver newspaper the site published, when the game holds one.
+    pub newspaper: crate::newspaper::Newspaper,
 }
 
 /// A career achievement and whether this installation can publish it publicly.
@@ -133,6 +135,8 @@ pub struct GameContext {
     pub speech: Box<dyn SpeechSink>,
     pub audio: Box<dyn Audio>,
     pub controller: ControllerManager,
+    /// Tilt steering: the motion sensor's reading and the machine it feeds.
+    pub tilt: super::tilt::TiltInput,
     pub settings: Settings,
     /// Which key and pad button does what at the wheel, rebuilt from
     /// `settings` by `apply_bindings` whenever the player moves one.
@@ -152,6 +156,29 @@ pub struct GameContext {
     /// True while a playtest-lever scenario runs unsaved (see
     /// `playtest_levers::apply_continue_levers`); `save_profile` honors it.
     pub playtest_sandbox: bool,
+    /// The agent server's `scenario` window: the next drive starts with the
+    /// driver window all the way down (`Some(true)`) or up. `None` in the
+    /// shipped game, where every drive starts with it up.
+    pub playtest_window_down: Option<bool>,
+    /// A staged scenario's road surface for every drive it starts: jointed
+    /// the whole way (`Some(true)`) or smooth. `None` in the shipped game,
+    /// where stretches of each alternate.
+    pub playtest_road_jointed: Option<bool>,
+    /// A staged scenario's tire song for every drive it starts. `None` in
+    /// the shipped game, where the pavement layer decides.
+    pub playtest_tire_song: Option<ff_core::sim::road_texture::song::HeldSong>,
+    /// A staged scenario's simulated sky for every drive it starts:
+    /// `Some(Some(kind))` forces that condition (`WeatherSystem::forced`),
+    /// `Some(None)` leaves it free. `None` in the shipped game.
+    pub playtest_weather: Option<Option<ff_core::sim::weather::WeatherKind>>,
+    /// The co-driver's logbook counters a sandbox scenario asked for, put
+    /// on the next co-driver paired for a load. `None` in the shipped game.
+    pub playtest_co_driver_hos: Option<crate::playtest::scenario::CoDriverHos>,
+    /// The last run ended without quitting and the main menu has not asked
+    /// about it yet (`problem_reports::take_crash_offer`, read once when the
+    /// app is built). The menu clears it when it asks, or when the player
+    /// turned the question off.
+    pub crash_offer_pending: bool,
     /// Seed for the next dispatch board; `None` in the shipped game, where
     /// the board rolls from OS entropy. The test app sets it so that which
     /// load dispatch assigns -- and whether it is staged in the home yard,
@@ -171,6 +198,9 @@ pub struct GameContext {
     pub clipboard: Box<dyn Clipboard>,
     pub services: Services,
     pub input: HeldKeys,
+    /// What the touch holds keep pressed (gas, brake, steering and the
+    /// rest), read beside the keys by [`GameContext::control_held`].
+    pub touch_holds: ff_core::touch_holds::TouchHolds,
     /// `App.running`.
     pub running: bool,
 
@@ -182,6 +212,9 @@ pub struct GameContext {
     /// handled. See `player_asked`: a readout somebody asked for cuts the
     /// line in progress even at the wheel, where unasked-for lines queue.
     pub(crate) speech_requested: bool,
+    /// True while [`GameContext::say_result_then`] runs the step after a
+    /// result: every interrupting main-channel line queues behind it.
+    pub(crate) result_leads: bool,
     /// The co-driver has the wheel and the player is in the sleeper: the
     /// road, the co-driver's own controls and the screens they work say
     /// nothing aloud (the transcript still gets every line). Answers to
@@ -245,6 +278,10 @@ pub struct GameContext {
     // -- the state stack ----------------------------------------------------------------
     stack: Vec<StackEntry>,
     deferred: Vec<Deferred>,
+
+    // -- the ambient bed (see `app::ambient`) ------------------------------------------
+    pub(super) ambient_bed: ff_core::ambient_bed::AmbientBed,
+    pub(super) ambient_claims: u64,
 }
 
 /// Everything [`GameContext::new`] takes.
@@ -271,6 +308,7 @@ impl GameContext {
             speech: parts.speech,
             audio: parts.audio,
             controller: parts.controller,
+            tilt: super::tilt::TiltInput::default(),
             bindings: KeyBindings::from_settings(&parts.settings),
             settings: parts.settings,
             world: parts.world,
@@ -282,6 +320,12 @@ impl GameContext {
             achievement_notice: String::new(),
             achievement_notice_timer: 0.0,
             playtest_sandbox: false,
+            playtest_window_down: None,
+            playtest_road_jointed: None,
+            playtest_tire_song: None,
+            playtest_weather: None,
+            playtest_co_driver_hos: None,
+            crash_offer_pending: crate::problem_reports::take_crash_offer(),
             dispatch_board_seed: None,
             school_sandbox: false,
             school_real_profile: None,
@@ -289,9 +333,11 @@ impl GameContext {
             clipboard: parts.clipboard,
             services: parts.services,
             input: HeldKeys::default(),
+            touch_holds: Default::default(),
             running: false,
             speech_ducked: false,
             speech_requested: false,
+            result_leads: false,
             co_driver_away: false,
             co_driver_fast_forward: false,
             copy_focus_key: None,
@@ -317,6 +363,8 @@ impl GameContext {
             truck_parking: None,
             stack: Vec::new(),
             deferred: Vec::new(),
+            ambient_bed: Default::default(),
+            ambient_claims: 0,
         }
     }
 
@@ -755,6 +803,8 @@ impl GameContext {
             .sfx(self.settings.sfx_volume)
             .music(self.settings.music_volume)
             .weather(self.settings.weather_volume)
+            .outside(self.settings.outside_volume)
+            .road(self.settings.road_surface_volume)
             .engine(self.settings.engine_volume)
             .ui(self.settings.ui_volume);
         self.audio.set_volumes(&update);
@@ -768,6 +818,13 @@ impl GameContext {
     pub fn apply_presence(&mut self) {
         let enabled = self.online_enabled(self.settings.discord_presence);
         self.services.presence.set_enabled(enabled);
+    }
+
+    /// Reflect the Online services switch on the newspaper's fetch.
+    pub fn apply_newspaper(&mut self) {
+        self.services
+            .newspaper
+            .set_enabled(self.settings.online_services);
     }
 
     /// Reflect the drivers-board setting (e.g. after a settings change).
@@ -791,6 +848,9 @@ impl GameContext {
         self.services.cloud.set_enabled(enabled);
         self.services
             .cloud
+            .configure_resume(self.settings.cloud_resume);
+        self.services
+            .cloud
             .set_backup_announcements(BackupAnnouncements::from_setting(
                 &self.settings.backup_announcements,
             ));
@@ -807,7 +867,12 @@ impl GameContext {
         self.services.online.set_identity(identity.clone());
         self.services.duty.set_identity(identity.as_ref());
         self.services.cloud.set_identity(identity.clone());
-        self.services.journal.set_identity(identity);
+        // A guest's journal and achievements are never sent: no profile.
+        let journal = match ff_core::models::profile::data_dir_if_allowed() {
+            Some(dir) => crate::online_guest::profile_identity(identity, &dir),
+            None => identity,
+        };
+        self.services.journal.set_identity(journal);
     }
 
     /// Reflect the controller setting (e.g. after a settings change).
@@ -834,12 +899,78 @@ impl GameContext {
     pub fn control_name(&self, action: crate::bindings::Action) -> String {
         let device = self.controller.device();
         if device == ff_core::input_hints::CONTROLLER && action.on_pad() {
-            self.bindings.pad_spoken(action)
+            self.pad_name(action)
         } else if device == ff_core::input_hints::TOUCH {
             self.bindings.touch_noun(action)
         } else {
             self.bindings.spoken(action)
         }
+    }
+
+    /// Whether spoken hints name touch gestures: the screen was touched
+    /// last, with no hardware keyboard or controller since.
+    pub fn touch_hints(&self) -> bool {
+        self.controller.device() == ff_core::input_hints::TOUCH
+    }
+
+    /// How a touch player runs `action` at the wheel, as an instruction that
+    /// opens a sentence: "Turn two fingers right", "Tap", or, for a command
+    /// with no gesture, "Tap with three fingers and open Road and stops for
+    /// Rest stop" (the gesture that opens the list). `None` when nothing
+    /// reaches it: the line leaves its instruction out.
+    pub fn touch_instruction(&self, action: crate::bindings::Action) -> Option<String> {
+        self.bindings.touch_words(
+            crate::bindings::TouchCommand::Action(action),
+            crate::bindings::TouchForm::Opening,
+        )
+    }
+
+    /// [`Self::touch_instruction`] for a sentence about a held pedal, where
+    /// a second-finger slot is named before the plain gesture.
+    pub fn touch_instruction_while_pedal(&self, action: crate::bindings::Action) -> Option<String> {
+        match self.bindings.touch_instruction_while_pedal(action) {
+            Some(gesture) => Some(gesture),
+            None => self.touch_instruction(action),
+        }
+    }
+
+    /// [`Self::touch_instruction`] for the middle of a sentence.
+    pub fn touch_instruction_mid(&self, action: crate::bindings::Action) -> Option<String> {
+        self.bindings.touch_words(
+            crate::bindings::TouchCommand::Action(action),
+            crate::bindings::TouchForm::Mid,
+        )
+    }
+
+    /// A touch line that names the gesture for `command`: `default`, the
+    /// line as it has always read, while the default layout's gesture runs
+    /// it; `moved(words)` once the player moved it, with the words in
+    /// `form`; `None` when nothing reaches the command, so the caller says
+    /// the line without its instruction. See [`crate::bindings::TouchForm`].
+    pub fn touch_line(
+        &self,
+        command: crate::bindings::TouchCommand,
+        form: crate::bindings::TouchForm,
+        default: &str,
+        moved: impl FnOnce(&str) -> String,
+    ) -> Option<String> {
+        self.bindings.touch_line(command, form, default, moved)
+    }
+
+    /// [`Self::touch_line`] for an [`crate::bindings::Action`].
+    pub fn touch_action_line(
+        &self,
+        action: crate::bindings::Action,
+        form: crate::bindings::TouchForm,
+        default: &str,
+        moved: impl FnOnce(&str) -> String,
+    ) -> Option<String> {
+        self.touch_line(
+            crate::bindings::TouchCommand::Action(action),
+            form,
+            default,
+            moved,
+        )
     }
 
     /// Name a control for a spoken prompt, following the active device and
@@ -853,7 +984,12 @@ impl GameContext {
         } else {
             self.bindings.hint_key_phrase(action)
         };
-        moved.unwrap_or_else(|| self.controller.hint(action))
+        let phrase = moved.unwrap_or_else(|| self.controller.hint(action));
+        if device == ff_core::input_hints::CONTROLLER {
+            self.bumper_words(&phrase).into_owned()
+        } else {
+            phrase
+        }
     }
 
     pub fn apply_speech(&mut self) {
@@ -936,16 +1072,23 @@ impl GameContext {
                 self.request_synth(next);
             }
         }
+        let previous_track = self.music_rotation_track.clone();
         self.music_rotation_pool = Some((
             pool_name.to_string(),
             sequence.iter().map(|s| s.to_string()).collect(),
         ));
         self.music_rotation_synth = synth;
         self.music_rotation_track = Some(track.clone());
-        self.music_rotation_elapsed_s = 0.0;
-        self.audio.play_music_with(&track, fade_ms);
+        let transition = match previous_track.as_deref() {
+            Some(prev) if advance => ff_core::music_playback::plan_menu_segue(prev, &track),
+            _ => ff_core::music_playback::plan_menu_start(&track, fade_ms),
+        };
+        self.music_rotation_elapsed_s = transition.start_s;
+        self.audio.play_music_transition(&track, transition);
         // Once per track: a synth length is a full composition, too dear per frame.
-        self.music_rotation_duration_s = self.track_duration_s(&track);
+        let full_duration_s = self.track_duration_s(&track);
+        self.music_rotation_duration_s =
+            ff_core::music_playback::menu_segue_trigger_s(&track, full_duration_s);
         track
     }
 

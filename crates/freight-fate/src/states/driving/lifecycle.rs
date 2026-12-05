@@ -9,6 +9,7 @@ use ff_core::sim::weather::WeatherKind;
 use ff_core::spoken_advice::{instruction_retired, note_demonstrated};
 
 use crate::app::{GameContext, Say};
+use crate::bindings::{Action, TouchCommand, TouchForm};
 use crate::states::driving_core::*;
 
 use super::DrivingState;
@@ -51,8 +52,73 @@ impl DrivingState {
         format!("{} from {start} to {end}", leg.highway)
     }
 
-    /// `_instruction_retired(action)` (research doc R7).
+    /// Whether driving lines may name a key (the Driving hints setting).
+    pub fn driving_hints(&self, ctx: &GameContext) -> bool {
+        ctx.settings.driving_hints
+    }
+
+    /// `message` without the sentence `hint` when Driving hints is off: the
+    /// key a long line ends on ("Press E to restart the engine."), dropped
+    /// without a second copy of the line.
+    pub fn without_key_hint(&self, ctx: &GameContext, message: String, hint: &str) -> String {
+        if self.driving_hints(ctx) {
+            return message;
+        }
+        let spaced = format!(" {hint}");
+        if message.contains(&spaced) {
+            return message.replacen(&spaced, "", 1);
+        }
+        match message.strip_prefix(hint) {
+            Some(rest) => rest.trim_start().to_string(),
+            None => message,
+        }
+    }
+
+    /// On touch, `message` with the keyboard sentence `keyboard` ("Press E to
+    /// restart the engine.") swapped for the touch one; otherwise unchanged.
+    /// The rest of the line is the keyboard template's, so its sentences keep
+    /// their translations.
+    pub fn with_touch_sentence(
+        &self,
+        ctx: &GameContext,
+        message: String,
+        keyboard: &str,
+        touch: &str,
+    ) -> String {
+        if ctx.touch_hints() && message.contains(keyboard) {
+            if touch.is_empty() {
+                // No gesture reaches the command: the line keeps what it
+                // says and drops the instruction, as it does with hints off.
+                return self
+                    .without_key_hint(ctx, message.clone(), keyboard)
+                    .replacen(keyboard, "", 1)
+                    .trim_end()
+                    .to_string();
+            }
+            message.replacen(keyboard, touch, 1)
+        } else {
+            message
+        }
+    }
+
+    /// "Turn two fingers right to restart the engine.", on the gesture that
+    /// starts the engine now; empty when none does.
+    pub fn touch_restart_sentence(&self, ctx: &GameContext) -> String {
+        ctx.touch_line(
+            TouchCommand::StartEngine,
+            TouchForm::Opening,
+            "Turn two fingers right to restart the engine.",
+            |gesture| format!("{gesture} to restart the engine."),
+        )
+        .unwrap_or_default()
+    }
+
+    /// `_instruction_retired(action)` (research doc R7). Always retired with
+    /// Driving hints off.
     pub fn instruction_retired(&self, ctx: &mut GameContext, action: &str) -> bool {
+        if !self.driving_hints(ctx) {
+            return true;
+        }
         let binding = ctx.control_hint(action);
         let Some(profile) = ctx.profile.as_mut() else {
             return false;
@@ -77,9 +143,16 @@ impl DrivingState {
     pub fn refresh_exit_hint(&mut self, ctx: &mut GameContext) {
         self.trip.exit_hint = if self.instruction_retired(ctx, "take_exit") {
             String::new()
+        } else if ctx.touch_hints() {
+            // The gesture that answers the road now; none leaves the hint
+            // out, as a retired one does.
+            ctx.touch_instruction(Action::TakeExit)
+                .map(|gesture| ff_core::speech_text::touch_exit_hint(&gesture))
+                .unwrap_or_default()
         } else {
             ctx.control_hint("take_exit")
         };
+        self.exit_hint_device = ctx.controller.device();
     }
 
     /// `_engine_entry_instruction()`.
@@ -92,6 +165,16 @@ impl DrivingState {
         // the control on demand (research doc R7). A remapped key re-arms it.
         if self.instruction_retired(ctx, "engine") {
             return "Engine off.".to_string();
+        }
+        if ctx.touch_hints() {
+            return ctx
+                .touch_line(
+                    TouchCommand::StartEngine,
+                    TouchForm::Opening,
+                    "Turn two fingers right to start the engine.",
+                    |gesture| format!("{gesture} to start the engine."),
+                )
+                .unwrap_or_else(|| "Engine off.".to_string());
         }
         format!("Press {} to start the engine.", ctx.control_hint("engine"))
     }
@@ -107,10 +190,16 @@ impl DrivingState {
         if self.instruction_retired(ctx, "cruise_set") {
             return "Cruise paused. ".to_string();
         }
-        format!(
-            "Cruise paused. {} cancels it. ",
-            ctx.control_hint("cruise_set")
-        )
+        if ctx.touch_hints() {
+            return match ctx.touch_instruction_while_pedal(crate::bindings::Action::Cruise) {
+                Some(touch_instruction) => {
+                    format!("Cruise paused. {touch_instruction} to cancel it. ")
+                }
+                None => "Cruise paused. ".to_string(),
+            };
+        }
+        let control_hint = ff_core::speech_text::sentence_start(&ctx.control_hint("cruise_set"));
+        format!("Cruise paused. {control_hint} cancels it. ")
     }
 
     /// The parking-brake pointer at the end of the resume line, retired once
@@ -118,6 +207,18 @@ impl DrivingState {
     pub fn parking_brake_hint_tail(&self, ctx: &mut GameContext) -> String {
         if self.instruction_retired(ctx, "parking_brake") {
             return String::new();
+        }
+        if ctx.touch_hints() {
+            return ctx
+                .touch_action_line(
+                    Action::Accelerate,
+                    TouchForm::Mid,
+                    "At air ready, swipe up and hold to release the parking brake and drive.",
+                    |gesture| {
+                        format!("At air ready, {gesture} to release the parking brake and drive.")
+                    },
+                )
+                .unwrap_or_default();
         }
         format!(
             "At air ready, {} releases the parking brake.",
@@ -230,10 +331,14 @@ impl DrivingState {
             let speed_control = self.resumed_speed_control_status(ctx);
             let report_lead = self.trip.weather.report_lead(imperial);
             if self.terse_speech(ctx) {
-                let parked = self.parked_entry_status();
+                // The truck's state is one hole, so a translation takes the
+                // sentences in it one at a time. As two holes side by side,
+                // a translated line split them mid-sentence and left the
+                // parking brake in English.
+                let status = format!("{speed_control}{}", self.parked_entry_status());
                 let text = format!(
                     "Resuming {drive_name}: {destination}. {progress} {hours_used:.1} of {:.0} \
-                     hours used. {now}. {mode}. {report_lead}. {speed_control}{parked}",
+                     hours used. {now}. {mode}. {report_lead}. {status}",
                     self.job.deadline_game_h
                 );
                 ctx.say_with(text, Say::queued());
@@ -241,13 +346,17 @@ impl DrivingState {
                 let engine = self.engine_entry_instruction(ctx);
                 let transmission = self.transmission_sentence();
                 let brake = self.parking_brake_hint_tail(ctx);
+                // One hole for the same reason as the short line above: as
+                // three, "Press E to start the engine." stayed in English
+                // in every translation of this line.
+                let status = format!("{speed_control}{engine} {brake}");
+                let status = status.trim_end();
                 let text = format!(
                     "Resuming {drive_name}: {:.0} tons of {} to {destination}. {progress} \
                      {hours_used:.1} of {:.0} hours. {now}. {transmission} {report_lead}. \
-                     {speed_control}{engine} {brake}",
+                     {status}",
                     self.job.weight_tons, self.job.cargo.label, self.job.deadline_game_h,
                 );
-                let text = text.trim_end().to_string();
                 ctx.say_with(text, Say::queued());
             }
         } else {

@@ -12,25 +12,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
+use ff_core::ambient_bed::BedClaim;
 use ff_core::models::business::status_label;
 use ff_core::models::jobs::facility_text;
-use ff_core::models::profile::{data_dir, LegacyCareerError, LoadError, Profile};
+use ff_core::models::profile::{LegacyCareerError, LoadError, NewerCareerError, Profile};
 use ff_core::models::start_options::option_for_profile;
 use ff_core::music::{select_menu_ambience, select_menu_music_sequence, MenuMusicProfile};
 use ff_core::playtest_levers::apply_continue_levers;
 use ff_core::pyfmt::{fmt_f, fmt_grouped};
 
 use crate::app::{share, version, GameContext, Say, SharedState};
-use crate::browser::open_url;
 use crate::discord_presence::PresenceState;
-use crate::online_presence::IdentityStore;
 use crate::states::base::{Menu, MenuCore, MenuItem, SimpleMenuState};
 use crate::states::city::CityMenuState;
 use crate::states::city_pickup::PickupFacilityState;
 use crate::states::driving::{DrivingState, ACTIVE_TRIP_DEADLINE_MODEL};
 use crate::states::learn_sounds::LearnSoundsState;
 use crate::states::online_hub::OnlineHubState;
+use crate::states::online_offer::should_offer_online;
 use crate::states::online_offer::OnlineOfferState;
+use crate::states::problem_report::{CrashReportOfferState, ProblemReportLinkState};
 use crate::states::save_notice::{
     DrivingRecordNoticeState, SaveMigrationNoticeState, SaveModifiedNoticeState,
 };
@@ -46,7 +47,10 @@ mod settings;
 mod settings_actions;
 mod settings_items;
 mod shortcuts;
+mod speech_voices;
+mod touch_gesture_groups;
 mod touch_gestures;
+mod touch_menu_gestures;
 mod touch_practice;
 
 pub use achievements::{
@@ -57,15 +61,18 @@ pub use careers::{
     CareerAction, CareerActionsState, ConfirmCareerActionState, LoadDriverState, ManageCareersState,
 };
 pub use input_practice::{
-    describe_button, describe_key, opens_input_practice, opens_input_practice_pad,
+    describe_button, describe_key, opens_input_practice, opens_input_practice_pad, practice_row,
     InputPracticeState,
 };
 pub use settings::{
-    GameplaySettingsState, SettingsCategoryState, SettingsState, SETTINGS_LAYOUT_NOTICES,
+    settings_help, updates_category, GameplaySettingsState, SettingsCategoryState, SettingsState,
+    SETTINGS_LAYOUT_NOTICES,
 };
 pub use shortcuts::{ShortcutDevice, ShortcutsState};
-pub use touch_gestures::{TouchCommandPickerState, TouchGesturesState};
-pub use touch_practice::{TouchPracticeOfferState, TouchPracticeState};
+pub use touch_gesture_groups::{DrivingGesturesState, GestureGroupState, TouchCommandPickerState};
+pub use touch_gestures::TouchGesturesState;
+pub use touch_menu_gestures::{MenuCommandPickerState, MenuGestureGroupState, MenuGesturesState};
+pub use touch_practice::{TouchLeave, TouchLeaveEvent, TouchPracticeOfferState};
 
 pub use crate::states::main_menu_career::{
     region_menu_name, CareerStartState, HomeCityState, HomeTerminalState,
@@ -102,6 +109,7 @@ thread_local! {
     // missing career reads as data loss to a blind player -- so loadable_saves
     // collects them here for the menus to show alongside the loadable ones.
     static LEGACY_SAVES: RefCell<Vec<LegacyCareerError>> = const { RefCell::new(Vec::new()) };
+    static NEWER_SAVES: RefCell<Vec<NewerCareerError>> = const { RefCell::new(Vec::new()) };
     // Reused within a single reuse_loadable_saves_scan() block (see below) so a
     // state that asks several times in one pass -- MainMenuState.enter() calls
     // loadable_saves() three times: build_items, announce_entry's legacy-save
@@ -152,6 +160,7 @@ pub fn loadable_saves() -> Vec<(PathBuf, Profile)> {
     let mut errors = Vec::new();
     let mut invalid = Vec::new();
     let mut legacy = Vec::new();
+    let mut newer = Vec::new();
     let mut saves = Vec::new();
     for path in Profile::list_saves() {
         match Profile::load(&path) {
@@ -165,6 +174,7 @@ pub fn loadable_saves() -> Vec<(PathBuf, Profile)> {
                 saves.push((path, profile));
             }
             Err(LoadError::LegacyCareer(err)) => legacy.push(err),
+            Err(LoadError::NewerCareer(err)) => newer.push(err),
             Err(LoadError::Integrity(_)) => invalid.push(path),
             Err(LoadError::Io(error)) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -175,6 +185,7 @@ pub fn loadable_saves() -> Vec<(PathBuf, Profile)> {
     LAST_SAVE_ERRORS.with(|v| *v.borrow_mut() = errors);
     LAST_INVALID_SAVES.with(|v| *v.borrow_mut() = invalid);
     LEGACY_SAVES.with(|v| *v.borrow_mut() = legacy);
+    NEWER_SAVES.with(|v| *v.borrow_mut() = newer);
     if active {
         LOADABLE_SAVES_CACHE.with(|c| *c.borrow_mut() = Some(saves.clone()));
     }
@@ -189,6 +200,10 @@ pub fn last_invalid_saves() -> Vec<PathBuf> {
 /// Careers the last scan refused as pre-1.9.
 pub fn legacy_saves() -> Vec<LegacyCareerError> {
     LEGACY_SAVES.with(|v| v.borrow().clone())
+}
+
+pub fn newer_saves() -> Vec<NewerCareerError> {
+    NEWER_SAVES.with(|v| v.borrow().clone())
 }
 
 /// How many real save-directory scans have run on this thread.
@@ -213,19 +228,9 @@ pub fn pending_notice_state(ctx: &GameContext) -> Option<SharedState> {
     None
 }
 
-/// Whether a first-run player should hear the orinks.net offer at all.
-// TODO(lead): belongs in `states::online_offer` (`should_offer_online`);
-// reproduced here until that module lands.
-pub fn should_offer_online(ctx: &GameContext) -> bool {
-    if ctx.settings.online_offer_seen {
-        return false;
-    }
-    IdentityStore::platform(&data_dir()).load().is_none()
-}
-
-/// The first-day welcome spoken at career creation.
-// TODO(lead): belongs in `states::city` (`first_day_orientation_message`);
-// reproduced here, word for word, until that module lands.
+/// The first-day welcome spoken at career creation: the short form. The
+/// terminal's First-day briefing screen reads the longer
+/// [`crate::states::city::first_day_orientation_lines`], one row each.
 pub fn first_day_orientation_message(ctx: &GameContext, prefix: &str) -> String {
     let Some(p) = ctx.profile.as_ref() else {
         return String::new();
@@ -252,7 +257,7 @@ pub fn first_day_orientation_message(ctx: &GameContext, prefix: &str) -> String 
     }
     format!(
         "{prefix}First-day briefing: {}. Truck at {location}. Carrier covers fuel, repairs, \
-         insurance, and trailers. Dispatch: {}. Assigned loads; a refusal goes on your record. \
+         insurance, and trailers. Dispatch: {}. Assigned loads. A refusal goes on your record. \
          Next: dispatch board.",
         option.carrier_name,
         option.dispatch.summary()
@@ -307,7 +312,7 @@ pub fn world_entry_state(ctx: &mut GameContext, queue_entry_announcement: bool) 
             }
             ctx.save_profile();
             ctx.say(
-                "Local service drives were retired in this update; you are parked at the terminal.",
+                "Local service drives were retired in this update. You are parked at the terminal.",
             );
             return share(CityMenuState::new(ctx, true));
         }
@@ -613,12 +618,15 @@ static UPDATE_CHECK: Mutex<(Option<UpdateChecker>, bool)> = Mutex::new((None, fa
 
 pub struct MainMenuState {
     menu: MenuCore<Self>,
+    /// This screen's hold on the ambient bed, while it is the holder's.
+    ambience: Option<BedClaim>,
 }
 
 impl MainMenuState {
     pub fn new() -> Self {
         Self {
             menu: MenuCore::new("Freight Fate"),
+            ambience: None,
         }
     }
 
@@ -646,6 +654,10 @@ impl MainMenuState {
     }
 
     fn continue_latest(&mut self, ctx: &mut GameContext) {
+        if ctx.cloud_saves_service().resume_pending() {
+            ctx.say(crate::cloud_saves::RESUME_CHECKING);
+            return;
+        }
         let saves = loadable_saves();
         let Some((_, latest)) = saves.into_iter().next() else {
             ctx.say("No saved careers found.");
@@ -668,29 +680,10 @@ impl MainMenuState {
         }
     }
 
+    /// The logs go ahead to orinks.net and the report form opens in the
+    /// browser; the GitHub page is the fallback (see `states::problem_report`).
     fn report_issue(&mut self, ctx: &mut GameContext) {
-        let url = format!(
-            "https://github.com/{}/issues/new?template=bug_report.yml",
-            updater::REPO
-        );
-        // Through `browser::open_url`, not `webbrowser::open` directly: this
-        // row used to be the one browser door with no seam on it at all, so
-        // nothing could stand between a test that pressed it and a real page
-        // in a real browser.
-        let opened = open_url(&url);
-        if !opened {
-            ctx.say(&format!(
-                "Could not open a web browser. Report problems at github.com/{}/issues.",
-                updater::REPO
-            ));
-            return;
-        }
-        ctx.say(&format!(
-            "Opening the bug report page in your web browser. Attach your game \
-             log: game.log in {}. If you restarted the game after the problem, \
-             attach game.prev.log, the previous run's log.",
-            crate::app::logging::log_folder_words()
-        ));
+        ctx.push_state(ProblemReportLinkState::new(false));
     }
 }
 
@@ -767,6 +760,8 @@ impl Menu for ConfirmQuitState {
                 s.go_back(ctx)
             }),
             MenuItem::new("Yes, quit Freight Fate", |_s: &mut Self, ctx| {
+                #[cfg(windows)]
+                log::info!("Quit confirmed");
                 // The close button is the one exit that skips the terminal's
                 // own save, so it saves the way Escape there does. Nowhere
                 // else has anything to write: a drive saves only at a stop,
@@ -827,10 +822,10 @@ impl TextEntry for NameEntryState {
     }
 
     fn enter(&mut self, ctx: &mut GameContext) {
-        if crate::states::text_entry::touch_prompt(ctx) {
+        if let Some(help) = crate::states::text_entry::touch_field_help(ctx) {
             ctx.say(&format!(
-                "New career. Type your driver name. {}",
-                crate::states::text_entry::TOUCH_FIELD_HELP
+                "New career. Type your driver name. {TOUCH_FIELD_HELP}",
+                TOUCH_FIELD_HELP = help
             ));
             return;
         }

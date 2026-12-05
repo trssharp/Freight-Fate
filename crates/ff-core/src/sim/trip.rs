@@ -29,14 +29,18 @@ use crate::sim::vehicle::TruckState;
 use crate::sim::weather::WeatherSystem;
 use crate::units::{distance_unit, spoken_distance, spoken_gap, to_distance};
 
+pub mod destination_exit;
 mod exit_ramps;
 mod limits;
 mod lookups;
+mod pavement;
 mod place_time;
 mod placement;
+mod rivers;
 mod streets;
 mod update;
 mod zones;
+pub use zones::keep_exits_open;
 
 pub use lookups::LaneRun;
 pub use streets::{
@@ -101,7 +105,7 @@ pub const LIMIT_REASON_LOOKAHEAD_MI: f64 = 1.5;
 /// The only RoadStop types that actually cause a lower posting.
 pub fn limit_reason_by_stop_type(stop_type: &str) -> Option<&'static str> {
     match stop_type {
-        "weigh_station" => Some(" for the weigh station ahead"),
+        "weigh_station" => Some(" for the weigh station"),
         _ => None,
     }
 }
@@ -302,6 +306,13 @@ pub struct Trip {
     pub chain_law_areas: Vec<(f64, f64)>,
     pub posts: Vec<EnforcementPost>,
     pub curves: Vec<RouteCurve>,
+    /// Per route leg: where the town streets at each end take the district
+    /// limit because no posting was read there. See `sim::town_limits`.
+    /// Set once the facility street chain hands over at the on-ramp: the
+    /// mile the first leg's town streets end and the highway limit they read
+    /// from then on. See [`Trip::join_highway_after_streets`].
+    pub town_streets_driven: Option<(f64, f64)>,
+    pub town_ends: Vec<crate::sim::town_limits::TownEnds>,
     /// True while the player is on an exit ramp that ends in a light or a
     /// stop sign; pins the clock to real time.
     pub controlled_ramp: bool,
@@ -331,7 +342,19 @@ pub struct Trip {
     pub scale_reminder_hold_mi: Option<f64>,
     pub exit_approach_release_s: f64,
     pub announced_chain_law: HashSet<String>,
+    /// Whether a chain law is posted (`chain_control`): moved only by
+    /// `refresh_chain_control`, read by `chain_law_level`.
+    pub chain_control: crate::sim::chain_control::ChainControl,
+    /// The chain-law area whose sign call was spoken and whose law just
+    /// lifted, for `check_chain_law` to say so. A truck held at the
+    /// checkpoint hears the officer instead, so the drive clears it there.
+    pub chain_law_lift_to_speak: Option<usize>,
     pub announced_curves: HashSet<String>,
+    /// The speed cruise or the speed keeper is taking the truck to, set by
+    /// the driving layer each frame; None with neither engaged. The bend
+    /// approach call is judged on the speed the truck will carry into the
+    /// bend, and this caps that projection (`approach_speed_mph`).
+    pub speed_control_target_mph: Option<f64>,
     pub announced_lane_changes: HashSet<String>,
     /// lazily built, direction-aware
     pub lane_runs: Option<Vec<LaneRun>>,
@@ -351,6 +374,8 @@ pub struct Trip {
     /// deceleration lane running beside it. Honoured only while `on_ramp`.
     pub ramp_grade: Option<f64>,
     pub last_moved_mi: f64,
+    /// Game minutes advanced by the frame itself, excluding scripted jumps.
+    pub last_frame_game_min: f64,
     pub announced_cities: HashSet<usize>,
     pub announced_navigation: HashSet<String>,
     pub charged_tolls: HashSet<String>,
@@ -387,6 +412,9 @@ pub struct Trip {
     /// Posts that have already entered the lead window.
     pub heads_up_seen: HashSet<String>,
     pub hazard_check_mi: f64,
+    /// A catalog hazard asked for by name (`stage_hazard`), fired on the
+    /// next rolling update in place of the road's own draw.
+    pub staged_hazard: Option<&'static str>,
     pub inspection_check_mi: f64,
     pub conditions_check_mi: f64,
     pub traffic_warning_mi: f64,
@@ -495,6 +523,8 @@ impl Trip {
             chain_law_areas: Vec::new(),
             posts: Vec::new(),
             curves: Vec::new(),
+            town_ends: Vec::new(),
+            town_streets_driven: None,
             controlled_ramp: false,
             dock_run_in: false,
             pull_over_active: false,
@@ -506,7 +536,10 @@ impl Trip {
             scale_reminder_hold_mi: None,
             exit_approach_release_s: 0.0,
             announced_chain_law: HashSet::new(),
+            chain_control: Default::default(),
+            chain_law_lift_to_speak: None,
             announced_curves: HashSet::new(),
+            speed_control_target_mph: None,
             announced_lane_changes: HashSet::new(),
             lane_runs: None,
             announced_landmarks: HashSet::new(),
@@ -517,6 +550,7 @@ impl Trip {
             on_ramp: false,
             ramp_grade: None,
             last_moved_mi: 0.0,
+            last_frame_game_min: 0.0,
             announced_cities: HashSet::new(),
             announced_navigation: HashSet::new(),
             charged_tolls: HashSet::new(),
@@ -538,6 +572,7 @@ impl Trip {
             cb_calls_made: 0,
             heads_up_seen: HashSet::new(),
             hazard_check_mi: 5.0,
+            staged_hazard: None,
             inspection_check_mi: 10.0,
             conditions_check_mi: CONDITIONS_CHECK_MI,
             traffic_warning_mi: 1.0,
@@ -545,6 +580,8 @@ impl Trip {
             state_codes,
             world,
         };
+        // Before anything reads a limit: the zones, posts and stops do.
+        trip.town_ends = trip.place_town_ends();
         // The same order as the Python constructor: every seeded draw below
         // happens in this sequence.
         let (start_timezone, crossings) = trip.compute_timezone_crossings();

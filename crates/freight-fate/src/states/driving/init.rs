@@ -22,6 +22,8 @@ use ff_core::radio_rotation::initial_airtime_s;
 use ff_core::sim::lane_guidance::{HAIRPIN_ADVISORY_MPH, STRIP_LEAD_MI};
 use ff_core::sim::real_traffic::RealTrafficProvider;
 use ff_core::sim::real_weather::RealWeatherProvider;
+use ff_core::sim::road_texture::song::TireSong;
+use ff_core::sim::road_texture::RoadSurface;
 use ff_core::sim::season::real_clock_game_hours;
 use ff_core::sim::surge::{liquid_load_for, LiquidCargo};
 use ff_core::sim::trip_traffic::TrafficProvider;
@@ -37,6 +39,7 @@ use crate::states::driving_events::billboard_moment::BillboardWatch;
 use crate::states::driving_updates::radio_channel3000::{
     channel3000_for_drive, channel3000_playable,
 };
+use crate::states::driving_updates::road_texture::RoadTexture;
 
 use super::DrivingState;
 
@@ -124,13 +127,19 @@ impl DrivingState {
             .city(&job.origin)
             .map(|city| city.region.clone())
             .unwrap_or_default();
-        let weather = WeatherSystem::new(
+        let mut weather = WeatherSystem::new(
             &region,
             Some(trip_seed),
             live_weather_provider(ctx),
             Some(profile_of(ctx).calendar_game_hours()),
             ctx.settings.live_weather_controls_calendar,
         );
+        if let Some(forced) = ctx.playtest_weather {
+            weather.forced = forced;
+            if let Some(kind) = forced {
+                weather.current = kind;
+            }
+        }
 
         let trip_start_hour = start_hour.unwrap_or_else(|| {
             if ctx.settings.time_scale == 1.0 {
@@ -244,7 +253,9 @@ impl DrivingState {
         }
         let community = load_community_stations(&crate::community_stations::cache_path());
         catalog.extend(new_community_stations(&catalog, community));
-        catalog.extend(load_personal_playlists(&personal_playlists_dir()));
+        if crate::device::personal_playlists() {
+            catalog.extend(load_personal_playlists(&personal_playlists_dir()));
+        }
         let radio = RadioState::from_settings(
             catalog,
             &RadioSettingsView(&ctx.settings),
@@ -266,16 +277,57 @@ impl DrivingState {
             .collect();
 
         let mut road_texture_rng = seeded_rng(seed_arg, 0x5EA7);
-        let next_joint_distance_m = road_texture_rng.uniform(14.0, 18.0);
+        let next_joint_distance_m = road_texture_rng.uniform(
+            ff_core::sim::road_texture::SEAM_SPACING_M.0,
+            ff_core::sim::road_texture::SEAM_SPACING_M.1,
+        );
+        // Drawn even when a scenario holds the surface, so the seams' spacing
+        // replays the same either way.
+        let mut road_surface = RoadSurface::first(
+            trip.pavement_reading_at(trip.position_mi),
+            &mut road_texture_rng,
+        );
+        if let Some(jointed) = ctx.playtest_road_jointed {
+            road_surface = RoadSurface::held(jointed);
+        }
+        let tire_song = match ctx.playtest_tire_song {
+            Some(held) => TireSong::Held(held),
+            None => TireSong::first(trip.underfoot_at(trip.position_mi)),
+        };
+        let road_texture = RoadTexture::new(
+            road_surface,
+            tire_song,
+            trip.bridge_joint_spans(),
+            trip.position_mi,
+        );
 
         let damage_band = trip.truck.damage_band();
         let engine_on = trip.truck.engine_on;
         let air_ready = trip.truck.air_ready();
         let air_low_warning = trip.truck.air_low_warning();
         let spring_brakes_active = trip.truck.spring_brakes_active();
-        let status_text = format!("Press {} to start the engine.", ctx.control_hint("engine"));
+        let touch = (ctx.settings.driving_hints && ctx.touch_hints())
+            .then(|| {
+                ctx.touch_line(
+                    crate::bindings::TouchCommand::StartEngine,
+                    crate::bindings::TouchForm::Opening,
+                    "Turn two fingers right to start the engine.",
+                    |gesture| format!("{gesture} to start the engine."),
+                )
+            })
+            .flatten();
+        let status_text = if let Some(touch) = touch {
+            touch
+        } else if ctx.settings.driving_hints && !ctx.touch_hints() {
+            format!("Press {} to start the engine.", ctx.control_hint("engine"))
+        } else {
+            "Engine off.".to_string()
+        };
 
-        let cab = ff_core::sim::cab::CabState::for_outside(trip.weather.temperature_c());
+        let mut cab = ff_core::sim::cab::CabState::for_outside(trip.weather.temperature_c());
+        if let Some(down) = ctx.playtest_window_down {
+            cab.set_window(down);
+        }
 
         DrivingState {
             job,
@@ -291,6 +343,9 @@ impl DrivingState {
             start_engine_wear,
             rig_buffs: RigBuffs::new(),
             stop_visit: Default::default(),
+            road_tally: ff_core::sim::road_tally::RoadTally::starting_at(
+                crate::states::driving_updates::road_tally::career_inspections(ctx),
+            ),
             drove_automatic: false,
             weather_source_real: ctx.settings.real_weather,
             alerts_next_poll_mi: 0.0,
@@ -345,17 +400,15 @@ impl DrivingState {
             hos_plan_hint_pending: None,
             enforcement_events: HashSet::new(),
             out_of_service_count: 0,
-            drowsy_said: false,
-            severe_said: false,
+            alertness: Alertness::Rested,
             fatigue_cue_gm: 0.0,
-            microsleep_deadline: None,
-            microsleep_gm: 0.0,
-            microsleep_cooldown_gm: 0.0,
-            microsleep_misses: 0,
+            nod: NodState::default(),
+            runaway: Default::default(),
+            nod_staged: false,
+            rest_call: RestCall::Available,
             hazard_deadline: None,
             hazard_names: Vec::new(),
             horn_scare_tried: false,
-            hazard_slow_hint_said: false,
             automatic_braking_announced: false,
             automatic_braking_escalated: false,
             aeb_brake: 0.0,
@@ -383,6 +436,7 @@ impl DrivingState {
             jake_slip_active: false,
             jake_selected_stage: JAKE_STAGES,
             chains_fast_active: false,
+            chains_fast_onsets: 0,
             chain_cap_cruise_mph: None,
             chain_cap_keeper_mph: None,
             chain_cap_said: false,
@@ -398,10 +452,11 @@ impl DrivingState {
             chain_stop: None,
             chain_stop_brake: 0.0,
             chain_stop_areas_done: HashSet::new(),
-            chain_off_done: HashSet::new(),
-            chain_off_bare_from: None,
+            chain_set: Default::default(),
+            chain_bare_cue_pending: false,
             chain_assist_tighten_tried: false,
             chain_assist_snapped: false,
+            chain_area_entry: Default::default(),
             curve_warned_mi: None,
             speeding_tickets: 0,
             ticket_fines_paid: 0.0,
@@ -410,8 +465,8 @@ impl DrivingState {
             jake_violation_deadline_s: None,
             jake_citation_latched: false,
             jake_zone_grace_used: HashSet::new(),
-            jake_zone_warned_key: None,
-            assist_zone_cue_key: None,
+            jake_zone_notice: Default::default(),
+            touch_clutch: Default::default(),
             pull_over: None,
             pull_over_start_mi: 0.0,
             pull_over_signaled: false,
@@ -432,6 +487,8 @@ impl DrivingState {
             record_events: Vec::new(),
             fatigue_events: 0,
             weigh_station_noticed: HashSet::new(),
+            scale_named_key: String::new(),
+            scale_named_s: 0.0,
             weigh_station_reminder_key: String::new(),
             weigh_station_reminder_age_s: 0.0,
             scale_reminder_held_by_game: HashSet::new(),
@@ -493,6 +550,7 @@ impl DrivingState {
             exit_right_hold_s: 0.0,
             exit_right_taps: 0,
             exit_tap_hint_said: false,
+            stop_offer_line_said: false,
             exit_countdown_said: Vec::new(),
             ramp_mi: None,
             ramp_layout: None,
@@ -576,6 +634,7 @@ impl DrivingState {
             written_up: HashSet::new(),
             nice_speed_mi: 0.0,
             double_nickel_mi: 0.0,
+            brake_smoke_armed: false,
             jake_descent_mi: 0.0,
             radio_states_station: String::new(),
             radio_states_held: HashSet::new(),
@@ -622,14 +681,14 @@ impl DrivingState {
             keeper_held_reason: String::new(),
             keeper_snub: 0.0,
             keeper_corner_braking: false,
+            keeper_follow: Default::default(),
             keeper_snub_target_mph: 0.0,
             keeper_droop_s: 0.0,
             keeper_droop_said: false,
             keeper_droop_cue_s: 0.0,
             keeper_overrun_s: 0.0,
             keeper_overrun_said: false,
-            arrival_stop_said: false,
-            arrival_full_stop_said: false,
+            gate: Default::default(),
             arrival_menu_open: false,
             gate_reminder_s: 0.0,
             gate_speed_warned: false,
@@ -668,7 +727,7 @@ impl DrivingState {
             overrev_s: 0.0,
             overrev_warn_due: OVERREV_GRACE_S,
             lane_change_target: None,
-            stick_lane_request: 0,
+            lane_push: ff_core::sim::lane_push::LanePush::Centred,
             lane_change_timer: 0.0,
             lane_signal_timer: 0.0,
             passing: None,
@@ -691,6 +750,8 @@ impl DrivingState {
             hazard_animal: false,
             hazard_arm_mi: 0.0,
             hazard_brake_to_mph: None,
+            hazard_debris: None,
+            hazard_strike_pct: 0.0,
             hazard_lead_mph: None,
             hazard_lane: 0,
             left_lane_s: 0.0,
@@ -711,6 +772,8 @@ impl DrivingState {
             lane_locator_on: false,
             lane_locator_timer: 0.0,
             cab,
+            outside: Default::default(),
+            road_texture,
             steer_cue_active: false,
             exit_blinker_active: false,
             steer_cue_timer: 0.0,
@@ -718,7 +781,7 @@ impl DrivingState {
             curve_run: None,
             cross_repeat_s: 0.0,
             sideswipe_cooldown_s: 0.0,
-            road_position_band: None,
+            off_pavement_said: None,
             reverse_cue_active: false,
             air_cue_active: false,
             jake_cue_key: None,
@@ -749,6 +812,7 @@ impl DrivingState {
             liquid_settled_said: false,
             liquid_settle_timer_s: 0.0,
             entered_once: false,
+            exit_hint_device: "",
             team: None,
             pending_team: None,
             truck_limit_state_named: None,

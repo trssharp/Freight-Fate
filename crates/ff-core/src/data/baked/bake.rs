@@ -61,6 +61,12 @@ pub struct BakeReport {
     pub legs_with_corridor: usize,
     /// Short speed-limit postings the load-time artifact fold removed.
     pub speed_limits_folded: usize,
+    /// Legs with an HPMS pavement layer, the records its load screens
+    /// dropped, and the structures flagged for a span off their HPMS length.
+    pub pavement_legs: usize,
+    pub pavement_screened: usize,
+    pub structures: usize,
+    pub structures_flagged: usize,
 }
 
 impl BakeReport {
@@ -229,6 +235,13 @@ pub fn bake_bytes(data_dir: &Path) -> Result<(Vec<u8>, BakeReport), DataError> {
     for leg in &world.legs {
         let detail = leg.try_corridor()?;
         writer.report.speed_limits_folded += detail.speed_limits_folded;
+        if let Some(p) = &detail.pavement {
+            writer.report.pavement_legs += 1;
+            writer.report.pavement_screened += p.screened;
+            writer.report.structures += p.structures.len();
+            writer.report.structures_flagged +=
+                p.structures.iter().filter(|s| s.span_disagrees).count();
+        }
         let baked = BakedCorridor::from(detail);
         let plain = encode(&baked)?;
         // An empty corridor is the common case for a fixture-shaped leg and
@@ -281,7 +294,8 @@ pub fn bake_bytes(data_dir: &Path) -> Result<(Vec<u8>, BakeReport), DataError> {
     let curves_json = file_len(&curves_path) + file_len(&artifacts_path);
     let curve_text = std::fs::read_to_string(&curves_path).unwrap_or_default();
     let artifact_text = std::fs::read_to_string(&artifacts_path).unwrap_or_default();
-    let screened = curves::build_from_sources(&curve_text, &artifact_text, &world);
+    let geometry = crate::data::curve_road::read_leg_geometry(&world_dir);
+    let screened = curves::build_from_sources(&curve_text, &artifact_text, &geometry, &world);
     // `build_from_sources` answers with a hash map; sort so the bytes are the
     // same every run.
     let mut curve_keys: Vec<&String> = screened.keys().collect();

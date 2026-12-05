@@ -5,29 +5,32 @@ use ff_core::pyfmt::{fmt_f, fmt_grouped};
 use ff_core::sim::hos::{duration_text, HosClock};
 
 use crate::app::{GameContext, Say};
+use crate::bindings::MenuCommand;
 use crate::controller::{ControllerAction, ControllerButton};
 use crate::discord_presence::PresenceState;
 use crate::impl_state_for_menu;
 use crate::online_presence::PAUSED_ACTIVITY;
 use crate::states::base::{
-    end_sentence, InputEvent, Label, Menu, MenuCore, MenuItem, SimpleMenuState,
+    default_handle_menu_command, end_sentence, InputEvent, Label, Menu, MenuCore, MenuItem,
+    SimpleMenuState,
 };
 use crate::states::city::CityMenuState;
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::{
-    advance_rest_clock, clock_text, deadline_text, hos_mut_of, is_night,
-    player_pays_operating_costs, profile_mut_of, profile_of, road_repair_cost,
-    secure_truck_for_stopped_menu, CHAIN_INSTALL_MIN, CHAIN_INSTALL_NIGHT_MULT, CHAIN_REMOVE_MIN,
+    advance_on_duty_clock, clock_text, deadline_text, is_night, player_pays_operating_costs,
+    profile_mut_of, profile_of, road_repair_cost, secure_truck_for_stopped_menu, CHAIN_REMOVE_MIN,
     CHAIN_REPAIR_MIN, CHAIN_SAFE_MPH, CHAIN_SLAP_WARN_PCT, CHAIN_TIGHTEN_MIN, DRIVE_PHASE_PICKUP,
     FIELD_REPAIR_DAMAGE_PCT, MECHANIC_CALLOUT_FEE, MECHANIC_WAIT_MIN,
 };
 use crate::states::driving_dispatch_call::DispatchCallState;
-use crate::states::driving_menu_states::{keep_rows, push_over_drive, DriveRef};
+use crate::states::driving_menu_states::{
+    keep_rows, push_over_drive, DriveRef, DrivingCommandsState,
+};
 use crate::states::driving_rest_states::ShoulderSleepConfirmationState;
 use crate::states::learn_sounds::LearnSoundsState;
 use crate::states::main_menu::{
-    controls_help_page, open_career_achievements, HelpState, InputPracticeState, MainMenuState,
-    SettingsState, CAREER_ACHIEVEMENTS_HELP,
+    controls_help_page, open_career_achievements, practice_row, HelpState, InputPracticeState,
+    MainMenuState, SettingsState, CAREER_ACHIEVEMENTS_HELP,
 };
 use crate::states::online_states::DriversOnlineState;
 
@@ -130,16 +133,17 @@ impl PauseMenuState {
             .help(
                 "How to play, opened at the driving keys page. Left and Right change pages, Up \
                  and Down read lines.",
+            )
+            .touch_help(
+                "How to play, opened at the driving gestures page. Flick up or down to change \
+                 pages, and right or left to read lines.",
             ),
             MenuItem::new("Learn game sounds", |_s: &mut Self, ctx: &mut GameContext| {
                 let state = LearnSoundsState::new();
                 ctx.push_state(state);
             })
             .help("Every sound the road uses, and what each one means."),
-            MenuItem::new("Practice keys and buttons", |_s: &mut Self, ctx: &mut GameContext| {
-                ctx.push_state(InputPracticeState::new());
-            })
-            .help("Names what each key or controller button does while driving."),
+            practice_row(ctx),
             MenuItem::new(mechanic_label(d), |s: &mut Self, ctx| s.mechanic(ctx)).help(
                 "A mobile mechanic patches the truck up enough to drive on. Costs far more than a \
                  garage, an hour and a half, and billed even into debt.",
@@ -148,7 +152,7 @@ impl PauseMenuState {
                 let state = SettingsState::new();
                 ctx.push_state(state);
             })
-            .help("Units, transmission, volumes, weather, voices, update channel, and pacing."),
+            .help(crate::states::main_menu::settings_help()),
         ];
         let team_rows = self.team_rows(ctx, d);
         let team_count = team_rows.len();
@@ -178,7 +182,7 @@ impl PauseMenuState {
                 MenuItem::new(
                     format!(
                         "Tighten chains: about {} minutes",
-                        fmt_f(CHAIN_TIGHTEN_MIN, 0)
+                        fmt_f(d.hand_work_min(ctx, CHAIN_TIGHTEN_MIN), 0)
                     ),
                     |s: &mut Self, ctx| s.tighten_chains(ctx),
                 )
@@ -194,7 +198,7 @@ impl PauseMenuState {
                 MenuItem::new(
                     format!(
                         "Repair the broken chain: about {} minutes",
-                        fmt_f(CHAIN_REPAIR_MIN, 0)
+                        fmt_f(d.hand_work_min(ctx, CHAIN_REPAIR_MIN), 0)
                     ),
                     |s: &mut Self, ctx| s.repair_chain(ctx),
                 )
@@ -209,11 +213,11 @@ impl PauseMenuState {
                 MenuItem::new(
                     format!(
                         "Remove snow chains: about {} minutes",
-                        fmt_f(CHAIN_REMOVE_MIN, 0)
+                        fmt_f(d.hand_work_min(ctx, CHAIN_REMOVE_MIN), 0)
                     ),
                     |s: &mut Self, ctx| s.remove_chains(ctx),
                 )
-                .help("Chains grind apart fast on bare pavement."),
+                .help("Chains grind apart fast on a bare road."),
             );
         } else if own_wheel
             && profile_of(ctx).chains_owned()
@@ -230,13 +234,13 @@ impl PauseMenuState {
                 || d.trip.chain_law_level() > 0)
         {
             items.push(
-                MenuItem::new(install_chains_label(d), |s: &mut Self, ctx| {
+                MenuItem::new(install_chains_label(d, ctx), |s: &mut Self, ctx| {
                     s.install_chains(ctx)
                 })
                 .help(Label::dynamic(|_s: &Self, ctx| {
                     format!(
                         "Chains bite snow and ice. Keep under {} with chains on. Take them off \
-                         once the road is bare. In the dark, installing takes longer and more \
+                         on a bare road. In the dark, installing takes longer and more \
                          out of you.",
                         ctx.settings.speed_text(CHAIN_SAFE_MPH)
                     )
@@ -308,7 +312,7 @@ impl PauseMenuState {
             items.insert(
                 settings_index,
                 MenuItem::new(
-                    "Sleep at the chain control (10 hours)",
+                    "Sleep at the chain control, 10 hours",
                     |s: &mut Self, ctx| s.sleep_at_chain_checkpoint(ctx),
                 )
                 .help(
@@ -333,7 +337,26 @@ impl PauseMenuState {
                 ),
             );
         }
+        // A three-finger tap can land as one finger; the list is also here.
+        if InputPracticeState::touch_only(ctx) {
+            items.insert(
+                1,
+                MenuItem::new("Driving commands", |s: &mut Self, ctx| {
+                    s.driving_commands(ctx)
+                })
+                .help("Every driving command by name, in groups."),
+            );
+        }
         items
+    }
+
+    /// The command list over the drive, as the three-finger tap opens it: a
+    /// command chosen there runs on the resumed drive.
+    fn driving_commands(&mut self, ctx: &mut GameContext) {
+        self.leave_pause();
+        ctx.resume_event_speech();
+        ctx.pop_state();
+        ctx.push_state(DrivingCommandsState::with_drive(self.driving.clone()));
     }
 
     fn mechanic(&mut self, ctx: &mut GameContext) {
@@ -484,16 +507,20 @@ impl PauseMenuState {
         // road the player was not on. They come back to the road as it is
         // now.
         ctx.resume_event_speech();
-        // The player may have lost the thread across the pause: bring each
-        // facility's full name back once (research doc R6).
+        self.leave_pause();
+        ctx.pop_state();
+        ctx.say_with("Resumed.", Say::queued().review(false));
+    }
+
+    /// The player may have lost the thread across the pause: bring each
+    /// facility's full name back once (research doc R6).
+    fn leave_pause(&mut self) {
         self.driving.read(|d| {
             d.trip.reset_facility_mentions();
             d.pending_ambient_events.clear();
             // And the open scale still ahead, once (tester log, 2026-10-07).
             d.note_scale_reannounce(None);
         });
-        ctx.pop_state();
-        ctx.say_with("Resumed.", Say::queued().review(false));
     }
 
     fn status(&mut self, ctx: &mut GameContext) {
@@ -616,6 +643,7 @@ impl Menu for QuitWhileMovingConfirmationState {
         let lost = self.lost_text(ctx);
         vec![
             MenuItem::new("Keep driving", |s: &mut Self, ctx| s.go_back(ctx))
+                .goes_back()
                 .help("Back to the pause menu."),
             MenuItem::new(
                 format!("Quit anyway and lose {lost}"),
@@ -651,8 +679,7 @@ pub fn perform_roadside_mechanic(d: &mut DrivingState, ctx: &mut GameContext) ->
     }
     let money = profile_of(ctx).money();
     d.trip.truck.damage_pct = FIELD_REPAIR_DAMAGE_PCT;
-    advance_rest_clock(d, ctx, MECHANIC_WAIT_MIN, None, "");
-    hos_mut_of(ctx).on_duty(MECHANIC_WAIT_MIN);
+    advance_on_duty_clock(d, ctx, MECHANIC_WAIT_MIN, None, "");
     ctx.audio.play("ui/notify");
     let billing = if carrier_paid {
         "on the carrier breakdown account".to_string()
@@ -681,9 +708,9 @@ pub fn mechanic_label(d: &DrivingState) -> String {
     format!("Call a roadside mechanic: {} dollars", fmt_grouped(cost, 0))
 }
 
-fn install_chains_label(d: &DrivingState) -> String {
+fn install_chains_label(d: &DrivingState, ctx: &GameContext) -> String {
     let night = is_night(d.trip.local_hour());
-    let minutes = CHAIN_INSTALL_MIN * if night { CHAIN_INSTALL_NIGHT_MULT } else { 1.0 };
+    let minutes = d.chain_install_min(ctx);
     let when = if night { " in the dark" } else { "" };
     format!(
         "Install snow chains{when}: about {} minutes",
@@ -695,6 +722,9 @@ fn install_chains_label(d: &DrivingState) -> String {
 /// how far along, the hours, and the air.
 pub fn trip_status_lines(d: &DrivingState, ctx: &GameContext) -> Vec<String> {
     let hours_used = d.trip.game_minutes / 60.0;
+    // Ended at a gate, the progress row says what the gate is waiting for.
+    let gate = d.arrival_gate_query_text(ctx);
+    let arrived = gate.map(|gate| format!("You have arrived. {gate}"));
     if d.phase == DRIVE_PHASE_PICKUP {
         return vec![
             format!("Driving to pickup at {}.", d.pickup_facility_text(ctx)),
@@ -704,7 +734,7 @@ pub fn trip_status_lines(d: &DrivingState, ctx: &GameContext) -> Vec<String> {
                 d.job.cargo.label,
                 d.job.spoken_destination()
             ),
-            d.pickup_progress_summary(ctx),
+            arrived.unwrap_or_else(|| d.pickup_progress_summary(ctx)),
             format!("{} used.", duration_text(hours_used)),
             format!("{}.", d.air_status_text(false)),
         ];
@@ -716,7 +746,7 @@ pub fn trip_status_lines(d: &DrivingState, ctx: &GameContext) -> Vec<String> {
             d.job.cargo.label,
             d.job.spoken_destination()
         ),
-        d.trip.progress_summary(ctx.settings.imperial_units),
+        arrived.unwrap_or_else(|| d.trip.progress_summary(ctx.settings.imperial_units)),
         format!(
             "{} used of {}.",
             duration_text(hours_used),
@@ -761,6 +791,12 @@ impl Menu for PauseMenuState {
         self.announce_entry(ctx);
     }
 
+    /// Back in a phone app the drive was paused for: the menu from its
+    /// title, since its opening was cut off as the player left.
+    fn on_app_return(&mut self, ctx: &mut GameContext) {
+        self.announce_entry(ctx);
+    }
+
     fn announce_entry(&mut self, ctx: &mut GameContext) {
         // Pausing and resuming is where the player is, not something that
         // happened on the road. Logging it would leave a "Paused." between
@@ -783,13 +819,13 @@ impl Menu for PauseMenuState {
         Some(PresenceState::new(PAUSED_ACTIVITY, &detail))
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         // A pause is not the end of a shift: the player stays on the public
-        // drivers list, shown as paused over the drive's own detail, and
-        // nobody's duty watch calls them off duty for a bathroom break. The
-        // service posts this once and then stops heartbeating (see
-        // PAUSED_ACTIVITY); a pause left for half an hour ages off the list
-        // like a parked truck.
+        // drivers list, and nobody's duty watch calls them off duty for a
+        // bathroom break. A pause under a minute shows nothing; a longer one
+        // shows as paused over the drive's own detail, posted once with no
+        // heartbeats (see PAUSED_ACTIVITY), and a pause left for half an
+        // hour ages off the list.
         let detail = self
             .driving
             .read(|d| {
@@ -798,7 +834,9 @@ impl Menu for PauseMenuState {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        Some(PresenceState::new(PAUSED_ACTIVITY, &detail))
+        Some(crate::online_presence::OnlineReport::pause_menu(
+            PresenceState::new(PAUSED_ACTIVITY, &detail),
+        ))
     }
 
     fn handle_controller(&mut self, ctx: &mut GameContext, event: &InputEvent) {
@@ -809,9 +847,8 @@ impl Menu for PauseMenuState {
                 return;
             }
         }
-        // A trait default cannot be called from its own override, so the
-        // fall-through is spelled out (`city::base_menu_handle_event` exists
-        // for the key half for the same reason).
+        // The controller half of the fall-through, spelled out:
+        // `states::base::default_handle_event` covers only keys.
         match ctx.controller.menu_action(event) {
             Some(ControllerAction::MenuDown) => self.move_by(ctx, 1),
             Some(ControllerAction::MenuUp) => self.move_by(ctx, -1),
@@ -829,6 +866,15 @@ impl Menu for PauseMenuState {
 
     fn go_back(&mut self, ctx: &mut GameContext) {
         self.resume(ctx);
+    }
+
+    /// Resume from pause resumes, as Start does.
+    fn handle_menu_command(&mut self, ctx: &mut GameContext, command: MenuCommand) -> bool {
+        if command == MenuCommand::Resume {
+            self.resume(ctx);
+            return true;
+        }
+        default_handle_menu_command(self, ctx, command)
     }
 }
 

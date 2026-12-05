@@ -14,6 +14,7 @@ use ff_core::data::world_models::{CorridorDetail, Landmark, Leg, Route, RouteChe
 use ff_core::models::jobs::{Job, CARGO_CATALOG};
 use ff_core::models::profile::Profile;
 use ff_core::settings::Settings;
+use ff_core::sim::alertness::Nod;
 use ff_core::sim::trip::{Trip, TripOptions};
 use ff_core::sim::trip_models::TripEventKind;
 use ff_core::sim::weather::{WeatherKind, WeatherSystem};
@@ -124,6 +125,28 @@ fn street_chain(d: &mut DrivingState, time_scale: f64, short_block_mi: f64) {
 
 fn a_street_chain(d: &mut DrivingState) {
     street_chain(d, 1.0, 0.5);
+}
+
+#[test]
+fn hos_uses_trip_elapsed_minutes_when_the_turn_changes_pacing() {
+    let mut app = TestApp::new();
+    let mut d = a_drive(&mut app);
+    street_chain(&mut d, 20.0, 0.5);
+    d.departure_checked = true;
+    d.trip.position_mi = 0.56;
+    d.trip.truck.set_air_ready(false);
+    mph(&mut d, 24.0);
+    let before_min = d.trip.game_minutes;
+    let before_hos = hos_of(&app.ctx).driving_min;
+
+    app.ctx.input.begin_frame(DT);
+    d.update_frame(&mut app.ctx, DT);
+
+    let elapsed_min = d.trip.game_minutes - before_min;
+    let resampled_min = DT * d.trip.effective_time_scale() / 60.0;
+    assert!(elapsed_min > 0.0);
+    assert!((elapsed_min - resampled_min).abs() > 1e-6);
+    assert!((hos_of(&app.ctx).driving_min - before_hos - elapsed_min).abs() < 1e-9);
 }
 
 fn alt(k: Key) -> InputEvent {
@@ -750,7 +773,7 @@ fn test_a_microsleep_never_reads_as_a_missed_turn() {
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
     a_street_chain(&mut d);
-    d.microsleep_deadline = Some(3.0);
+    d.nod.nod = Nod::Nodding { left_s: 3.0 };
     at_turn(&mut d, &mut app, 0.6, 45.0);
     assert_eq!(d.turn_miss_count, 0);
 }
@@ -893,6 +916,8 @@ fn test_the_speed_limit_readout_leaves_a_connector_arc_unnamed() {
     // acts on. The readout names mainline bends only now.
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
+    // Out on the corridor, past Buffalo's 30 mph streets.
+    d.trip.position_mi = 5.0;
     let mut arc = RouteCurve {
         start_mi: d.trip.position_mi - 0.05,
         apex_mi: d.trip.position_mi,
@@ -1274,6 +1299,8 @@ fn test_safe_speed_folds_in_the_bend() {
 fn test_upcoming_lists_the_next_bends() {
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
+    // Out on the corridor, past Buffalo's 30 mph streets.
+    d.trip.position_mi = 5.0;
     app.clear_speech();
     let pos = d.trip.position_mi;
     d.trip.curves = vec![

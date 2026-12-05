@@ -160,6 +160,7 @@ impl Trip {
     /// Advance the trip by real seconds; returns events for the UI layer.
     pub fn update(&mut self, dt: f64) -> Vec<TripEvent> {
         self.events = Vec::new();
+        self.last_frame_game_min = 0.0;
         if self.finished {
             return self.events.clone();
         }
@@ -193,6 +194,7 @@ impl Trip {
         self.sitting_s += dt;
         let scale = self.effective_time_scale();
         let game_min = dt * scale / 60.0;
+        self.last_frame_game_min = game_min;
         self.game_minutes += game_min;
         let region = self.region_at(self.position_mi);
         self.weather.set_region(&region);
@@ -286,8 +288,7 @@ impl Trip {
         self.truck.grip = effects.grip;
         self.truck.water_mm = effects.water_mm;
         self.truck.surface = effects.surface.to_string();
-        self.truck.chain_control_road =
-            self.chain_law_area_at(self.position_mi).is_some() && self.chain_law_level() > 0;
+        self.refresh_chain_control();
         self.truck.drag_mult = effects.drag_mult;
         self.truck.grade = match self.ramp_grade {
             Some(grade) if self.on_ramp => grade,
@@ -632,13 +633,15 @@ impl Trip {
                         None => String::new(),
                     };
                     let message = format!(
-                        "Traffic slowing ahead in {}; {}{speed}.",
+                        "Traffic slowing in {}, {}{speed}.",
                         self.ahead_text(ahead),
                         cue.text
                     );
+                    // The traffic slowing earcon carries the cue on the
+                    // quiet rungs (owner, 2026-11-12).
                     self.emit(
                         TripEventKind::GpsCue,
-                        SpokenMessage::new(message),
+                        terse_silent(message),
                         TripEventData {
                             cue: Some(cue.clone()),
                             ..Default::default()
@@ -692,7 +695,13 @@ impl Trip {
             } else {
                 2.0
             };
-            let in_advance_window = NAV_LEAD_MIN_MI < ahead && ahead <= lookahead;
+            // A street that only changes name ahead ("Continue onto Columbus
+            // Road") has nothing to prepare for, so it gets the one call at
+            // the join, which carries the distance on it. The lead said the
+            // same street a few seconds earlier (Cleveland agent drive,
+            // 2026-10-25).
+            let straight_on = cue.kind == "local_turn" && cue.direction == "ahead";
+            let in_advance_window = !straight_on && NAV_LEAD_MIN_MI < ahead && ahead <= lookahead;
             let in_near_window = (-0.1..=0.1).contains(&ahead);
             if !in_advance_window && !in_near_window {
                 continue;

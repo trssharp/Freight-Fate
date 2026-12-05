@@ -57,10 +57,25 @@ impl DrivingState {
                 opts(live::LOCKOUT_AIR),
             );
         } else if self.trip.truck.parking_brake {
-            let brake_hint = ctx.control_hint("parking_brake");
-            self.set_status(format!(
-                "Parking brake set. Press {brake_hint} to release it."
-            ));
+            let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+                .then(|| {
+                    ctx.touch_action_line(
+                        crate::bindings::Action::Accelerate,
+                        crate::bindings::TouchForm::Opening,
+                        "Parking brake set. Swipe up and hold to release it and drive.",
+                        |gas| format!("Parking brake set. {gas} to release it and drive."),
+                    )
+                })
+                .flatten();
+            let status = if let Some(touch) = touch {
+                touch
+            } else if self.driving_hints(ctx) && !ctx.touch_hints() {
+                let brake_hint = ctx.control_hint("parking_brake");
+                format!("Parking brake set. Press {brake_hint} to release it.")
+            } else {
+                "Parking brake set.".to_string()
+            };
+            self.set_status(status);
             ctx.say_event_with("Parking brake set.", opts(live::LOCKOUT_PARKING_BRAKE));
         }
     }
@@ -145,10 +160,25 @@ impl DrivingState {
             // re-announce it.
             self.air_ready_said = true;
             ctx.audio.play_with("vehicle/air_dryer_purge", 0.65, 0.0);
-            let brake_hint = ctx.control_hint("parking_brake");
-            self.set_status(format!(
-                "Air ready. Press {brake_hint} to release the parking brake."
-            ));
+            let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+                .then(|| {
+                    ctx.touch_action_line(
+                        crate::bindings::Action::Accelerate,
+                        crate::bindings::TouchForm::Opening,
+                        "Air ready. Swipe up and hold to release the parking brake and drive.",
+                        |gas| format!("Air ready. {gas} to release the parking brake and drive."),
+                    )
+                })
+                .flatten();
+            let status = if let Some(touch) = touch {
+                touch
+            } else if self.driving_hints(ctx) && !ctx.touch_hints() {
+                let brake_hint = ctx.control_hint("parking_brake");
+                format!("Air ready. Press {brake_hint} to release the parking brake.")
+            } else {
+                "Air ready.".to_string()
+            };
+            self.set_status(status);
             let message = "Air ready.";
             // ROUTE, not the ambient default: same reasoning as the lockout
             // lines below -- this is the reason the truck can now move, a
@@ -160,6 +190,9 @@ impl DrivingState {
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Status),
             );
+            if let Some(tutorial) = self.tutorial.as_mut() {
+                tutorial.on_air_ready();
+            }
             // air_ready is retired as an award (folded into "first_day" at
             // pickup completion, see city_pickup.py); the catalog entry and
             // id stay so the cloud validator's allow-list never sees a

@@ -28,6 +28,8 @@ use crate::controller::sdl::{axis_from_sdl, button_from_sdl};
 use crate::states::base::{InputEvent, Key, Mods};
 #[cfg(feature = "visuals")]
 use crate::visuals::Visuals;
+#[cfg(touch_screen)]
+use ff_core::app_lifecycle::AppEvent;
 
 use super::context::Clipboard;
 use super::WINDOW_SIZE;
@@ -35,6 +37,22 @@ use super::WINDOW_SIZE;
 pub use hearken::sdl_shell::{key_from_keycode, mods_from};
 
 mod display;
+#[cfg(target_os = "ios")]
+mod ios;
+mod tilt_sensor;
+#[cfg(target_os = "ios")]
+use ios::{install_touch_surface, next_gesture};
+#[cfg(target_os = "ios")]
+pub(crate) use ios::{
+    set_touch_haptics, set_touch_tuning, software_keyboard_shown, voice_over_running,
+};
+
+#[cfg(target_os = "ios")]
+enum NativeField {
+    Closed,
+    Synced(String, Vec<char>, usize),
+    Edited,
+}
 
 /// Keep drawing while the window is covered (macOS stops otherwise), for
 /// capture software that records the window from behind other windows.
@@ -99,12 +117,25 @@ pub struct SdlShell {
     geometry_failed: bool,
     #[cfg(target_os = "windows")]
     window_handle: Option<isize>,
-    #[cfg(target_os = "ios")]
+    /// The motion sensor and the screen lock, for tilt steering.
+    tilt: tilt_sensor::TiltSensor,
+    #[cfg(touch_screen)]
     touch: crate::touch::TouchInput,
+    /// SDL's finger events through the gesture recognizer (iOS recognizes
+    /// natively instead).
+    #[cfg(target_os = "android")]
+    android_touch: super::android_touch::AndroidTouch,
+    /// The raw fingers, for New gesture reading.
     #[cfg(target_os = "ios")]
+    fingers: ios::SharedFingers,
+    #[cfg(touch_screen)]
     keyboard_shown: bool,
-    #[cfg(target_os = "ios")]
+    #[cfg(touch_screen)]
     text_field_open: bool,
+    #[cfg(target_os = "ios")]
+    native_field: NativeField,
+    #[cfg(touch_screen)]
+    report_travel: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -167,18 +198,23 @@ fn release_at_process_exit<T>(resource: T) {
 impl SdlShell {
     /// `pygame.init()` + `set_caption` + `set_mode(WINDOW_SIZE)`.
     pub fn new(title: &str) -> Result<Self, String> {
-        // SDL on iOS offers the accelerometer as a joystick by default; the
-        // game has no use for a tilt stick among its controllers.
-        #[cfg(target_os = "ios")]
+        // SDL on a phone offers the accelerometer as a joystick by default;
+        // the game has no use for a tilt stick among its controllers.
+        #[cfg(touch_screen)]
         sdl2::hint::set("SDL_ACCELEROMETER_AS_JOYSTICK", "0");
+        // Android: fingers are read as fingers, never as a mouse, and the
+        // back gesture reaches the game (it goes back) instead of closing it.
+        #[cfg(target_os = "android")]
+        {
+            sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
+            sdl2::hint::set("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
+        }
         // SDL locks a window wider than tall to landscape; the screen is one
         // touch surface, so follow however the player holds the device and
-        // keep swipe directions matching their hand.
-        #[cfg(target_os = "ios")]
-        sdl2::hint::set(
-            "SDL_IOS_ORIENTATIONS",
-            "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight",
-        );
+        // keep swipe directions matching their hand. (Android reads the
+        // same hint.)
+        #[cfg(touch_screen)]
+        sdl2::hint::set("SDL_IOS_ORIENTATIONS", tilt_sensor::ALL_ORIENTATIONS);
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         // Resizable, and drawn at the display's own resolution (Retina on
@@ -229,7 +265,7 @@ impl SdlShell {
         // input running for TextInput events. On iOS starting text input
         // raises the on-screen keyboard, so there it waits for the player's
         // three-finger double tap; a hardware keyboard types regardless.
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(touch_screen))]
         video.text_input().start();
         #[cfg(target_os = "ios")]
         install_touch_surface(canvas.window());
@@ -256,12 +292,21 @@ impl SdlShell {
             geometry_failed: false,
             #[cfg(target_os = "windows")]
             window_handle,
-            #[cfg(target_os = "ios")]
+            tilt: tilt_sensor::TiltSensor::default(),
+            #[cfg(touch_screen)]
             touch: crate::touch::TouchInput::new(),
+            #[cfg(target_os = "android")]
+            android_touch: super::android_touch::AndroidTouch::new(),
             #[cfg(target_os = "ios")]
+            fingers: ios::SharedFingers::new(),
+            #[cfg(touch_screen)]
             keyboard_shown: false,
-            #[cfg(target_os = "ios")]
+            #[cfg(touch_screen)]
             text_field_open: false,
+            #[cfg(target_os = "ios")]
+            native_field: NativeField::Closed,
+            #[cfg(touch_screen)]
+            report_travel: false,
         })
     }
 
@@ -352,16 +397,37 @@ impl SdlShell {
                 self.note_window_event(win_event);
             }
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(touch_screen))]
         let events = translate_events(raw);
         #[cfg(target_os = "ios")]
-        let events = self.with_touch(translate_events(raw));
+        let events = {
+            let mut events = translate_events(raw);
+            if !matches!(self.native_field, NativeField::Closed) {
+                // GameController can send SDL keys even when UIKit owns the
+                // field. Only the game's help shortcuts still belong to SDL.
+                events.retain(|event| match event {
+                    InputEvent::KeyDown { key, .. } | InputEvent::KeyUp { key, .. } => {
+                        matches!(key, Key::F1 | Key::F2)
+                    }
+                    _ => true,
+                });
+            }
+            self.with_touch(events)
+        };
+        #[cfg(target_os = "android")]
+        let events = {
+            let window = self.canvas.window().size();
+            let now_ms = self.sdl.timer().map(|timer| timer.ticks()).unwrap_or(0);
+            let events = translate_events(raw.clone());
+            self.android_touch
+                .feed(&raw, window, now_ms, &mut self.touch, events)
+        };
         Some(events)
     }
 
     /// Follow the active screen: raise the on-screen keyboard when a text
     /// field opens and lower it when the field goes away.
-    #[cfg(target_os = "ios")]
+    #[cfg(touch_screen)]
     pub fn set_text_field(&mut self, open: bool) {
         if open == self.text_field_open {
             return;
@@ -377,9 +443,103 @@ impl SdlShell {
         }
     }
 
-    /// Text input always runs off iOS; there is no keyboard to raise.
-    #[cfg(not(target_os = "ios"))]
+    /// Text input always runs off a phone; there is no keyboard to raise.
+    #[cfg(not(touch_screen))]
     pub fn set_text_field(&mut self, _open: bool) {}
+
+    /// Follow the active screen: the talking keyboard is up over a text
+    /// field, so the raw fingers go to the field.
+    #[cfg(target_os = "android")]
+    pub fn set_talking_keyboard(&mut self, on: bool) {
+        self.android_touch.set_talking_keyboard(on);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn set_native_field(
+        &mut self,
+        field: Option<(&str, &[char], usize)>,
+        translate: impl FnOnce(&str) -> String,
+    ) -> bool {
+        self.native_field = match (&self.native_field, field) {
+            (
+                NativeField::Synced(last_label, last_text, last_cursor),
+                Some((label, text, cursor)),
+            ) if last_label == label && last_text == text && *last_cursor == cursor => {
+                return true;
+            }
+            (_, Some((label, text, cursor))) => {
+                let value: String = text.iter().collect();
+                let offset = text[..cursor].iter().map(|ch| ch.len_utf16()).sum();
+                if ios::set_native_field(Some(&value), offset, &translate(label)) {
+                    NativeField::Synced(label.to_owned(), text.to_vec(), cursor)
+                } else {
+                    NativeField::Closed
+                }
+            }
+            (NativeField::Closed, None) => return false,
+            (_, None) => {
+                ios::set_native_field(None, 0, "");
+                NativeField::Closed
+            }
+        };
+        !matches!(self.native_field, NativeField::Closed)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn take_native_field_edit(&mut self) -> Option<(String, usize)> {
+        let edit = ios::take_native_field_edit()?;
+        // Reconcile even if Rust rejects the edit or normalizes its caret.
+        self.native_field = NativeField::Edited;
+        Some(edit)
+    }
+
+    /// Follow the active screen: Practice gestures hears how far each hold
+    /// travelled, and no other screen gets the lengths.
+    #[cfg(touch_screen)]
+    pub fn set_report_travel(&mut self, on: bool) {
+        if on != self.report_travel {
+            self.report_travel = on;
+            #[cfg(target_os = "ios")]
+            {
+                ios::set_report_travel(on);
+                self.fingers.set_report_travel(on);
+            }
+            #[cfg(target_os = "android")]
+            self.android_touch.set_report_travel(on);
+        }
+    }
+
+    /// Only a phone or tablet's touch surface measures swipes.
+    #[cfg(not(touch_screen))]
+    pub fn set_report_travel(&mut self, _on: bool) {}
+
+    /// Follow Touch gestures, New gesture reading: on iPhone and iPad the
+    /// shared recognizer reads the raw fingers instead of UIKit's.
+    pub fn set_shared_recogniser(&mut self, _on: bool) {
+        #[cfg(target_os = "ios")]
+        self.fingers.want(_on);
+    }
+
+    /// This frame's motion sensor reading for tilt steering; `running` is
+    /// the switch on with the app in the foreground, and without it the
+    /// sensor stops.
+    pub fn read_tilt(&mut self, running: bool) -> crate::app::tilt::TiltRead {
+        self.tilt.read(&self.sdl, running)
+    }
+
+    /// Hold the screen's orientation while tilt steering is at the wheel.
+    /// Only a phone or tablet changes it.
+    pub fn lock_orientation(&mut self, lock: bool) {
+        if !cfg!(touch_screen) {
+            return;
+        }
+        if self.tilt.lock(lock).is_some() {
+            #[cfg(target_os = "ios")]
+            ios::refresh_orientations(self.canvas.window());
+            #[cfg(target_os = "android")]
+            crate::android::lock_orientation(lock);
+        }
+    }
 
     /// Append this frame's gestures to the SDL events. A
     /// lost focus (the app leaving the foreground) lets go of a held pedal.
@@ -390,9 +550,15 @@ impl SdlShell {
             .any(|event| matches!(event, InputEvent::WindowFocusLost))
         {
             self.touch.release_into(&mut events);
+            self.fingers.cancel();
         }
         while let Some(gesture) = next_gesture() {
             events.extend(self.touch.handle(gesture).events);
+        }
+        self.fingers.read(&mut self.touch, &mut events);
+        // The sound session's interruptions and lost outputs.
+        while let Some(event) = super::lifecycle::native::next_event() {
+            events.push(InputEvent::App(event));
         }
         events
     }
@@ -406,93 +572,58 @@ impl SdlShell {
     }
 }
 
-#[cfg(target_os = "ios")]
-extern "C" {
-    fn ff_touch_install(window: *mut std::ffi::c_void) -> i32;
-    fn ff_touch_next() -> i32;
-    fn ff_touch_set_haptics(enabled: i32);
-    fn ff_touch_set_tuning(
-        flick_points: f64,
-        flick_ms: f64,
-        deep_factor: f64,
-        still_ms: f64,
-        rotate_degrees: f64,
-    );
-}
-
-#[cfg(target_os = "ios")]
+#[cfg(target_os = "android")]
 pub(crate) fn set_touch_haptics(enabled: bool) {
-    // SAFETY: the UIKit shim accepts an integer flag on the app thread.
-    unsafe { ff_touch_set_haptics(i32::from(enabled)) };
+    super::android_touch::set_haptics(enabled);
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(touch_screen))]
 pub(crate) fn set_touch_haptics(_enabled: bool) {}
 
-/// Hand the gesture thresholds in the settings to the native recognizers.
-#[cfg(target_os = "ios")]
-pub(crate) fn set_touch_tuning(settings: &ff_core::settings::Settings) {
-    // SAFETY: the UIKit shim copies five plain numbers on the app thread.
-    unsafe {
-        ff_touch_set_tuning(
-            settings.touch_flick_points,
-            settings.touch_flick_ms,
-            settings.touch_deep_swipe_factor,
-            settings.touch_still_hold_ms,
-            settings.touch_rotate_degrees,
-        )
-    };
-}
-
+/// Off iOS the last tuning is kept so a test can see what the phone would
+/// have been handed; on Android it also goes to the gesture recognizer.
 #[cfg(not(target_os = "ios"))]
-pub(crate) fn set_touch_tuning(_settings: &ff_core::settings::Settings) {}
-
-/// Lay the gesture surface (`ios/ff_touch.m`) over SDL's view.
-#[cfg(target_os = "ios")]
-fn install_touch_surface(window: &sdl2::video::Window) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let ui_window = match window.window_handle().map(|handle| handle.as_raw()) {
-        // sdl2 reports the UIWindow in the `ui_view` slot.
-        Ok(RawWindowHandle::UiKit(handle)) => handle.ui_view.as_ptr(),
-        _ => {
-            log::warn!("touch: SDL gave no UIKit window; gestures are off");
-            return;
-        }
-    };
-    // SAFETY: the pointer is SDL's live UIWindow, and this runs on the main
-    // thread, where SDL created it.
-    if unsafe { ff_touch_install(ui_window) } == 0 {
-        log::warn!("touch: the gesture surface could not be installed");
-    }
+pub(crate) fn set_touch_tuning(settings: &ff_core::settings::Settings) {
+    #[cfg(target_os = "android")]
+    super::android_touch::set_tuning(settings);
+    let tuning = [
+        settings.touch_flick_points,
+        settings.touch_flick_ms,
+        settings.touch_deep_swipe_factor,
+        settings.touch_still_hold_ms,
+        settings.touch_rotate_degrees,
+    ];
+    LAST_TOUCH_TUNING.with(|last| last.set(Some(tuning)));
 }
 
-#[cfg(target_os = "ios")]
-fn next_gesture() -> Option<crate::touch::Gesture> {
-    loop {
-        // SAFETY: a plain queue pop, no arguments.
-        let code = unsafe { ff_touch_next() };
-        if code < 0 {
-            return None;
-        }
-        if let Some(gesture) = crate::touch::Gesture::from_code(code) {
-            return Some(gesture);
-        }
-    }
+// Per thread, so tests building their own games side by side never see
+// each other's tuning.
+#[cfg(not(target_os = "ios"))]
+thread_local! {
+    static LAST_TOUCH_TUNING: std::cell::Cell<Option<[f64; 5]>> = const { std::cell::Cell::new(None) };
+}
+
+/// The five numbers the last [`set_touch_tuning`] call would have handed
+/// `ff_touch_set_tuning`: flick points, flick ms, deep swipe factor, still
+/// hold ms and rotate degrees, on this thread.
+#[cfg(not(target_os = "ios"))]
+pub fn last_touch_tuning() -> Option<[f64; 5]> {
+    LAST_TOUCH_TUNING.with(std::cell::Cell::get)
 }
 
 /// SDL events to game events, pairing each `KeyDown` with the `TextInput`
 /// that follows it.
 pub fn translate_events(raw: Vec<Event>) -> Vec<InputEvent> {
-    translate_events_with(raw, cfg!(target_os = "ios"))
+    translate_events_with(raw, cfg!(touch_screen))
 }
 
-/// [`translate_events`], with the iOS on-screen keyboard's order allowed.
+/// [`translate_events`], with a phone's on-screen keyboard order allowed.
 ///
 /// UIKit's keyboard reaches SDL as a finished edit: each character's key
 /// press and release first, then one `TextInput` for the lot -- or, while
 /// SDL believes a hardware keyboard is attached (the Simulator, always),
-/// the `TextInput` alone. With `soft_keyboard` set, each character finds the
+/// the `TextInput` alone. Android's keyboards, on screen or Bluetooth, send
+/// the same press, release and text, and a Bluetooth key's own press after. With `soft_keyboard` set, each character finds the
 /// unpaired press of its own key earlier in the batch, and a character with
 /// none becomes a press of its own, so typed names are not lost.
 pub fn translate_events_with(raw: Vec<Event>, soft_keyboard: bool) -> Vec<InputEvent> {
@@ -572,6 +703,33 @@ pub fn translate_events_with(raw: Vec<Event>, soft_keyboard: bool) -> Vec<InputE
                 win_event: WindowEvent::FocusLost,
                 ..
             } => out.push(InputEvent::WindowFocusLost),
+            // A phone app leaving and coming back (`ff_core::app_lifecycle`).
+            // SDL names iOS's resign-active "will enter background" and its
+            // become-active "did enter foreground"; Android sends all four
+            // on pause and resume. A desktop never sends them.
+            #[cfg(touch_screen)]
+            Event::AppWillEnterBackground { .. } => {
+                out.push(InputEvent::App(AppEvent::WillResignActive));
+            }
+            #[cfg(touch_screen)]
+            Event::AppDidEnterBackground { .. } => {
+                out.push(InputEvent::App(AppEvent::DidEnterBackground));
+            }
+            #[cfg(touch_screen)]
+            Event::AppWillEnterForeground { .. } => {
+                out.push(InputEvent::App(AppEvent::WillEnterForeground));
+            }
+            #[cfg(touch_screen)]
+            Event::AppDidEnterForeground { .. } => {
+                out.push(InputEvent::App(AppEvent::DidBecomeActive));
+            }
+            // Android ends an app swiped out of recent apps by queueing the
+            // quit and this, then waking the loop with the four foreground
+            // events above, which this makes the lifecycle ignore.
+            #[cfg(touch_screen)]
+            Event::AppTerminating { .. } => {
+                out.push(InputEvent::App(AppEvent::WillTerminate));
+            }
             Event::Quit { .. } => out.push(InputEvent::Quit),
             _ => {}
         }
@@ -705,6 +863,21 @@ mod tests {
         let events = translate_events_with(raw, true);
         assert_eq!(typed(&events), "i");
         assert_eq!(events.len(), 2, "{events:?}");
+    }
+
+    #[test]
+    fn android_key_types_once_before_its_own_press() {
+        // SDL's Android Java: the typed character's press, release and text,
+        // then the hardware key's own press.
+        let raw = vec![
+            down(Keycode::J),
+            up(Keycode::J),
+            text("j"),
+            down(Keycode::J),
+            up(Keycode::J),
+        ];
+        let events = translate_events_with(raw, true);
+        assert_eq!(typed(&events), "j");
     }
 
     #[test]

@@ -3,8 +3,10 @@
 Sound effects in this directory come from a few sources, documented per file in
 the tables below: original effects created for Freight Fate (no third-party
 recordings or samples), weather and road loops produced with ElevenLabs sound
-effects tooling, and driving sounds cut from
-commercially licensed sample libraries (see "Licensed Driving Sounds" below).
+effects tooling, driving sounds cut from
+commercially licensed sample libraries (see "Licensed Driving Sounds" below),
+and the outside beds (insects, birds, river), which are OpenGameArt
+recordings under CC0 or CC BY, credited per file below.
 A number of in-cab cues were shared by Darren Duff early in the project; he
 holds no license for that material (owner ruling 2026-07-22), so every Duff
 row below is scheduled for replacement, not attribution -- most are already
@@ -47,7 +49,11 @@ current idle, start, and shutdown cues.
 | Air dryer purge | `vehicle/air_dryer_purge.ogg` | ElevenLabs-generated compressor cut-out purge, played when air pressure is ready |
 | Low air buzzer | `vehicle/low_air_buzzer.ogg` | ElevenLabs-generated low-air-pressure / spring-brake warning buzzer |
 | Highway road bed | `vehicle/road.ogg` | ElevenLabs-generated in-cab road ambience; raised 6 dB on 2026-10-08, when it sat about 15 dB under the engine |
-| Road seam thump | `vehicle/road_joint.ogg` | Short low thump synthesized in-repo for routine road texture |
+| Road seam thump | `vehicle/road_joint.ogg` | Short low thump synthesized in-repo; the fallback for the seam banks, and the small debris strike |
+| Road seams, steer and drive axles | `vehicle/seam_steer_01.ogg` to `_04`, `vehicle/seam_drive_01.ogg` to `_04` | Pitched cuts of the in-repo seam thump, the drive cuts lower and duller, made by `sound-test/road_seams.sh` |
+| Bridge end joint | `vehicle/bridge_joint_01.ogg` to `_03` | The in-repo seam thump pitched down with a second strike, made by `sound-test/road_seams.sh` |
+| Tire whine on grooved concrete | `vehicle/tined_whine.ogg` | Sine tones and shaped noise synthesized in-repo by `sound-test/synth_road_song.py` (whine b: 19 mm grooves, 1,529 Hz at 65 mph) |
+| Steel grate deck hum | `vehicle/grate_hum.ogg` | Sine tones and shaped noise synthesized in-repo by `sound-test/synth_road_song.py` (grate a: 5 inch bars, 158 Hz at 45 mph), raised 4 dB so it carries over the engine |
 | Car pass-by | `traffic/car_pass.ogg` | ElevenLabs-generated nearby passenger-car pass-by cue |
 | Box truck pass-by | `traffic/box_truck_pass.ogg` | ElevenLabs-generated nearby medium-truck pass-by cue |
 | Semi pass-by | `traffic/semi_pass.ogg` | ElevenLabs-generated nearby tractor-trailer pass-by cue |
@@ -55,6 +61,7 @@ current idle, start, and shutdown cues.
 | Pickup, motorcycle, bus and tractor pass-bys | `traffic/pickup_pass.ogg`, `traffic/motorcycle_pass.ogg`, `traffic/bus_pass.ogg`, `traffic/tractor_pass.ogg` | ElevenLabs Sound Effects API pass-by cues, 2026-09-11; replaced the deterministic numpy stand-ins (tools/generate_sounds.py, still the no-key fallback) that shipped under the same keys from 2026-08-20 |
 | Cross traffic at ramp ends (car, pickup, box truck, semi, motorcycle, bus, tractor) | `traffic/car_cross.ogg`, `traffic/pickup_cross.ogg`, `traffic/box_truck_cross.ogg`, `traffic/semi_cross.ogg`, `traffic/motorcycle_cross.ogg`, `traffic/bus_cross.ogg`, `traffic/tractor_cross.ogg` | ElevenLabs Sound Effects API crossing cues (a vehicle driving through in front of the stopped truck, panned by the game), 2026-09-11; replaced the numpy stand-ins that shipped from 2026-08-20 |
 | Traffic sounds (car, pickup, box truck, semi, motorcycle, bus, tractor, patrol car) | `traffic/car_loop.ogg`, `traffic/pickup_loop.ogg`, `traffic/box_truck_loop.ogg`, `traffic/semi_loop.ogg`, `traffic/motorcycle_loop.ogg`, `traffic/bus_loop.ogg`, `traffic/tractor_loop.ogg`, `traffic/trooper_loop.ogg` | Original synthesized steady loops of a vehicle holding its distance at road speed (tires, wind and a modelled engine), rendered with the genny CLI from `sound-test/traffic_sounds.json` (2026-10-08), then lifted 12 dB around 1.2 kHz and cut 3 dB around 300 Hz at the same loudness (2026-10-09) so the tires stand out from the cab's engine; the game sets each one's level, pan and pitch from a real NPC vehicle every frame |
+| More traffic sounds (second and third takes of the car, semi, pickup, SUV and motorcycle; minivan, sports car, RV, tanker and car hauler) | `traffic/car_loop_2.ogg`, `traffic/car_loop_3.ogg`, `traffic/suv_loop.ogg`, `traffic/suv_loop_2.ogg`, `traffic/minivan_loop.ogg`, `traffic/sports_car_loop.ogg`, `traffic/pickup_loop_2.ogg`, `traffic/rv_loop.ogg`, `traffic/semi_loop_2.ogg`, `traffic/semi_loop_3.ogg`, `traffic/tanker_loop.ogg`, `traffic/car_hauler_loop.ogg`, `traffic/motorcycle_loop_2.ogg` | Original synthesized steady loops in the same shape as the first set, rendered with genny 0.2.0 from `sound-test/traffic_variety.json` (2026-11-04), given the same EQ, and level-matched to the shipped loop of the nearest class |
 | Freeway traffic bed | `traffic/highway_bed.ogg` | Original synthesized distant-traffic roar, steady shaped-noise bands and soft far-off passes, from `sound-test/highway_bed.py` (2026-10-09); replaced a genny render that swelled like surf |
 | Lane drift | `vehicle/lane_drift.ogg` | ElevenLabs-generated directional lane drift beep |
 | Lane centered | `vehicle/lane_centered.ogg` | ElevenLabs-generated centered-lane confirmation chime |
@@ -119,7 +126,12 @@ not distributed in this repository.
 | Main menu, company driver by day | `ambient/menu_dispatch_office.ogg` | ElevenLabs-generated trucking dispatch office ambience loop |
 | Truck stop by day | `ambient/truck_stop.ogg` | ElevenLabs-generated daytime truck-stop lot ambience loop |
 | Warehouse interior | `ambient/warehouse.ogg` | ElevenLabs-generated warehouse dock interior ambience loop |
-| Night driving | `ambient/night.ogg` | In-cab night ambience loop, shared by Darren Duff |
+| Insects at night | `ambient/insects.ogg` | "Crickets Ambient Noise - loopable" by Wolfgang_, CC0 1.0 (https://opengameart.org/content/crickets-ambient-noise-loopable); looped and levelled by `sound-test/outside_ambience.sh` |
+| Insects at night, window up | `ambient/insects_sealed.ogg` | The same recording, low-cut, filtered to sound through a closed cab window and raised in level, by `sound-test/outside_ambience.sh` |
+| Birds by day | `ambient/birds_day.ogg` | Birds recording from "Park ambiences" by Thimras, CC0 1.0 (https://opengameart.org/content/park-ambiences); trimmed to 45 seconds, high-passed at 250 Hz, looped and levelled by `sound-test/outside_ambience.sh` |
+| Birds by day, window up | `ambient/birds_day_sealed.ogg` | The same recording, filtered to sound through a closed cab window |
+| River under a bridge | `ambient/river.ogg` | "Stream Sounds" (stream1) by kurt (https://opengameart.org/content/stream-sounds), licensed CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/); looped and levelled by `sound-test/outside_ambience.sh` |
+| River under a bridge, window up | `ambient/river_sealed.ogg` | The same kurt recording under CC BY 3.0, also filtered to sound through a closed cab window |
 
 ## Music
 

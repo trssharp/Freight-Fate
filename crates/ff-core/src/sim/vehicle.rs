@@ -24,12 +24,15 @@ mod mass;
 mod roll;
 mod shifting;
 mod updates;
+pub use updates::chain_wear_pct_per_mile;
 
 pub use axles::{AxleLoads, TANDEM_LIMIT_LB};
 pub use descent::{DESCENT_SPEED_STEP_MPH, GSRS_BRAKE_LIMIT_C};
 pub use mass::DIESEL_KG_PER_GAL;
 pub use roll::ROLL_WARN_SHARE;
 
+#[cfg(test)]
+mod chain_wear_tests;
 #[cfg(test)]
 mod damage_band_tests;
 #[cfg(test)]
@@ -173,6 +176,9 @@ pub const DAMAGE_LAST_CALL_PCT: f64 = 85.0;
 pub const DAMAGE_OUT_OF_SERVICE_PCT: f64 = 90.0;
 /// The top of the meter, for the derate ramp's anchor.
 pub const DAMAGE_MAX_PCT: f64 = 100.0;
+/// Damage below this per hit is logged only at each whole percent: a runaway
+/// adds a sliver every frame, and a line per frame would bury the rest.
+pub const DAMAGE_LOG_MIN_PCT: f64 = 0.05;
 // Torque lost to the derate, ramped across each band so no crossing is a
 // cliff: nothing at the bottom of reduced power, a quarter of the engine by
 // limp mode, and near half at the top of the meter.
@@ -259,7 +265,12 @@ pub const CARGO_COLLISION_PCT: f64 = 40.0;
 // rated speed, driveline whipping, the trailer steering the tractor -- so it
 // takes real damage for every second it stays there, hard enough that a full
 // runaway ends the run rather than merely sounding an alarm.
-pub const RUNAWAY_SPEED_MPH: f64 = 85.0;
+//
+// It sits clear of the highest cruise set point (85) plus the overshoot
+// cruise allows on a downgrade before it brakes (2.5). At 85 it was the
+// cruise ceiling itself, so a truck held at a set point the game offers
+// took damage down every grade with nothing said (issue 533).
+pub const RUNAWAY_SPEED_MPH: f64 = 90.0;
 /// Per 10 mph past the threshold, per real second.
 pub const RUNAWAY_DAMAGE_PCT_PER_S: f64 = 1.0;
 
@@ -393,10 +404,21 @@ pub const CHAIN_ICE_GRIP_MULT: f64 = 2.50;
 pub const CHAIN_BARE_GRIP_LOSS: f64 = 0.15;
 /// Chain speed; faster hammers the links apart.
 pub const CHAIN_SAFE_MPH: f64 = 30.0;
+/// Over chain speed: the one number for the overspeed wear and the "Too
+/// fast for chains." warning. Cruise and the keeper hold chains to exactly
+/// `CHAIN_SAFE_MPH`, and a truck holding that sits a hair either side of
+/// it; at a bare `> CHAIN_SAFE_MPH` it paid six times the wear for the
+/// frames it was over, with nothing said (measured 2026-11-23).
+pub const CHAIN_OVERSPEED_MPH: f64 = CHAIN_SAFE_MPH + 2.0;
+/// Bare road a set runs at the base rate before it wears fast: the
+/// bare-road line comes at `CHAIN_OFF_BARE_MI` (0.5), which leaves a mile
+/// and a half to pick a place and stop. A first figure, for the owner's
+/// feel (2026-11-23).
+pub const CHAIN_BARE_GRACE_MI: f64 = 2.0;
 /// About 500 miles of life used right.
 pub const CHAIN_WEAR_PCT_PER_MILE: f64 = 0.2;
 pub const CHAIN_WEAR_OVERSPEED_MULT: f64 = 6.0;
-/// Bare pavement eats a set in a couple of miles.
+/// Bare pavement past the grace eats a set in a dozen miles at chain speed.
 pub const CHAIN_WEAR_BARE_MULT: f64 = 40.0;
 /// The freed cross chains flail the fender and lines.
 pub const CHAIN_SNAP_DAMAGE_PCT: f64 = 4.0;
@@ -549,15 +571,12 @@ pub struct TruckState {
     pub chains_on: bool,
     /// 0 = fresh set, 100 = snapped or scrap
     pub chain_wear_pct: f64,
+    /// Miles the chains have run on this bare stretch: 0 on snow or ice or
+    /// with the chains off. The one owner of the stretch; `ChainSet` reads
+    /// it. Not saved, so a resumed drive starts its grace again.
+    pub chain_bare_mi: f64,
     /// One-shot event flag, consumed by the cue layer.
     pub chains_just_snapped: bool,
-    /// Inside a chain control the state has posted. A posted control means
-    /// the road calls for chains, so they wear as on snow whatever the sky
-    /// model reads underfoot: a live winter-storm alert can post the control
-    /// while the simulated surface is still wet, and the bare-pavement rate
-    /// then ground a lawful set to scrap in about a dozen miles at chain
-    /// speed (player report, 2026-10-17).
-    pub chain_control_road: bool,
     pub odometer_mi: f64,
     /// Payload aboard; default = full reference load.
     pub cargo_kg: f64,
@@ -629,6 +648,15 @@ pub struct TruckState {
     pub speed_cap_mph: Option<f64>,
 
     pub stalled: bool,
+    /// A touch driver's manual: where the engine would lug in a tall gear,
+    /// the gearbox takes neutral instead, brake or no brake
+    /// ([`crate::sim::touch_clutch`]). The driving layer sets it every frame;
+    /// a keyboard or controller manual leaves it off and still stalls at the
+    /// lift.
+    pub lug_to_neutral: bool,
+    /// Set by the step that took that neutral, for the driving layer to
+    /// answer once ([`Self::take_lug_neutral`]).
+    pub took_lug_neutral: bool,
     /// Driver-latched parked high idle (fast-idle/PTO mode, on the cruise
     /// buttons like a real electronic truck). None = off. Not persisted:
     /// a real ECM drops fast idle at the key cycle.
@@ -680,8 +708,8 @@ impl TruckState {
             tire_type: TIRE_ALL_SEASON.to_string(),
             chains_on: false,
             chain_wear_pct: 0.0,
+            chain_bare_mi: 0.0,
             chains_just_snapped: false,
-            chain_control_road: false,
             odometer_mi: 0.0,
             cargo_kg: REFERENCE_CARGO_KG,
             trailer_attached: true,
@@ -703,6 +731,8 @@ impl TruckState {
             liquid: None,
             speed_cap_mph: None,
             stalled: false,
+            lug_to_neutral: false,
+            took_lug_neutral: false,
             high_idle_rpm: None,
             last_service_air_application: 0.0,
             descent_gear_hold: false,
@@ -941,6 +971,17 @@ impl TruckState {
         }
         let wheel_rps = self.velocity_mps.abs() / (2.0 * PI * self.specs.wheel_radius_m);
         wheel_rps * 60.0 * ratio.abs()
+    }
+
+    /// The lowest forward gear the road speed does not drive past the
+    /// governor: first when stopped. A touch shift up from neutral asks for
+    /// it, so a driver who slowed in a tall gear and took neutral pulls on
+    /// again without over-revving first gear.
+    pub fn lowest_gear_for_road_speed(&self) -> i32 {
+        let top = self.transmission.num_gears();
+        (1..=top)
+            .find(|&g| self.coupled_rpm(Some(g)) <= self.specs.max_rpm)
+            .unwrap_or(top)
     }
 
     // -- convenience ---------------------------------------------------------------

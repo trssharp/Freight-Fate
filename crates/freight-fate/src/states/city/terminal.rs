@@ -1,6 +1,7 @@
 //! The hub screen while parked at a company terminal or yard
 //! (`CityMenuState`).
 
+use ff_core::ambient_bed::BedClaim;
 use ff_core::models::business::{is_owner_operator, COMPANY_DRIVER};
 use ff_core::models::career_objectives::career_objective;
 use ff_core::models::career_training::{
@@ -12,14 +13,12 @@ use ff_core::models::enforcement;
 use ff_core::models::solvency;
 use ff_core::music::{select_menu_music_sequence, MenuMusicProfile};
 use ff_core::pyfmt::{fmt_f, fmt_grouped, round_py_n};
-use ff_core::sim::hos::{clock_text, time_of_day};
+use ff_core::sim::alertness::Alertness;
+use ff_core::sim::hos::{self, clock_text, time_of_day};
 use ff_core::sim::roadside_inspection::walk_around;
 use ff_core::sim::timezones::{city_zone, to_local, TimeZone, EASTERN};
 
 use crate::app::{GameContext, Say};
-use crate::cloud_saves::{
-    conflict_status, eviction_status, rejection_status, save_slot_name, AUTH_PAUSED_STATUS,
-};
 use crate::discord_presence::PresenceState;
 use crate::impl_state_for_menu;
 use crate::meaningful_play::MeaningfulPlayReason;
@@ -34,6 +33,7 @@ use crate::states::city::{
     GarageState, PayDebtState, TruckShopState, BACKUP_RESULT_WAIT_S, BOBTAIL_RANGE_MI,
     DRIVING_SCHOOL_ENABLED,
 };
+use crate::states::driving_core::{town_hand_work_min, WALK_AROUND_MIN};
 use crate::states::driving_school::DrivingSchoolState;
 use crate::states::logbook::LogbookState;
 use crate::states::main_menu::{
@@ -42,6 +42,12 @@ use crate::states::main_menu::{
 
 use super::close_out::CloseOutCareerState;
 use super::truck_status::TruckStatusState;
+
+mod backup;
+
+const BRIEFING_BACK_CUE: &str = "Choose Back or use a two-finger scrub to return to the terminal.";
+const TERMINAL_QUIT_CUE: &str =
+    "Quit to main menu saves your career and returns you to the title screen.";
 
 /// The hub screen while parked at a company terminal or yard.
 pub struct CityMenuState {
@@ -62,6 +68,17 @@ pub struct CityMenuState {
     /// state: the briefing already said where the truck is parked (and, for
     /// an owner-operator, the cash), so the first entry line does not repeat it.
     after_briefing: bool,
+    briefing_navigation: BriefingNavigation,
+    /// This screen's hold on the gate bed, while it is the holder's.
+    ambience: Option<BedClaim>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum BriefingNavigation {
+    #[default]
+    Unseen,
+    Returning,
+    Complete,
 }
 
 /// The wall-clock zone of the city the driver is standing in.
@@ -81,6 +98,8 @@ impl CityMenuState {
             queue_entry_announcement,
             backup_watch: None,
             after_briefing: false,
+            briefing_navigation: BriefingNavigation::default(),
+            ambience: None,
         }
     }
 
@@ -118,7 +137,19 @@ impl CityMenuState {
 
     fn first_day_briefing(&mut self, ctx: &mut GameContext) {
         let lines = first_day_orientation_lines(ctx, "");
-        ctx.push_state(SimpleMenuState::readout("First-day briefing", lines));
+        if !crate::device::phone() {
+            ctx.push_state(SimpleMenuState::readout("First-day briefing", lines));
+            return;
+        }
+        ctx.push_state(SimpleMenuState::readout_with_back_help(
+            "First-day briefing",
+            lines,
+            BRIEFING_BACK_CUE,
+        ));
+        if self.briefing_navigation == BriefingNavigation::Unseen {
+            self.briefing_navigation = BriefingNavigation::Returning;
+            ctx.say_with(BRIEFING_BACK_CUE, Say::queued());
+        }
     }
 
     fn career_plan(&mut self, ctx: &mut GameContext) {
@@ -296,10 +327,11 @@ impl CityMenuState {
                 ),
             )
         };
+        let minutes = town_hand_work_min(ctx, WALK_AROUND_MIN);
         let end = {
             let p = profile_mut(ctx);
-            p.game_hours += crate::states::driving_core::WALK_AROUND_MIN / 60.0;
-            p.hos.on_duty(crate::states::driving_core::WALK_AROUND_MIN);
+            p.game_hours += minutes / 60.0;
+            p.hos.on_duty(minutes);
             p.game_hours
         };
         record_city_duty(
@@ -313,7 +345,11 @@ impl CityMenuState {
         let line = if lines.is_empty() {
             "Walk-around clean.".to_string()
         } else {
-            format!("Walk-around done, 15 minutes. {}", lines.join(" "))
+            format!(
+                "Walk-around done, {} minutes. {}",
+                ff_core::pyfmt::fmt_f(minutes, 0),
+                lines.join(" ")
+            )
         };
         ctx.audio.play("ui/notify");
         ctx.say(&line);
@@ -324,7 +360,12 @@ impl CityMenuState {
         if fully_rested(profile(ctx)) && !self.confirm_sleep_rested {
             self.confirm_sleep_rested = true;
             ctx.audio.play("ui/warning");
-            ctx.say("Already rested. Enter again to sleep anyway.");
+            if ctx.touch_hints() {
+                let line = "Already rested. Double tap again to sleep anyway.";
+                ctx.say(&ctx.bindings.menu_line(line));
+            } else {
+                ctx.say("Already rested. Enter again to sleep anyway.");
+            }
             return;
         }
         self.confirm_sleep_rested = false;
@@ -339,7 +380,7 @@ impl CityMenuState {
         {
             let p = profile_mut(ctx);
             p.hos.sleep();
-            p.fatigue = 0.0;
+            p.fatigue = hos::rest_sleep(p.fatigue, hos::SLEEP_MIN);
             let day = p.market_day();
             p.market.advance_to(day);
         }
@@ -352,7 +393,9 @@ impl CityMenuState {
             clock_text(hour),
             time_of_day(hour)
         ));
-        if before_fatigue < 70.0 {
+        // The same judgement as a rest stop's: asleep before the band
+        // where the nods begin.
+        if Alertness::from_fatigue(before_fatigue) < Alertness::Severe {
             ctx.award_achievement("sleep_before_exhaustion");
         }
     }
@@ -383,7 +426,7 @@ impl CityMenuState {
             let now = p.game_hours;
             p.driving_record.serve_until(now);
             p.hos.sleep();
-            p.fatigue = 0.0;
+            p.fatigue = hos::rest_sleep(p.fatigue, hours * 60.0);
             let day = p.market_day();
             p.market.advance_to(day);
         }
@@ -517,71 +560,6 @@ impl CityMenuState {
         ctx.push_state(LogbookState::new(None));
     }
 
-    /// `_save`: write the career and, with cloud backup on, back it up now.
-    pub fn save(&mut self, ctx: &mut GameContext) {
-        ctx.save_profile();
-        ctx.audio.play("ui/notify");
-        // A manual save is the player asking for certainty (Shane's report,
-        // 2026-08-14): the cloud backup runs right away and the result is
-        // spoken, because a silent background upload is indistinguishable
-        // from no backup for a screen reader user. update() speaks exactly
-        // one result line when the attempt lands.
-        // Sandbox runs (driving school, forced playtest scenarios) never reach
-        // disk in save_profile, so their throwaway profile must never reach
-        // the cloud either -- it would overwrite the real career's slot.
-        let sandbox = ctx.school_sandbox || ctx.playtest_sandbox;
-        let cloud = ctx.cloud_saves_service();
-        if cloud.enabled() && ctx.profile.is_some() && !sandbox {
-            let p = profile(ctx);
-            let token = cloud.backup_now(&p.name, serde_json::Value::Object(p.to_dict()));
-            if let Some(token) = token {
-                self.backup_watch = Some((save_slot_name(&p.name), token, BACKUP_RESULT_WAIT_S));
-                ctx.say("Game saved. Backing up.");
-                return;
-            }
-        }
-        ctx.say("Game saved.");
-        let cloud = ctx.cloud_saves_service();
-        if cloud.identity().is_some() && !cloud.enabled() {
-            // The player set up an account but backup is off: say so here,
-            // where they asked to save, instead of only in the Online menu.
-            // With no account configured, saving stays local and quiet.
-            let status = cloud.status();
-            ctx.say_with(status, Say::queued());
-        }
-    }
-
-    /// One spoken line per cloud backup outcome family, reusing the
-    /// standing status wording wherever one already exists.
-    fn backup_outcome_text(name: &str, outcome: &str) -> String {
-        if outcome == "accepted" {
-            return "Backed up to the cloud.".to_string();
-        }
-        if let Some(name) = outcome.strip_prefix("accepted:evicted:") {
-            return eviction_status(name);
-        }
-        if outcome == "unchanged" {
-            // "Already backed up" alone reads as a refusal to a driver who
-            // just fuelled and bought tires: they know the career changed, so
-            // being told there is nothing to send sounds like the game is
-            // wrong (Shane, 2026-08-15). It is not -- every one of those
-            // actions saves, and a save backs up on its own, so the server
-            // really is current. Say the part that answers his worry: the
-            // copy up there matches the one on this computer.
-            return "Already backed up. The cloud copy matches this computer's save.".to_string();
-        }
-        if let Some(reason) = outcome.strip_prefix("rejected:") {
-            return rejection_status(name, Some(reason));
-        }
-        if outcome == "conflict" {
-            return conflict_status(name);
-        }
-        if outcome == "auth" {
-            return AUTH_PAUSED_STATUS.to_string();
-        }
-        "The backup will keep retrying in the background.".to_string()
-    }
-
     fn settings(&mut self, ctx: &mut GameContext) {
         ctx.push_state(SettingsState::new());
     }
@@ -600,6 +578,11 @@ impl CityMenuState {
 }
 
 impl Menu for CityMenuState {
+    /// Escape at the terminal quits to the main menu, which has its own row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -620,7 +603,7 @@ impl Menu for CityMenuState {
             select_menu_music_sequence(ctx.profile.as_ref().map(|p| p as &dyn MenuMusicProfile));
         let refs: Vec<&str> = sequence.iter().map(String::as_str).collect();
         ctx.play_music_sequence("menu", &refs);
-        ctx.audio.set_ambient(Some("poi/facility_gate"));
+        self.ambience = Some(ctx.claim_ambient("poi/facility_gate"));
         // Parked at the terminal the truck's location is known: warm the live
         // weather now so the next drive starts on real conditions, not
         // "loading" (the provider shares observations per station).
@@ -658,7 +641,9 @@ impl Menu for CityMenuState {
 
     fn exit(&mut self, ctx: &mut GameContext) {
         self.backup_watch = None;
-        ctx.audio.set_ambient(None);
+        if let Some(claim) = self.ambience.take() {
+            ctx.release_ambient(claim);
+        }
     }
 
     fn presence(&self, ctx: &GameContext) -> Option<PresenceState> {
@@ -672,6 +657,14 @@ impl Menu for CityMenuState {
             format!("{city} service area")
         };
         Some(PresenceState::new("At the terminal", &detail))
+    }
+
+    /// Between loads the driver stays on the drivers list as at the
+    /// terminal, once they have driven this session; quitting to the main
+    /// menu or half an hour here takes them off (`ff_core::online_duty`).
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
+        self.presence(ctx)
+            .map(crate::online_presence::OnlineReport::terminal)
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
@@ -745,6 +738,10 @@ impl Menu for CityMenuState {
         self.check_carrier_termination(ctx);
         self.check_standing(ctx);
         self.check_credentials(ctx);
+        if self.briefing_navigation == BriefingNavigation::Returning {
+            self.briefing_navigation = BriefingNavigation::Complete;
+            ctx.say_with(TERMINAL_QUIT_CUE, Say::queued());
+        }
     }
 
     fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
@@ -844,10 +841,11 @@ impl Menu for CityMenuState {
             MenuItem::new("Walk around the truck", |s: &mut Self, ctx| {
                 s.walk_around(ctx)
             })
-            .help(
+            .help(format!(
                 "A pre-trip walk-around: what a roadside inspector would find on the tractor. \
-                 Fifteen minutes on duty.",
-            ),
+                 {} minutes on duty.",
+                ff_core::pyfmt::fmt_f(town_hand_work_min(ctx, WALK_AROUND_MIN), 0)
+            )),
         );
         items.push(
             MenuItem::new("Time and weather", |s: &mut Self, ctx| s.time_weather(ctx))
@@ -858,21 +856,27 @@ impl Menu for CityMenuState {
                 .help("Recent logbook entries."),
         );
         items.push(
-            MenuItem::new("Sleep 10 hours", |s: &mut Self, ctx| s.sleep(ctx))
-                .help("Fresh hours of service and zero fatigue. Clock advances 10 hours."),
+            MenuItem::new("Sleep 10 hours", |s: &mut Self, ctx| s.sleep(ctx)).help(
+                "Fresh hours of service. Sleep takes off 8 points of fatigue an hour. Clock \
+                 advances 10 hours.",
+            ),
         );
         items.push(
             MenuItem::new("Save game", |s: &mut Self, ctx| s.save(ctx)).help("Saves the career."),
         );
         items.push(
             MenuItem::new("Settings", |s: &mut Self, ctx| s.settings(ctx))
-                .help("Units, transmission, volumes, weather, voices, update channel, and pacing."),
+                .help(crate::states::main_menu::settings_help()),
         );
         items.push(
             MenuItem::new("Quit to main menu", |s: &mut Self, ctx| {
                 s.quit_to_main_menu(ctx)
             })
-            .help("Save your career and return to the title menu."),
+            .help(if crate::device::phone() {
+                TERMINAL_QUIT_CUE
+            } else {
+                "Save your career and return to the title menu."
+            }),
         );
         if Self::show_first_day_briefing(ctx) {
             items.insert(

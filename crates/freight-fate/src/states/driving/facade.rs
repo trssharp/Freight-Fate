@@ -58,6 +58,10 @@ impl DrivingState {
         // (review finding, 2026-09-19).
         self.curve_servo = None;
         self.trip.curve_shed_active = false;
+        // The exit hint names the control in hand, which a new road does
+        // not change; a fresh trip would say the keyboard's X.
+        let mut trip = trip;
+        trip.exit_hint = self.trip.exit_hint.clone();
         std::mem::replace(&mut self.trip, trip)
     }
 }
@@ -90,8 +94,20 @@ impl State for DrivingState {
         self.handle_key_event(ctx, event);
     }
 
+    fn touch_mode(&self) -> crate::touch::TouchMode {
+        crate::touch::TouchMode::Wheel
+    }
+
     fn handle_gesture(&mut self, ctx: &mut GameContext, gesture: Gesture) -> bool {
         self.handle_touch_gesture(ctx, gesture)
+    }
+
+    fn touch_controls_released(
+        &mut self,
+        ctx: &mut GameContext,
+        released: &[ff_core::touch_holds::HeldControl],
+    ) {
+        self.touch_controls_let_go(ctx, released);
     }
 
     fn handle_controller(&mut self, ctx: &mut GameContext, event: &InputEvent) {
@@ -100,6 +116,10 @@ impl State for DrivingState {
 
     fn on_controller_disconnect(&mut self, ctx: &mut GameContext) {
         self.handle_controller_disconnect(ctx);
+    }
+
+    fn on_app_leaving(&mut self, ctx: &mut GameContext) {
+        self.pause_for_leaving(ctx);
     }
 
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {
@@ -114,8 +134,13 @@ impl State for DrivingState {
         self.presence_state(ctx)
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
-        self.online_presence_state(ctx)
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
+        // The run position rides beside the line: the truck covering ground
+        // is a sign of life that keeps a real-time haul on the board.
+        self.online_presence_state(ctx).map(|line| {
+            crate::online_presence::OnlineReport::hauling(line)
+                .with_progress(self.journey_position_mi())
+        })
     }
 
     fn ticks_covered_music(&self) -> bool {

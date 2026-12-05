@@ -193,6 +193,8 @@ fn test_playtest_harness_neutralizes_random_traffic_by_default() {
 fn test_playtest_harness_can_exercise_npc_traffic() {
     let mut harness = PlaytestHarness::new();
     harness.start_route("Buffalo", "Rochester", RouteSetup::default());
+    // Out on I-90, past Buffalo's 30 mph streets.
+    harness.with_drive(|drive, _| drive.trip.position_mi = 5.0);
     harness.prepare_for_driving(55.0);
     harness.add_npc_traffic_ahead("merging_vehicle", 0.8, 42.0, 1);
 
@@ -200,7 +202,7 @@ fn test_playtest_harness_can_exercise_npc_traffic() {
 
     let text = harness.transcript_text();
     assert!(text.contains("[event] Merging vehicle"), "{text}");
-    assert!(text.contains("ahead."), "{text}");
+    assert!(text.contains("Merging vehicle, 0.8 miles."), "{text}");
 }
 
 #[test]
@@ -611,17 +613,17 @@ fn test_realistic_speed_control_transitions_do_not_issue_speeding_fines() {
         .expect("the work zone was entered");
     assert!(entry <= 47.5, "{entry}");
     assert_eq!(
-        text.matches("Construction zone ahead, cruise easing to 45.")
+        text.matches("Construction zone, cruise easing to 45.")
             .count(),
         1
     );
     // Two stages, in the order the warning promised them: the taper's 55
     // first, the work zone's 45 at the barrels.
     let to_55 = text
-        .find("Construction zone ahead, cruise easing to 55.")
+        .find("Construction zone, cruise easing to 55.")
         .unwrap_or_else(|| panic!("no easing to 55: {text}"));
     let to_45 = text
-        .find("Construction zone ahead, cruise easing to 45.")
+        .find("Construction zone, cruise easing to 45.")
         .expect("checked above");
     assert!(to_55 < to_45, "{text}");
 }
@@ -881,10 +883,17 @@ fn test_mid_career_transcript_speaks_level_band_guidance() {
         },
     ));
 
-    // The band's title and plan are on Career plan; the board marks the
-    // load the band recommends.
+    // The band's title and plan are on Career plan. The board marks a load
+    // by what it is worth for the hours, never by the band's label.
     let text = result.transcript_text();
-    assert!(text.contains("senior company lane"));
+    assert!(!text.contains("senior company lane"), "{text}");
+    for line in text.lines().filter(|l| l.contains("Recommended dispatch")) {
+        assert!(
+            line.contains("Recommended dispatch, best pay for the hours: ")
+                || line.contains("Recommended dispatch: "),
+            "{line}"
+        );
+    }
     assert!(!text.to_lowercase().contains("probation"));
 }
 

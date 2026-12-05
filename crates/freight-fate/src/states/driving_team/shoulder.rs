@@ -39,6 +39,7 @@ impl DrivingState {
         secure_truck_for_stopped_menu(self, ctx);
         shut_down_engine(self, ctx);
         advance_rest_clock(self, ctx, left, Some("sleeper_berth"), "");
+        settle_lift_before_sleep(self, ctx);
         hos_mut_of(ctx).sleeper(left);
         if let Some(team) = self.team.as_mut() {
             // The sleeper minutes above complete the ten hours; this only
@@ -48,7 +49,7 @@ impl DrivingState {
             }
         }
         let profile = profile_mut_of(ctx);
-        profile.fatigue = hos::rest_shoulder(profile.fatigue);
+        profile.fatigue = hos::rest_poor_sleep(profile.fatigue, left);
         log::info!(
             target: TRANSCRIPT_TARGET,
             "[co-driver] stops on the shoulder at mile {anchor:.1} and the driver sleeps {left:.0} more minutes"
@@ -58,7 +59,7 @@ impl DrivingState {
 
     /// The co-driver's 30-minute break, taken stopped on the shoulder.
     pub(crate) fn co_driver_shoulder_break(&mut self, ctx: &mut GameContext) {
-        let Some(name) = self.co_driver_at_wheel_name() else {
+        let Some(co_driver_name) = self.co_driver_at_wheel_name() else {
             return;
         };
         advance_rest_clock(self, ctx, hos::BREAK_MIN, None, "");
@@ -70,7 +71,7 @@ impl DrivingState {
         );
         self.co_driver_note(
             ctx,
-            format!("{name} took a 30-minute break on the shoulder."),
+            format!("{co_driver_name} took a 30-minute break on the shoulder."),
             NoteWeight::Passing,
         );
     }

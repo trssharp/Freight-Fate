@@ -9,12 +9,12 @@ use ff_core::pyrandom::PyRandom;
 use ff_core::settings::short_distance_text_for;
 use ff_core::sim::trip_models::RoadStop;
 use ff_core::speech_pacing::SpeechCategory;
-use ff_core::speech_text::overspeed_nag;
+use ff_core::speech_text::{overspeed_nag, SpokenMessage};
 
 use crate::app::{GameContext, SayEvent};
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
-use crate::states::driving_enforcement::SCALE_REMINDER_REAL_LEAD_S;
+use crate::states::driving_enforcement::{SCALE_NAMED_GRACE_S, SCALE_REMINDER_REAL_LEAD_S};
 use crate::states::driving_team::notes::NoteWeight;
 use crate::states::driving_updates::{limit_drop_speech_latency_s, live};
 
@@ -206,7 +206,27 @@ impl DrivingState {
         // times (the same counter the stop callouts retire on).
         let speed = ctx.settings.speed_text(self.trip.truck.speed_mph());
         let zone = ctx.settings.speed_text(limit);
-        let message = if self.instruction_retired(ctx, "take_exit") {
+        let touch = (!self.instruction_retired(ctx, "take_exit") && ctx.touch_hints())
+            .then(|| {
+                ctx.touch_action_line(
+                    crate::bindings::Action::TakeExit,
+                    crate::bindings::TouchForm::Opening,
+                    &format!(
+                        "Lights and siren behind you. {speed} in a {zone} zone. Double tap to \
+                         signal, then stop on the shoulder."
+                    ),
+                    |touch_signal| {
+                        format!(
+                            "Lights and siren behind you. {speed} in a {zone} zone. \
+                             {touch_signal} to signal, then stop on the shoulder."
+                        )
+                    },
+                )
+            })
+            .flatten();
+        let message = if let Some(touch) = touch {
+            touch
+        } else if self.instruction_retired(ctx, "take_exit") || ctx.touch_hints() {
             format!("Lights and siren behind you. {speed} in a {zone} zone. Signal and stop on the shoulder.")
         } else {
             format!(
@@ -274,7 +294,7 @@ impl DrivingState {
             // otherwise bump it stale (automation-handoff sweep, 2026-08-20,
             // the deferred 2026-08-15 audit).
             ctx.say_event_with(
-                "Exit approach canceled; plan it again after the stop.",
+                "Exit approach canceled. Plan it again after the stop.",
                 SayEvent::queued()
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Confirmation),
@@ -405,9 +425,17 @@ impl DrivingState {
                     // (playtest, 2026-08-20). The bypass judgment never
                     // needed it -- taking the scale's exit is what counts --
                     // and the ramp glide owns the slowing.
-                    format!(
-                        "Open weigh station ahead in {announced}, {}. {instruction}",
-                        stop.name
+                    // The weigh station earcon is the notice; standard speech
+                    // adds the distance, the name and the instruction, and
+                    // the quiet rungs leave it to the earcon (owner,
+                    // 2026-11-12). The reminder nearer the scale names it
+                    // and the exit at every rung.
+                    SpokenMessage::with_terse(
+                        format!(
+                            "Open weigh station in {announced}, {}. {instruction}",
+                            stop.name
+                        ),
+                        "",
                     ),
                     SayEvent::queued()
                         .priority(EventPriority::Important)
@@ -436,6 +464,12 @@ impl DrivingState {
                             left > 0.0 && short_distance_text_for(left, imperial) == announced
                         }),
                 );
+                // Standard speech named the scale and its distance just now;
+                // the quiet rungs heard the earcon alone.
+                if !self.terse_speech(ctx) {
+                    self.scale_named_key = key.clone();
+                    self.scale_named_s = SCALE_NAMED_GRACE_S;
+                }
                 // The verdict line itself queues right behind the notice
                 // (both ROUTE, interrupt=False): green says keep rolling,
                 // red says pull in.
@@ -677,11 +711,33 @@ impl DrivingState {
         if rng.random() >= WEIGH_STATION_BYPASS_CATCH_CHANCE {
             return;
         }
-        let lights_message = format!(
-            "Scale bypass enforcement. Lights and siren behind you. Signal with {} and stop on \
-             the shoulder.",
-            ctx.control_hint("take_exit")
-        );
+        let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+            .then(|| {
+                ctx.touch_action_line(
+                    crate::bindings::Action::TakeExit, crate::bindings::TouchForm::Opening,
+                    "Scale bypass enforcement. Lights and siren behind you. Double tap to signal, then stop on the shoulder.",
+                    |touch_signal| {
+                        format!(
+                            "Scale bypass enforcement. Lights and siren behind you. {touch_signal} to signal, then stop on the \
+                             shoulder."
+                        )
+                    },
+                )
+            })
+            .flatten();
+        let lights_message = if let Some(touch) = touch {
+            touch
+        } else if self.driving_hints(ctx) && !ctx.touch_hints() {
+            format!(
+                "Scale bypass enforcement. Lights and siren behind you. Signal with {} and stop \
+                 on the shoulder.",
+                ctx.control_hint("take_exit")
+            )
+        } else {
+            "Scale bypass enforcement. Lights and siren behind you. Signal and stop on the \
+             shoulder."
+                .to_string()
+        };
         self.begin_enforcement_pull_over(
             ctx,
             "weigh_station_bypass",
@@ -724,11 +780,33 @@ impl DrivingState {
              roadside safety inspection.",
             self.trip.truck.damage_pct
         );
-        let lights_message = format!(
-            "Unsafe equipment stop. Lights and siren behind you. Signal with {} and stop on the \
-             shoulder.",
-            ctx.control_hint("take_exit")
-        );
+        let touch = (self.driving_hints(ctx) && ctx.touch_hints())
+            .then(|| {
+                ctx.touch_action_line(
+                    crate::bindings::Action::TakeExit, crate::bindings::TouchForm::Opening,
+                    "Unsafe equipment stop. Lights and siren behind you. Double tap to signal, then stop on the shoulder.",
+                    |touch_signal| {
+                        format!(
+                            "Unsafe equipment stop. Lights and siren behind you. {touch_signal} to signal, then stop on the \
+                             shoulder."
+                        )
+                    },
+                )
+            })
+            .flatten();
+        let lights_message = if let Some(touch) = touch {
+            touch
+        } else if self.driving_hints(ctx) && !ctx.touch_hints() {
+            format!(
+                "Unsafe equipment stop. Lights and siren behind you. Signal with {} and stop on \
+                 the shoulder.",
+                ctx.control_hint("take_exit")
+            )
+        } else {
+            "Unsafe equipment stop. Lights and siren behind you. Signal and stop on the \
+             shoulder."
+                .to_string()
+        };
         self.begin_enforcement_pull_over(
             ctx,
             "unsafe_damage",

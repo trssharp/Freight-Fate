@@ -1,5 +1,6 @@
 name: Workflow checks
 
+# Fork policy: start workflows manually.
 on:
   workflow_dispatch:
 

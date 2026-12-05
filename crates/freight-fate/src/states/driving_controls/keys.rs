@@ -62,9 +62,7 @@ impl DrivingState {
         let minus = matches!(key, Key::Minus | Key::KpMinus) || text == Some('-');
 
         if matches!(key, Key::LCtrl | Key::RCtrl) {
-            ctx.stop_event_speech();
-            self.warnings_stopped_by_player(ctx);
-            self.set_status("Event voice stopped.");
+            self.stop_event_voice(ctx);
             return;
         }
         if key == Key::Escape {
@@ -78,7 +76,15 @@ impl DrivingState {
             return;
         }
         if let Some(action) = ctx.bindings.action_for(key, mods) {
-            if repeat && matches!(action, Action::CruiseUp | Action::CruiseDown) {
+            if repeat
+                && matches!(
+                    action,
+                    Action::CruiseUp
+                        | Action::CruiseDown
+                        | Action::RadioFavorite
+                        | Action::RadioRemoveFavorite
+                )
+            {
                 return;
             }
             // The co-driver's truck: a control is a no-op, a question
@@ -102,9 +108,7 @@ impl DrivingState {
                 self.adjust_cruise(ctx, -1, mods.ctrl);
             }
         } else if matches!(key, Key::Return | Key::KpEnter) {
-            if self.assisted_facility_confirmation_ready(ctx) {
-                self.open_ready_facility_arrival(ctx);
-            }
+            self.confirm_facility_arrival(ctx);
         } else if matches!(key, Key::PageUp | Key::Semicolon) {
             // Page Down walks to the next station, Page Up to the previous,
             // matching the help browser's Page Up and Page Down paging; with
@@ -139,6 +143,14 @@ impl DrivingState {
         }
     }
 
+    /// Control at the wheel, and "Stop speech" by touch: the driving voice
+    /// stops, and so do the warnings it was repeating.
+    pub(crate) fn stop_event_voice(&mut self, ctx: &mut GameContext) {
+        ctx.stop_event_speech();
+        self.warnings_stopped_by_player(ctx);
+        self.set_status("Event voice stopped.");
+    }
+
     /// One keyboard action, whatever key it arrived on.
     ///
     /// The held controls (pedals, steering, the emergency brake, the
@@ -148,6 +160,7 @@ impl DrivingState {
     pub(crate) fn run_key_action(&mut self, ctx: &mut GameContext, action: Action) {
         let automatic = self.trip.truck.transmission.automatic;
         match action {
+            Action::Engine if ctx.touch_hints() => self.touch_toggle_engine(ctx),
             Action::Engine => self.toggle_engine(ctx),
             Action::Neutral => {
                 if automatic {
@@ -170,7 +183,12 @@ impl DrivingState {
                     return;
                 }
                 let tr = &self.trip.truck.transmission;
-                if tr.in_reverse() || tr.in_neutral() {
+                if tr.in_neutral() && ctx.touch_hints() {
+                    // Touch only: the gear that fits the road speed, so a
+                    // truck that took neutral rolling pulls on again.
+                    let gear = self.trip.truck.lowest_gear_for_road_speed();
+                    self.manual_shift(ctx, gear);
+                } else if tr.in_reverse() || tr.in_neutral() {
                     self.manual_shift(ctx, 1);
                 } else if tr.gear < 10 {
                     let next = tr.gear + 1;
@@ -211,7 +229,7 @@ impl DrivingState {
             }
             Action::Rest => {
                 if self.manual_facility_arrival_ready(ctx) {
-                    self.open_ready_facility_arrival(ctx);
+                    self.confirm_facility_arrival(ctx);
                 } else {
                     self.try_rest_stop(ctx);
                 }
@@ -270,13 +288,16 @@ impl DrivingState {
             Action::LaneLocator => self.toggle_lane_locator(ctx),
             Action::Upcoming => self.speak_upcoming(ctx, 15.0),
             Action::Radio => self.toggle_radio(ctx),
-            Action::RadioFavorite => self.toggle_radio_favorite(ctx),
-            Action::RadioTuneNext
-            | Action::RadioTunePrev
-            | Action::RadioVolumeUp
-            | Action::RadioVolumeDown
-            | Action::RadioCategoryNext
-            | Action::RadioCategoryPrev => {}
+            Action::RadioFavorite => self.set_radio_favorite(ctx, true),
+            Action::RadioRemoveFavorite => self.set_radio_favorite(ctx, false),
+            // No key has these by default; a touch gesture or a key the
+            // player chose does.
+            Action::RadioTuneNext => self.tune_radio(ctx, 1),
+            Action::RadioTunePrev => self.tune_radio(ctx, -1),
+            Action::RadioVolumeUp => self.adjust_radio_volume(ctx, 1),
+            Action::RadioVolumeDown => self.adjust_radio_volume(ctx, -1),
+            Action::RadioCategoryNext => self.jump_radio_category(ctx, 1),
+            Action::RadioCategoryPrev => self.jump_radio_category(ctx, -1),
             Action::RadioNowPlaying => self.speak_radio_now_playing(ctx),
             Action::RadioStatus => self.speak_radio_status(ctx),
             Action::Accelerate | Action::Brake | Action::EmergencyBrake | Action::Straighten => {}
@@ -289,7 +310,7 @@ impl DrivingState {
     /// -1 moves right. With steering assist on, the held wheel does this
     /// instead, so the tap handler never runs there.
     pub fn tap_lane_change(&mut self, ctx: &mut GameContext, direction: i64) {
-        if self.microsleep_deadline.is_some() {
+        if self.nod.demands_driver() {
             return; // the held-key wake-up check owns the arrows right now
         }
         if self.ramp_mi.is_some() {
@@ -330,7 +351,7 @@ impl DrivingState {
             let closing = closure.is_some_and(|zone| zone.reason != "construction");
             ctx.audio.play("ui/error");
             if closing {
-                ctx.say(&format!("The {name} lane closes at the work zone ahead."));
+                ctx.say(&format!("The {name} lane closes at the work zone."));
             } else {
                 ctx.say(&format!("The {name} lane is closed here."));
             }

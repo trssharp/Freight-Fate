@@ -5,6 +5,7 @@
 //! with the same mailbox-polling pattern as the drivers board menus: the game
 //! loop and speech stay responsive while orinks.net answers.
 
+use crate::states::base::default_enter;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,9 +21,7 @@ use crate::app::GameContext;
 use crate::cloud_saves::{self, backup_summary, save_slot_name, SavesList, AUTH_HELP};
 use crate::impl_state_for_menu;
 use crate::states::base::{Menu, MenuCore, MenuItem};
-use crate::states::online_states::{
-    load_identity, menu_default_enter, run_worker, wall_time, Mailbox,
-};
+use crate::states::online_states::{load_identity, run_worker, wall_time, Mailbox};
 
 mod slot;
 
@@ -57,8 +56,8 @@ pub const CLOUD_DISCLOSURE: &str =
     "Your full career is stored privately in your orinks.net account. orinks.net \
 validates and signs accepted backups before they can be restored. If \
 Profile sharing is also on, approved facts from your public career's \
-latest accepted backup may appear in your public profile; you choose \
-your public career here, and every other career stays a private cloud \
+latest accepted backup may appear in your public profile. You choose \
+your public career here. Every other career stays a private cloud \
 backup. The backup itself is never public. The last ten accepted \
 backups of each career are kept.";
 
@@ -124,7 +123,8 @@ pub fn backed_up_text(created_at_ms: Option<f64>) -> String {
 /// it as `.ffsave.bak` and putting it back if installation fails. A
 /// leftover plain-JSON save for the career is moved aside so only one live
 /// copy remains.
-// TODO(lead): belongs in ff_core::models::profile (beside `Profile::save`).
+// It stays in the game crate because the slot name is
+// `cloud_saves::save_slot_name`.
 pub fn install_restored_profile(profile: &Value) -> Result<PathBuf, String> {
     let Value::Object(map) = profile else {
         return Err("cloud save content is not a profile object".to_string());
@@ -319,7 +319,7 @@ impl Menu for CloudBackupState {
 
     fn enter(&mut self, ctx: &mut GameContext) {
         self.start_fetch(ctx);
-        menu_default_enter(self, ctx);
+        default_enter(self, ctx);
     }
 
     fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
@@ -421,7 +421,8 @@ impl Menu for CloudBackupState {
                     MenuItem::new(bits.join(". "), move |s: &mut Self, ctx| {
                         s.open_slot(ctx, &entry)
                     })
-                    .help("Enter opens restore choices for this career."),
+                    .help("Enter opens restore choices for this career.")
+                    .touch_help("Double tap opens restore choices for this career."),
                 );
             }
         }
@@ -478,11 +479,12 @@ impl_state_for_menu!(CloudBackupState);
 
 // -- ConfirmRestoreState ------------------------------------------------------------------------
 
-/// One spoken yes/no gate before a restore overwrites a local save.
+/// One spoken yes/no gate before restoring a backup.
 pub struct ConfirmRestoreState {
     pub menu: MenuCore<Self>,
     slot: SlotHandle,
     entry: Value,
+    replaces_local: bool,
 }
 
 impl ConfirmRestoreState {
@@ -490,10 +492,12 @@ impl ConfirmRestoreState {
 
     /// `ConfirmRestoreState(ctx, slot_state, entry)`.
     pub fn new(_ctx: &mut GameContext, slot: SlotHandle, entry: Value) -> Self {
+        let replaces_local = find_save_path(&slot.save_name).is_some();
         Self {
             menu: MenuCore::new(Self::TITLE),
             slot,
             entry,
+            replaces_local,
         }
     }
 
@@ -515,39 +519,49 @@ impl Menu for ConfirmRestoreState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let summary = match summary_of(&self.entry) {
-            Some(summary) => format!(" It is {summary},"),
-            None => String::new(),
-        };
         let current = self.current_text(ctx);
-        ctx.say(&format!(
-            "Restore the backup of {}, \
-             {}?{summary} replacing \
-             this computer's save for that career. The replaced save is kept \
-             as a fallback file. {current}",
-            self.slot.save_name,
-            backed_up_text(created_at_ms(&self.entry))
-        ));
+        if self.replaces_local {
+            let summary = match summary_of(&self.entry) {
+                Some(summary) => format!(" It is {summary},"),
+                None => String::new(),
+            };
+            ctx.say(&format!(
+                "Restore the backup of {}, \
+                 {}?{summary} replacing \
+                 this computer's save for that career. The replaced save is kept \
+                 as a fallback file. {current}",
+                self.slot.save_name,
+                backed_up_text(created_at_ms(&self.entry))
+            ));
+        } else {
+            let summary = summary_of(&self.entry)
+                .map_or_else(String::new, |summary| format!(" It is {summary}."));
+            ctx.say(&format!(
+                "Restore the backup of {}, \
+                 {}?{summary} This backup will be installed on this device. {current}",
+                self.slot.save_name,
+                backed_up_text(created_at_ms(&self.entry))
+            ));
+        }
     }
 
     fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
-        vec![
-            MenuItem::new(
-                // NOT "No, keep this computer's save". That is word for word
-                // what the conflict screen's real action is called ("Keep
-                // this computer's save and back it up"), so a player who
-                // wants exactly that hears it here, presses it, and gets
-                // nothing -- the owner did it on his own career while
-                // testing, and it is the likeliest reason Brandon got no
-                // further either (2026-08-15). A cancel says it cancels.
-                "No, cancel and change nothing",
-                |s: &mut Self, ctx| s.go_back(ctx),
-            )
-            .help(
-                "Goes back without downloading, this computer's save left as it is. To send \
+        // This cancels the restore, not the conflict screen's action to
+        // keep and upload the local save.
+        let cancel = MenuItem::new("No, cancel and change nothing", |s: &mut Self, ctx| {
+            s.go_back(ctx)
+        });
+        let cancel = if self.replaces_local {
+            cancel.help(
+                "Goes back without downloading. This computer's save stays as it is. To send \
                  this computer's save up instead, choose Keep this computer's save and back \
                  it up.",
-            ),
+            )
+        } else {
+            cancel.help("Goes back without downloading.")
+        };
+        vec![
+            cancel,
             MenuItem::new("Yes, restore this backup", |s: &mut Self, ctx| s.yes(ctx)),
         ]
     }
@@ -795,7 +809,7 @@ impl Menu for ConfirmKeepMineState {
                 |s: &mut Self, ctx| s.go_back(ctx),
             )
             .help(
-                "Goes back without uploading. The career stays unbacked up until you choose \
+                "Goes back without uploading. This career is not backed up until you choose \
                  which copy to keep.",
             ),
             MenuItem::new(

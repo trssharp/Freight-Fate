@@ -9,6 +9,7 @@ use ff_core::models::co_driver;
 use ff_core::models::loyalty::loyalty_earnings_text;
 use ff_core::sim::hos;
 use ff_core::sim::roadside_inspection::InspectionLevel;
+use ff_core::sim::team_shift::TeamShift;
 use ff_core::sim::trip_models::RoadStop;
 
 use crate::app::{GameContext, TRANSCRIPT_TARGET};
@@ -47,8 +48,7 @@ impl DrivingState {
         }
         self.trip.truck.refuel(Some(need));
         self.stop_visit(stop).fueled = true;
-        advance_rest_clock(self, ctx, FUEL_STOP_MIN, None, "");
-        hos_mut_of(ctx).on_duty(FUEL_STOP_MIN);
+        advance_on_duty_clock(self, ctx, FUEL_STOP_MIN, None, "");
         ctx.audio.play("vehicle/fuel_pump");
         let result = profile_mut_of(ctx)
             .loyalty
@@ -91,23 +91,32 @@ impl DrivingState {
         let Some(team) = self.team.as_ref() else {
             return false;
         };
-        let name = team.co_driver.name;
+        let co_driver_name = team.co_driver.name;
         let Some(wheel) = team.wheel.as_ref() else {
             return false;
         };
-        let shift_over = wheel.pilot.shift_over && !wheel.pilot.rested;
-        let rested = wheel.pilot.rested || self.player_rest_complete(ctx);
+        let shift = team.shift;
+        let hours_up = shift.hours_ending();
+        let rested = shift == TeamShift::EndingRested || self.player_rest_complete(ctx);
         let can_park = stop.parking != "none" && !self.lot_full_now(stop);
         let rest_left = self.player_rest_left_min(ctx).filter(|left| *left > 0.0);
-        if let Some(left) = rest_left.filter(|_| shift_over && can_park) {
+        // Their hours are up with the player's rest owed: the rest is slept
+        // out here, unless the player's own hours reach the receiver.
+        let sleep_out =
+            rest_left.filter(|_| hours_up && can_park && !self.player_finishes_load(ctx));
+        if let Some(left) = sleep_out {
             self.co_driver_parks_for_rest(ctx, stop, left);
             self.co_driver_summon(ctx, "slept on");
             return false;
         }
-        if shift_over || (rested && can_park) {
+        if hours_up || (rested && can_park) {
             // They hand back, then the stop's menu opens for the player.
-            let reason = if shift_over {
-                wheel.pilot.shift_end_reason()
+            // At a full lot "has parked" would be untrue: the player is
+            // handed the full-lot screen to choose where to sleep.
+            let reason = if hours_up && self.lot_full_now(stop) {
+                "parking"
+            } else if hours_up {
+                self.co_driver_lot_reason(ctx)
             } else {
                 "rested"
             };
@@ -116,8 +125,7 @@ impl DrivingState {
         }
         let making_for = wheel.pilot.making_for.clone();
         let purpose = making_for.as_ref().map(|(_, purpose)| *purpose);
-        advance_rest_clock(self, ctx, STOP_PULL_IN_MIN, None, "");
-        hos_mut_of(ctx).on_duty(STOP_PULL_IN_MIN);
+        advance_on_duty_clock(self, ctx, STOP_PULL_IN_MIN, None, "");
         let sells_fuel = stop.actions.iter().any(|action| action == "fuel");
         let fuel = self.trip.truck.fuel_fraction();
         let wants_fuel =
@@ -142,12 +150,15 @@ impl DrivingState {
         let place = stop.spoken_name();
         let line = match (gallons > 0.0, took_break) {
             (true, true) => format!(
-                "{name} fueled {} gallons and took a 30-minute break at {place}.",
+                "{co_driver_name} fueled {} gallons and took a 30-minute break at {place}.",
                 gallons.round()
             ),
-            (true, false) => format!("{name} fueled {} gallons at {place}.", gallons.round()),
-            (false, true) => format!("{name} took a 30-minute break at {place}."),
-            (false, false) => format!("{name} stopped at {place}."),
+            (true, false) => format!(
+                "{co_driver_name} fueled {} gallons at {place}.",
+                gallons.round()
+            ),
+            (false, true) => format!("{co_driver_name} took a 30-minute break at {place}."),
+            (false, false) => format!("{co_driver_name} stopped at {place}."),
         };
         self.co_driver_note(ctx, line, NoteWeight::Passing);
         self.co_driver_clear_plan_at(stop, making_for);
@@ -163,6 +174,7 @@ impl DrivingState {
     fn co_driver_parks_for_rest(&mut self, ctx: &mut GameContext, stop: &RoadStop, left: f64) {
         shut_down_engine(self, ctx);
         advance_rest_clock(self, ctx, left, Some("sleeper_berth"), "");
+        settle_lift_before_sleep(self, ctx);
         hos_mut_of(ctx).sleeper(left);
         if let Some(team) = self.team.as_mut() {
             // The sleeper minutes above complete the ten hours; this only
@@ -172,7 +184,7 @@ impl DrivingState {
             }
         }
         let profile = profile_mut_of(ctx);
-        profile.fatigue = hos::rest_sleep(profile.fatigue);
+        profile.fatigue = hos::rest_sleep(profile.fatigue, left);
         log::info!(
             target: TRANSCRIPT_TARGET,
             "[co-driver] parks at {} and the driver sleeps {left:.0} more minutes",
@@ -205,7 +217,7 @@ impl DrivingState {
     /// The co-driver at an open scale: the check-in the menu's own row runs,
     /// settled where the truck stands, and one note of how it went.
     fn co_driver_works_scale(&mut self, ctx: &mut GameContext, stop: &RoadStop) {
-        let Some(name) = self.co_driver_at_wheel_name() else {
+        let Some(co_driver_name) = self.co_driver_at_wheel_name() else {
             return;
         };
         let place = stop.spoken_name();
@@ -213,27 +225,26 @@ impl DrivingState {
             return;
         }
         self.stop_visit(stop).inspected = true;
+        self.note_road_tally_scale(stop);
         let (line, weight) = if self.decal_waves_through(ctx) {
-            advance_rest_clock(self, ctx, WAVE_THROUGH_MIN, None, "");
-            hos_mut_of(ctx).on_duty(WAVE_THROUGH_MIN);
+            advance_on_duty_clock(self, ctx, WAVE_THROUGH_MIN, None, "");
             record_inspection(ctx);
             (
-                format!("{name} checked in at {place}. The inspection decal got the truck waved through."),
+                format!("{co_driver_name} checked in at {place}. The inspection decal got the truck waved through."),
                 NoteWeight::Passing,
             )
         } else if !self.scale_selects_driver(ctx, stop) {
-            advance_rest_clock(self, ctx, WAVE_THROUGH_MIN, None, "");
-            hos_mut_of(ctx).on_duty(WAVE_THROUGH_MIN);
+            advance_on_duty_clock(self, ctx, WAVE_THROUGH_MIN, None, "");
             record_inspection(ctx);
             (
-                format!("{name} checked in at {place} and was waved through."),
+                format!("{co_driver_name} checked in at {place} and was waved through."),
                 NoteWeight::Passing,
             )
         } else {
             let report = self.inspection_report(ctx, InspectionLevel::Full);
             let outcome = self.settle_inspection(ctx, &report);
             (
-                format!("{name} was pulled in for an inspection at {place}. {outcome}"),
+                format!("{co_driver_name} was pulled in for an inspection at {place}. {outcome}"),
                 NoteWeight::Wake,
             )
         };

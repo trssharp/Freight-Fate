@@ -15,6 +15,7 @@ name: Changelog
 permissions:
   contents: read
 
+# Fork policy: start workflows manually.
 on:
   workflow_dispatch:
 

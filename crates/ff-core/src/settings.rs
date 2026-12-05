@@ -40,6 +40,8 @@ impl From<ScoreDisplay> for Value {
 mod assists;
 mod migrate;
 pub mod paths;
+pub use touch::{DEEP_SWIPE_MAX_POINTS, DEEP_SWIPE_MIN_POINTS, DEEP_SWIPE_STEP_POINTS};
+mod touch;
 mod units;
 pub use assists::AssistStash;
 #[cfg(test)]
@@ -568,6 +570,15 @@ settings_fields! {
     /// 2026-10-18).
     radio_cab_speakers: bool = true => bool_strict,
     weather_volume: f64 = 0.65 => level,
+    /// The beds outside the truck: birds by day, insects at night, rivers.
+    /// They rode Weather sounds volume until this setting split them off;
+    /// a settings file from before it starts at that player's weather
+    /// level, so the mix they had does not move.
+    outside_volume: f64 = 0.65 => level,
+    /// Pavement seams and bridge joints under the wheels. They rode
+    /// Gameplay cues volume until this setting split them off; a settings
+    /// file from before it starts at that player's cue level.
+    road_surface_volume: f64 = 0.8 => level,
     engine_volume: f64 = 0.55 => level,
     ui_volume: f64 = 0.9 => level,
     /// Step the game sounds back while the road voice speaks: engine,
@@ -608,6 +619,11 @@ settings_fields! {
     /// how often "<career> is backed up." is spoken after a background
     /// cloud backup: "every" upload, "once" per career per session, "off"
     backup_announcements: String = "every" => str_checked,
+    /// The main voice the player chose, by registry name ("SAPI",
+    /// "OneCore", "NVDA", "Genny" for the built-in voice, "UIA" for
+    /// Narrator); "" picks automatically. Never rewritten when the chosen
+    /// voice cannot speak right now: the automatic pick speaks meanwhile.
+    main_backend: String = "" => str_checked,
     /// driving events on a separate voice
     sapi_events: bool = true => bool_truthy,
     /// which voice that is (e.g. SAPI/OneCore)
@@ -662,6 +678,7 @@ settings_fields! {
     /// two only make sense together -- and the Online menu turns it off
     /// again on its own.
     cloud_saves: bool = false => bool_strict,
+    cloud_resume: bool = false => bool_strict,
     /// accept game-controller input alongside the keyboard
     controller_enabled: bool = true => bool_strict,
     /// Immediately activate a menu entry when its initial is unique.
@@ -699,6 +716,8 @@ settings_fields! {
     /// The same for the iPhone and iPad driving gestures
     /// (`tap=fuel;magic_tap=none`).
     touch_bindings: String = "" => str_plain,
+    /// The same for the gestures in menus (`tap=choose;double_tap=read_again`).
+    touch_menu_bindings: String = "" => str_plain,
     /// Touch feedback on iPhone and iPad gesture recognition.
     touch_haptics: bool = true => bool_strict,
     /// Whether the one-time iOS gesture-practice offer was made.
@@ -745,6 +764,33 @@ settings_fields! {
     /// The order the achievements screens list categories and badges in
     /// (`AchievementSort::key`); anything unknown reads as earned first.
     achievement_sort: String = "earned" => str_plain,
+    /// Whether driving lines name the key for the next step ("Press X to
+    /// signal for the exit", "Press E to restart"). Off drops those
+    /// sentences everywhere on the road, not only once a hint has retired
+    /// (owner, 2026-10-25). Driving school and the first run still teach.
+    driving_hints: bool = true => bool_strict,
+    /// Whether the main menu offers to send a problem report after a run
+    /// that ended without quitting (a crash, a kill, a power cut).
+    crash_report_offer: bool = true => bool_strict,
+    /// The left bumper is the controller's second layer and the right one
+    /// the clutch, instead of the other way round (the Settings > Controls
+    /// row "Second layer bumper").
+    left_bumper_layer: bool = false => bool_strict,
+    /// Tilting the phone steers too (Touch gestures, Tilt steering), and
+    /// how many degrees from level steer fully, 15 to 60, and how many
+    /// steer nothing at all, 2 to 12.
+    touch_tilt_steering: bool = false => bool_strict,
+    touch_tilt_full_degrees: f64 = 30.0 => float_plain,
+    touch_tilt_dead_degrees: f64 = 4.0 => float_plain,
+    /// iPhone and iPad read gestures with the recognizer Android uses
+    /// (`ff_core::touch::recognizer`) instead of UIKit's (Touch gestures,
+    /// New gesture reading). Kept until the native one is retired.
+    touch_shared_recogniser: bool = false => bool_strict,
+    /// iPhone and iPad: music or a podcast from another app keeps playing
+    /// under the game (the sound session mixes with others) instead of
+    /// stopping when the game starts (the Settings > Audio row "Other apps'
+    /// audio"). Other systems never stop another app's sound.
+    other_apps_audio: bool = true => bool_strict,
 }
 
 impl Settings {

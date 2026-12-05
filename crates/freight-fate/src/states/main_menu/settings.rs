@@ -4,14 +4,22 @@
 //! are built in `settings_items`; the toggles they drive are in
 //! `settings_actions`.
 
+use crate::states::base::{
+    default_announce_entry, default_handle_controller, default_handle_event,
+    default_handle_menu_command,
+};
+use crate::touch::Gesture;
 use std::rc::Rc;
 
 use ff_core::settings::{lane_keeping_to_legacy, Settings};
 
 use crate::app::{active_log_path, GameContext, Say};
+use crate::bindings::MenuCommand;
 use crate::impl_state_for_menu;
 use crate::states::base::{InputEvent, Key, Menu, MenuCore, MenuItem};
-use crate::states::online_hub::OnlineHubState;
+
+use super::settings_items::{row_key, ControlsHardware};
+use super::speech_voices::{rows_signature, RowsAction, RowsEvent, RowsSignature, RowsWait};
 
 /// Top-level settings: a category picker that opens per-category submenus.
 ///
@@ -35,11 +43,6 @@ impl SettingsState {
         ("Problem reports", "reports"),
     ];
 
-    /// Categories with nothing to do on iPhone and iPad: TestFlight and the
-    /// App Store do the updating, and the log sits where the player cannot
-    /// open it.
-    const HIDDEN_ON_IOS: [&'static str; 2] = ["updates", "reports"];
-
     pub fn new() -> Self {
         Self {
             menu: MenuCore::new("Settings")
@@ -53,11 +56,6 @@ impl SettingsState {
             return;
         }
         ctx.push_state(SettingsCategoryState::new(category));
-    }
-
-    fn open_online_hub(&mut self, ctx: &mut GameContext) {
-        let hub = OnlineHubState::new(ctx);
-        ctx.push_state(hub);
     }
 }
 
@@ -79,25 +77,18 @@ impl Menu for SettingsState {
     fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
         let mut items: Vec<MenuItem<Self>> = Self::CATEGORIES
             .iter()
-            .filter(|(_, key)| !Self::HIDDEN_ON_IOS.contains(key) || !cfg!(target_os = "ios"))
+            // Android has not had a problem report sent from it yet, and its log
+            // sits in the app's private storage, so it keeps the category off
+            // until a report is tried there. Updates are off by self_updates.
+            .filter(|(_, key)| *key != "reports" || !cfg!(target_os = "android"))
             // AG Now updates the game itself, so the update channel and the
             // manual check have nothing to do there either.
-            .filter(|(_, key)| *key != "updates" || crate::updater::self_updates())
-            .map(|(label, key)| {
-                MenuItem::new(*label, move |s: &mut Self, ctx| s.open(ctx, key))
-                    .help(format!("Open {} settings.", label.to_lowercase()))
-            })
+            .filter(|(_, key)| *key != "updates" || updates_category())
+            // No row help: the help key reads a row without one back, and
+            // "Open gameplay settings." said no more than that (phone walk
+            // S10).
+            .map(|(label, key)| MenuItem::new(*label, move |s: &mut Self, ctx| s.open(ctx, key)))
             .collect();
-        // The Online items moved to the main menu; this stays in the old spot
-        // (after Speech) for a release or two so muscle memory still lands
-        // somewhere useful.
-        items.insert(
-            3,
-            MenuItem::new("Online", |s: &mut Self, ctx| s.open_online_hub(ctx)).help(
-                "Online options have moved to the Online menu on the \
-                 main menu; this opens it.",
-            ),
-        );
         items.push(MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)));
         items
     }
@@ -105,15 +96,30 @@ impl Menu for SettingsState {
     fn go_back(&mut self, ctx: &mut GameContext) {
         save_settings(&ctx.settings);
         ctx.audio.play("ui/menu_back");
-        // Popping first lets the revealed menu's own entry announcement play,
-        // then "Settings saved." interrupts and wins -- said after the pop,
-        // not before it, so it is not the one left cancelled by the other.
-        ctx.pop_state();
-        ctx.say("Settings saved.");
+        // The result first, then the revealed menu's own entry line queued
+        // behind it (phone walk S11: said after the pop, it landed once the
+        // row had been read).
+        ctx.say_result_then("Settings saved.", |ctx| ctx.pop_state());
     }
 }
 
 impl_state_for_menu!(SettingsState);
+
+/// The Settings row's help on the terminal and the pause menu.
+pub fn settings_help() -> &'static str {
+    if updates_category() {
+        "Units, transmission, volumes, weather, voices, update channel, and pacing."
+    } else {
+        "Units, transmission, volumes, weather, voices, and pacing."
+    }
+}
+
+/// Whether Settings lists Updates, so the help that sums Settings up names
+/// the update channel only where there is one. AG Now and the iPhone update
+/// the game themselves.
+pub fn updates_category() -> bool {
+    crate::updater::self_updates() && !crate::device::iphone()
+}
 
 pub(super) fn save_settings(settings: &Settings) {
     if let Err(e) = settings.save() {
@@ -144,14 +150,13 @@ pub const SETTINGS_LAYOUT_NOTICES: [(i64, &str); 3] = [
     ),
     (
         3,
-        "Speech verbosity is now Driving speech, in the Speech category, with \
-         two more steps. Normal is now standard and terse is now quiet; your \
-         choice came with you. Both still speak every safety call, route \
-         instruction, and money consequence. Quiet keeps short confirmations \
-         and status updates, including lane openings. Urgent only speaks \
-         safety warnings and directions requiring action; road heads-ups and \
-         confirmations become sounds, while routine costs and status are silent. \
-         Events silenced by your setting stay out of message review.",
+        "Speech verbosity is now Driving speech, in the Speech category, with two more \
+         steps. Normal is now standard and terse is now quiet. Your choice came with you. \
+         Both still speak every safety call, route instruction, and money consequence. \
+         Quiet keeps short confirmations and status updates, including lane openings. \
+         Urgent only speaks safety warnings and directions you must act on. Road heads-ups \
+         and confirmations become sounds, and routine costs and status are silent. Lines \
+         your setting leaves out stay out of message review.",
     ),
 ];
 
@@ -211,7 +216,7 @@ impl Menu for GameplaySettingsState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        base_announce_entry(self, ctx);
+        default_announce_entry(self, ctx);
         let s = &mut ctx.settings;
         if s.settings_layout_notice_from >= 0 {
             // Said once and only to a player whose settings moved under them,
@@ -243,46 +248,6 @@ impl Menu for GameplaySettingsState {
 
 impl_state_for_menu!(GameplaySettingsState);
 
-/// The base `Menu::announce_entry`, for overrides that add to it.
-// TODO(lead): the provided `Menu` methods cannot be called once overridden;
-// a callable default (free fn) on the base would retire these copies.
-pub(super) fn base_announce_entry<S: Menu>(s: &mut S, ctx: &mut GameContext) {
-    let title = crate::states::base::end_sentence(&s.menu().title);
-    ctx.say(&title);
-    let current = s.current_text(ctx);
-    ctx.say_with(current, Say::queued().review(false));
-}
-
-/// The base `Menu::handle_event`, for an override that handles a key or two
-/// and falls through for the rest.
-pub(super) fn base_handle_event<S: Menu>(s: &mut S, ctx: &mut GameContext, event: &InputEvent) {
-    let Some((key, _mods, text)) = event.key_down() else {
-        return;
-    };
-    match key {
-        Key::Down => s.move_by(ctx, 1),
-        Key::Up => s.move_by(ctx, -1),
-        Key::Home => s.jump(ctx, 0),
-        Key::End => {
-            let last = s.menu().items.len().saturating_sub(1);
-            s.jump(ctx, last);
-        }
-        Key::Return | Key::Space | Key::KpEnter => s.activate(ctx),
-        Key::Escape => s.go_back(ctx),
-        Key::F1 => {
-            let help = s.current_help(ctx);
-            ctx.say(&help);
-        }
-        Key::LCtrl | Key::RCtrl => ctx.stop_speech(),
-        _ => {
-            if let Some(ch) = text.filter(|ch| ch.is_alphanumeric()) {
-                let lower: String = ch.to_lowercase().collect();
-                s.first_letter_input(ctx, &lower, event.key_repeat());
-            }
-        }
-    }
-}
-
 /// What Left/Right (or D-pad left/right) does on one settings row.
 pub(super) type Adjust = Rc<dyn Fn(&mut SettingsCategoryState, &mut GameContext, i64)>;
 
@@ -295,6 +260,12 @@ pub(super) type Adjust = Rc<dyn Fn(&mut SettingsCategoryState, &mut GameContext,
 pub struct SettingsCategoryState {
     menu: MenuCore<Self>,
     pub category: String,
+    /// Speech only: a voice row change waiting for the speech worker.
+    rows_wait: RowsWait,
+    /// Speech only: what decided the rows at the last rebuild.
+    rows_signature: Option<RowsSignature>,
+    /// Controls only: the keyboard and controller the rows were built for.
+    controls_hardware: Option<ControlsHardware>,
 }
 
 impl SettingsCategoryState {
@@ -321,6 +292,9 @@ impl SettingsCategoryState {
                  Left arrow backward. Escape goes back.",
             ),
             category: category.to_string(),
+            rows_wait: RowsWait::Idle,
+            rows_signature: None,
+            controls_hardware: None,
         }
     }
 
@@ -414,6 +388,88 @@ impl SettingsCategoryState {
         self.speak_current(ctx);
     }
 
+    /// A Main voice or Driving event voice change: save and click now, and
+    /// rebuild and speak the row once the speech sink has caught up with
+    /// the switch, so the rows below belong to the new voice.
+    pub(super) fn announce_voice_change(&mut self, ctx: &mut GameContext) {
+        save_settings(&ctx.settings);
+        ctx.audio.play("ui/menu_select");
+        let settled = ctx.speech.settled();
+        self.step_rows_wait(ctx, RowsEvent::VoiceChanged { settled });
+    }
+
+    /// The one place [`RowsWait`] moves.
+    fn step_rows_wait(&mut self, ctx: &mut GameContext, event: RowsEvent) {
+        let (next, action) = self.rows_wait.next(event);
+        self.rows_wait = next;
+        match action {
+            RowsAction::Nothing => {}
+            RowsAction::Speak => {
+                self.refresh(ctx, true);
+                self.speak_current(ctx);
+            }
+            RowsAction::Rebuild => self.refresh(ctx, true),
+        }
+    }
+
+    /// Speech rows that changed from outside (a screen reader started or
+    /// closed): rebuilt in place, silently, keeping the focused row. Only a
+    /// focused row that went away is spoken, on the row the cursor lands on.
+    fn follow_outside_voice_change(&mut self, ctx: &mut GameContext) {
+        if self.category != "speech" || self.rows_wait != RowsWait::Idle {
+            return;
+        }
+        if self.rows_signature == Some(rows_signature(ctx.speech.as_ref())) {
+            return;
+        }
+        let focused = self
+            .menu
+            .items
+            .get(self.menu.index)
+            .map(|item| item.help_text(self, ctx));
+        self.refresh(ctx, true);
+        let found = focused.and_then(|help| {
+            self.menu
+                .items
+                .iter()
+                .position(|item| item.help_text(self, ctx) == help)
+        });
+        match found {
+            Some(index) => self.menu.index = index,
+            None => self.speak_current(ctx),
+        }
+    }
+
+    /// A keyboard or controller connected or went away while Controls is
+    /// open on a phone: the rows that need it come or go, silently, and the
+    /// focused row stays focused. Only a focused row that went away is
+    /// spoken, on the row the cursor lands on.
+    fn follow_hardware_change(&mut self, ctx: &mut GameContext) {
+        if self.category != "controls"
+            || self
+                .controls_hardware
+                .is_none_or(|built| built == ControlsHardware::now(ctx))
+        {
+            return;
+        }
+        let focused = self
+            .menu
+            .items
+            .get(self.menu.index)
+            .map(|item| row_key(&item.text(self, ctx)).to_string());
+        self.refresh(ctx, true);
+        let found = focused.and_then(|key| {
+            self.menu
+                .items
+                .iter()
+                .position(|item| row_key(&item.text(self, ctx)) == key)
+        });
+        match found {
+            Some(index) => self.menu.index = index,
+            None => self.speak_current(ctx),
+        }
+    }
+
     pub(super) fn announce_speech_preview(&mut self, ctx: &mut GameContext, setting: &str) {
         self.refresh(ctx, true);
         save_settings(&ctx.settings);
@@ -435,14 +491,14 @@ impl SettingsCategoryState {
     pub fn log_location_lines(&self) -> Vec<String> {
         let Some(path) = active_log_path() else {
             return vec!["This copy is not writing a log file. Packaged downloads \
-                 always write one; a copy run from source prints to its console \
+                 always write one. A copy run from source prints to its console \
                  instead."
                 .to_string()];
         };
         let mut out = vec![
             format!("The game log is saved as {}.", path.display()),
             "It records this session, including everything the game said out loud. \
-             Attach it to a bug report."
+             Report a problem attaches it for you."
                 .to_string(),
         ];
         let stem = path
@@ -461,7 +517,9 @@ impl SettingsCategoryState {
             ));
         }
         out.push(
-            "Both files stay on this computer; the game never sends them anywhere.".to_string(),
+            "Both files stay on this computer unless you choose Report a problem, which \
+             attaches them."
+                .to_string(),
         );
         out
     }
@@ -481,15 +539,52 @@ impl Menu for SettingsCategoryState {
     }
 
     fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
+        if self.category == "speech" {
+            self.rows_signature = Some(rows_signature(ctx.speech.as_ref()));
+        }
+        if self.category == "controls" {
+            self.controls_hardware = Some(ControlsHardware::now(ctx));
+        }
         self.category_items(ctx)
     }
 
+    fn update(&mut self, ctx: &mut GameContext, dt: f64) {
+        ctx.update_music_rotation(dt);
+        if self.rows_wait != RowsWait::Idle {
+            let settled = ctx.speech.settled();
+            self.step_rows_wait(ctx, RowsEvent::Frame { dt, settled });
+            return;
+        }
+        self.follow_outside_voice_change(ctx);
+        self.follow_hardware_change(ctx);
+    }
+
     fn handle_event(&mut self, ctx: &mut GameContext, event: &InputEvent) {
+        if event.key_down().is_some() {
+            self.step_rows_wait(ctx, RowsEvent::OtherInput);
+        }
         match event.key_down() {
             Some((Key::Right, _, _)) => self.adjust_by(ctx, 1),
             Some((Key::Left, _, _)) => self.adjust_by(ctx, -1),
-            _ => base_handle_event(self, ctx, event),
+            _ => default_handle_event(self, ctx, event),
         }
+    }
+
+    fn handle_controller(&mut self, ctx: &mut GameContext, event: &InputEvent) {
+        if matches!(event, InputEvent::ControllerButtonDown { .. }) {
+            self.step_rows_wait(ctx, RowsEvent::OtherInput);
+        }
+        default_handle_controller(self, ctx, event);
+    }
+
+    fn handle_gesture(&mut self, ctx: &mut GameContext, _gesture: Gesture) -> bool {
+        self.step_rows_wait(ctx, RowsEvent::OtherInput);
+        false
+    }
+
+    fn handle_menu_command(&mut self, ctx: &mut GameContext, command: MenuCommand) -> bool {
+        self.step_rows_wait(ctx, RowsEvent::OtherInput);
+        default_handle_menu_command(self, ctx, command)
     }
 
     /// D-pad left/right on a controller maps to the same per-item adjust.
@@ -505,7 +600,7 @@ impl Menu for SettingsCategoryState {
         // Difficulty and hours of service. Both notices are guarded by their
         // own counter, so running them here costs nothing on a visit that
         // arrows in from elsewhere.
-        base_announce_entry(self, ctx);
+        default_announce_entry(self, ctx);
         self.maybe_say_lane_keeping_rename(ctx);
         self.maybe_say_pace_retired(ctx);
     }
@@ -526,7 +621,7 @@ impl Menu for SettingsCategoryState {
             let marker = if i == core.index { "> " } else { "  " };
             out.push(format!("{marker}{}", item.text(self, ctx)));
         }
-        if self.category == "reports" {
+        if self.category == "reports" && !crate::device::iphone() {
             out.push(String::new());
             out.extend(self.log_location_lines());
         }

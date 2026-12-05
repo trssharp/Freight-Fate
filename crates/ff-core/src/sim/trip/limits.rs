@@ -70,14 +70,14 @@ impl Trip {
         }
         if zone.reason == "heavy traffic" && zone.aadt.is_some() {
             return format!(
-                "In {}, {} ahead. Traffic slowing to {}.",
+                "In {}, {}. Traffic slowing to {}.",
                 self.ahead_text(ahead),
                 self.congestion_phrase(),
                 self.speed_value(zone.limit_mph)
             );
         }
         format!(
-            "In {}, {} ahead. Speed limit {}.",
+            "In {}, {}. Speed limit {}.",
             self.ahead_text(ahead),
             zone.reason,
             self.speed_value(zone.limit_mph)
@@ -145,7 +145,7 @@ impl Trip {
             ("construction merge", Some(keep)) => {
                 Some(format!("Reduced speed. Merge {keep}. Limit {limit}."))
             }
-            ("construction merge", None) => Some(format!("Flagger ahead. Limit {limit}.")),
+            ("construction merge", None) => Some(format!("Flagger. Limit {limit}.")),
             ("construction", Some(keep)) => Some(format!("Work zone. Keep {keep}. Limit {limit}.")),
             ("construction", None) => Some(format!("Work zone. Limit {limit}.")),
             _ => None,
@@ -660,12 +660,21 @@ impl Trip {
     /// `(boundary_mi, new_limit)` for the FIRST change inside the pacenote
     /// window. The scan walks an ABSOLUTE grid so the dedup key stays stable
     /// however the frames land (owner log, 2026-07-23).
+    ///
+    /// Never past the gore of the exit the truck is taking: the trip's miles
+    /// run on along the highway, and a limit there is not on the truck's way.
+    /// "Speed limit drops to 50 in 5 kilometers." was Oshawa's town limit on
+    /// Highway 401, said on the way to exit 415 (agent drive, 2026-11-25).
     pub fn next_limit_drop(&self) -> Option<(f64, f64)> {
         let current = self.corridor_limit_at(self.position_mi);
         let mut prev = (self.position_mi / LIMIT_SCAN_STRIDE_MI).floor() * LIMIT_SCAN_STRIDE_MI;
+        let exit_mi = self
+            .exit_approach_mi
+            .map_or(f64::INFINITY, |ahead| self.position_mi + ahead);
         let end = self
             .total_miles()
-            .min(self.position_mi + LIMIT_WARNING_MAX_LEAD_MI);
+            .min(self.position_mi + LIMIT_WARNING_MAX_LEAD_MI)
+            .min(exit_mi);
         while prev < end {
             let mi = end.min(prev + LIMIT_SCAN_STRIDE_MI);
             let limit = self.corridor_limit_at(mi);

@@ -281,6 +281,26 @@ fn test_only_hospitality_and_parking_stops_earn_the_truck_stop_achievement() {
     }
 }
 
+/// Opening a stop spends every line about reaching it: "At Summit Rest
+/// Area. Come to a stop." was held, then said over the stop's own menu
+/// (phone walk E2). The arrival line is valid only while this is false.
+#[test]
+fn test_opening_a_stop_spends_the_line_about_reaching_it() {
+    use freight_fate::states::driving_updates::live;
+    let mut app = TestApp::new();
+    let drive = a_wear_drive(&mut app, COMPANY_DRIVER);
+    let at = with_drive(&drive, |d| {
+        d.trip.truck.velocity_mps = 0.0;
+        d.trip.position_mi
+    });
+    let stop = travel_center("Summit Rest Area", at);
+    live::set_stop_menu_open(false);
+    drive_and_ctx(&drive, &mut app, |driving, ctx| {
+        driving.open_poi_stop(ctx, &stop, true, None);
+    });
+    assert!(live::stop_menu_open());
+}
+
 #[test]
 fn test_a_motel_bed_is_not_five_by_two() {
     // The badge is ten hours in the bunk; a motel room is the night you
@@ -597,9 +617,11 @@ fn test_a_full_lot_still_offers_the_pumps_first() {
         rows[1].starts_with("Refuel ") || rows[1].starts_with("Fuel:"),
         "{rows:?}"
     );
-    assert_eq!(rows[2], "Drive on to the next stop");
-    assert!(rows[3].starts_with("Motel room:"), "{rows:?}");
-    assert_eq!(rows[4], "Park on the shoulder and sleep");
+    // A full lot turns away the night only: the break still fits.
+    assert_eq!(rows[2], "Take a 30-minute break");
+    assert_eq!(rows[3], "Drive on to the next stop");
+    assert!(rows[4].starts_with("Motel room:"), "{rows:?}");
+    assert_eq!(rows[5], "Park on the shoulder and sleep");
 }
 
 #[test]
@@ -658,8 +680,8 @@ fn test_shoulder_sleep_advances_ten_hours_and_resets_the_clock() {
     );
     let profile = app.ctx.profile.as_ref().expect("a career");
     assert_eq!(profile.hos.driving_min, 0.0);
-    // Poor rest: the shoulder floor, never fully fresh.
-    assert_eq!(profile.fatigue, hos::FATIGUE_SHOULDER_FLOOR);
+    // Poor rest: 5 points an hour off 90, never below the shoulder floor.
+    assert_eq!(profile.fatigue, 40.0);
     assert!(
         last(&app).contains("You sleep poorly on the shoulder"),
         "{}",

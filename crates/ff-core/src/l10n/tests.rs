@@ -1,5 +1,8 @@
 use super::*;
 
+mod careers;
+mod shipped;
+
 const PO: &str = r#"
 msgid ""
 msgstr ""
@@ -59,6 +62,9 @@ msgstr "Nueces. Las vendemos. Próxima salida."
 
 msgid "Billboard"
 msgstr "Valla"
+
+msgid "Paper section"
+msgstr "Sección del periódico"
 
 msgid "Multi"
 "line."
@@ -158,6 +164,29 @@ fn unknown_lines_pass_through_and_are_logged() {
     assert_eq!(logged, "Nothing here.\n");
 }
 
+/// The newspaper's lines come from the site in English: kept as they are,
+/// with or without the final full stop a menu row adds, and never logged as
+/// a miss. Emptying the set translates them again.
+#[test]
+fn lines_kept_verbatim_are_spoken_as_they_arrive() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("misses.txt");
+    let tr = spanish().log_misses_to(path.clone());
+    assert_eq!(tr.translate("Paper section"), "Sección del periódico");
+    tr.keep_verbatim(["Paper section".to_string(), "Paper line kept.".to_string()]);
+    assert_eq!(tr.translate("Paper section."), "Paper section.");
+    assert_eq!(tr.translate("Paper line kept."), "Paper line kept.");
+    assert_eq!(
+        tr.translate("Paper line kept. 3 of 9."),
+        "Paper line kept. 3 de 9."
+    );
+    tr.keep_verbatim(Vec::new());
+    assert_eq!(tr.translate("Paper section"), "Sección del periódico");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .is_empty());
+}
+
 #[test]
 fn non_ascii_text_survives_splitting() {
     let tr = Translator::new(
@@ -243,6 +272,31 @@ fn a_known_passage_inside_a_longer_line_translates_whole() {
     assert_eq!(
         tr.translate("Billboard: Nuts. We sell them. Next exit. It is 3:15 PM."),
         "Valla: Nueces. Las vendemos. Próxima salida. Son las 3:15 PM."
+    );
+}
+
+#[test]
+fn joined_help_passages_with_trailing_spaces_translate_whole() {
+    let catalog = Catalog::from_po(
+        "es",
+        r#"
+msgid "Swipe up to accelerate. Lift to coast. "
+msgstr "Desliza hacia arriba para acelerar. Levanta el dedo para ir por inercia. "
+
+msgid "Tap twice to exit. Hold to sound the horn. "
+msgstr "Toca dos veces para salir. Mantén pulsado para tocar la bocina. "
+
+msgid "Press F1 for help."
+msgstr "Pulsa F1 para obtener ayuda."
+"#,
+    )
+    .expect("parses");
+    let tr = Translator::new(catalog);
+    assert_eq!(
+        tr.translate(
+            "Swipe up to accelerate. Lift to coast. Tap twice to exit. Hold to sound the horn. Press F1 for help.",
+        ),
+        "Desliza hacia arriba para acelerar. Levanta el dedo para ir por inercia. Toca dos veces para salir. Mantén pulsado para tocar la bocina. Pulsa F1 para obtener ayuda."
     );
 }
 
@@ -758,298 +812,6 @@ msgstr "vence mañana"
     );
 }
 
-/// The shipped Spanish catalog, as a player gets it.
-fn shipped_spanish() -> Translator {
-    let po = include_str!("../../../../lang/es.po");
-    Translator::new(Catalog::from_po("es", po).expect("lang/es.po parses"))
-}
-
-/// The shipped Simplified Chinese catalog, as a player gets it.
-fn shipped_chinese() -> Translator {
-    let po = include_str!("../../../../lang/zh_CN.po");
-    Translator::new(Catalog::from_po("zh_CN", po).expect("lang/zh_CN.po parses"))
-}
-
-#[test]
-fn shipped_chinese_translates_dynamic_online_driver_rows() {
-    let tr = shipped_chinese();
-    assert_eq!(
-        tr.translate(
-            "Alayna Mayfield. Driving: Memphis, Tennessee to Rochester, Minnesota. grain, 5% there, short-haul stubnose. updated 2 minutes ago."
-        ),
-        "Alayna Mayfield. 正在驾驶：从Memphis, Tennessee前往Rochester, Minnesota。谷物，已行驶5%，短途平头车。2分钟前更新。"
-    );
-    assert_eq!(
-        tr.translate(
-            "Alex Bustos. Driving: Phoenix, Arizona to Buckeye, Arizona. general freight, 20% there, standard rig, listening to KGOL, Cruisin' Gold 105.9. updated just now."
-        ),
-        "Alex Bustos. 正在驾驶：从Phoenix, Arizona前往Buckeye, Arizona。普通货物，已行驶20%，标准卡车，正在收听KGOL, Cruisin' Gold 105.9。刚刚更新。"
-    );
-}
-
-#[test]
-fn shipped_chinese_translates_dynamic_region_and_training_rows() {
-    let tr = shipped_chinese();
-    assert_eq!(
-        tr.translate("California (44 cities). 3 of 16."),
-        "California（44个城市）。第 3 项，共 16 项。"
-    );
-    assert_eq!(
-        tr.translate(
-            "Refrigerated certificate course: 900 dollars, carrier-sponsored free at level 2. 2 of 11."
-        ),
-        "冷藏培训证书课程：900美元，2级时承运商免费资助。第 2 项，共 11 项。"
-    );
-    assert_eq!(
-        tr.translate(
-            "Hazmat endorsement course: 185 dollars, background check clears in about 30 days. 8 of 11."
-        ),
-        "危险品驾照签注课程：185美元，背景调查大约30天后通过。第 8 项，共 11 项。"
-    );
-}
-
-#[test]
-fn shipped_chinese_translates_dispatch_pickup_and_driving_lines() {
-    let tr = shipped_chinese();
-    assert_eq!(
-        tr.translate(
-            "Needs an extra rest on this shift's hours. Hours of service: 11 hours of driving left, 5.2 hours left in the duty window. Split rest started: 7 more hours in the sleeper finish it. Enter again to accept."
-        ),
-        "按本次轮班的工时计算，需要额外休息。驾驶工时：剩余驾驶时间11小时，14小时当班时段剩余5.2小时。卧铺分段休息尚未配对：还需在卧铺休息7小时。再次按Enter接受。"
-    );
-    assert_eq!(
-        tr.translate("Loaded and sealed for Valencia, California."),
-        "已装货并封好，运往Valencia, California。"
-    );
-    assert_eq!(
-        tr.translate("Dry van 9195 checks out."),
-        "厢式挂车9195检查无异常。"
-    );
-    assert_eq!(
-        tr.translate(
-            "On I-10 toward Indio, California. Next stop in 1 mile: travel center ahead at exit 239. Automatic transmission."
-        ),
-        "在 I-10 上朝向 Indio, California。前方1英里是下一个停靠点：前方239号出口处的卡车服务区。自动变速箱。"
-    );
-}
-
-#[test]
-fn shipped_spanish_says_every_eld_status_whole() {
-    // The ELD app speaks the summary after "ELD: " and the Driver Hours
-    // row after "Hours: "; both wrappers drop the summary's last stop. A
-    // loose "{driven} driving" once took the stopped line and left
-    // "ELD status en duty not de conducción".
-    let tr = shipped_spanish();
-    let hours = "Hours of service: 11 hours of driving left, 30-minute break due in 8 hours, \
-                 14 hours left in the duty window";
-    let spanish_hours = "Horas de servicio: quedan 11 horas de conducción, la pausa de 30 minutos \
-                         toca en 8 horas y quedan 14 horas de la ventana de 14 horas";
-    for (status, spoken) in [
-        ("driving", "conduciendo"),
-        ("on duty not driving", "en servicio sin conducir"),
-        ("off duty", "fuera de servicio"),
-        ("sleeper berth", "litera"),
-    ] {
-        assert_eq!(
-            tr.translate(&format!("ELD: ELD status {status}. {hours}. 1 of 4.")),
-            format!("Estado del ELD: {spoken}. {spanish_hours}. 1 de 4."),
-            "{status}"
-        );
-        assert_eq!(
-            tr.translate(&format!("Hours: ELD status {status}. {hours}. 10 of 12.")),
-            format!("Horas: Estado del ELD: {spoken}. {spanish_hours}. 10 de 12."),
-            "{status}"
-        );
-    }
-}
-
-#[test]
-fn shipped_spanish_keeps_a_template_hole_to_one_sentence() {
-    // "{pct} percent {direction} ahead{length}. {advice}" once took most of
-    // the F1 help as its percent and left two help sentences English.
-    let tr = shipped_spanish();
-    assert_eq!(
-        tr.translate(
-            "Page Down tunes to the next station, Page Up to the previous; semicolon and \
-             apostrophe do the same. Control with the tuning keys jumps a category; Shift \
-             changes the radio volume in 10 percent steps, on or off. S posted speed limit. \
-             G the grade under the wheels, whether the truck is holding it, and the next \
-             grade ahead. Tab status menu."
-        ),
-        "Page Down sintoniza la emisora siguiente y Page Up la anterior; punto y coma y \
-         apóstrofo hacen lo mismo. Control con las teclas de sintonía salta de categoría; \
-         Mayúsculas cambia el volumen de la radio de 10 en 10 por ciento, o la enciende o \
-         apaga. S el límite de velocidad señalizado. G la pendiente bajo las ruedas, si el \
-         camión la está aguantando, y la próxima pendiente. Tab el menú de estado."
-    );
-}
-
-#[test]
-fn shipped_spanish_says_a_yard_once_and_joins_de_el() {
-    let tr = shipped_spanish();
-    assert_eq!(
-        tr.translate("company yard: Chicago Company Yard in Chicago. 5,000 dollars."),
-        "patio de la empresa: Chicago Company Yard en Chicago. 5.000 dólares."
-    );
-    assert_eq!(
-        tr.translate(
-            "Dropping and hooking took 25 minutes. Hooked to dry van 3890, in good shape."
-        ),
-        "El intercambio de remolque llevó 25 minutos. Enganchado a furgón seco 3890, en buen \
-         estado."
-    );
-    assert_eq!(
-        tr.translate(
-            "On I-94 toward Kenosha, Wisconsin. Next stop in 1 mile: travel center ahead at exit 50B."
-        ),
-        "En I-94 hacia Kenosha, Wisconsin. Próxima parada en 1 milla: área de servicio más \
-         adelante en la salida 50B."
-    );
-}
-
-#[test]
-fn shipped_spanish_says_places_board_rows_and_regions_whole() {
-    // Facility kinds and "in {town}" in Spanish with the names kept; the
-    // market watch, the assigned job row, the region count and the terrain
-    // as whole Spanish sentences.
-    let tr = shipped_spanish();
-    for (english, spanish) in [
-        ("Pulling into freight terminal Bemidji Company Yard in Bemidji.", "Entrando en terminal de carga Bemidji Company Yard en Bemidji."),
-        ("Loaded for freight terminal Macon Terminal in Macon.", "Cargado para terminal de carga Macon Terminal en Macon."),
-        ("Dispatch routed you to Kenosha, Wisconsin.", "Despacho te envió a Kenosha, Wisconsin."),
-        ("Market watch: automotive tight, farm inputs tight, lumber paper loose, steel loose.", "Vistazo al mercado: automoción al alza, insumos agrícolas al alza, madera y papel a la baja, acero a la baja."),
-        ("16 tons of general freight from Chicago, Illinois to Fargo, North Dakota. 62 miles, deadline 3 hours. Pays 332 dollars.", "16 toneladas de carga general de Chicago, Illinois a Fargo, North Dakota. 62 millas, plazo 3 horas. Paga 332 dólares."),
-        ("16 tons of general freight from Chicago, Illinois to Kenosha, Wisconsin. 62 miles, deadline 12 hours with a 10-hour rest. Pays 332 dollars.", "16 toneladas de carga general de Chicago, Illinois a Kenosha, Wisconsin. 62 millas, plazo 12 horas con un descanso de 10 horas. Paga 332 dólares."),
-        (
-            "Accepted. 1.1 miles empty to Chicago Parcel Hub.",
-            "Aceptada. 1,1 millas en vacío hasta Chicago Parcel Hub.",
-        ),
-        (
-            "Pulling into port Port of Tacoma in Tacoma, Washington.",
-            "Entrando en puerto Port of Tacoma en Tacoma, Washington.",
-        ),
-        (
-            "Loaded for warehouse Acme Storage in Reno, Nevada.",
-            "Cargado para almacén Acme Storage en Reno, Nevada.",
-        ),
-        (
-            "On I-5 toward Portland, Oregon. One lane your side. Current grade 0.1 percent downhill, terrain hills.",
-            "En I-5 hacia Portland, Oregon. Un carril en tu sentido. Pendiente actual 0,1 por ciento de bajada, terreno de colinas.",
-        ),
-        (
-            "On I-5 toward Portland, Oregon. Divided, one lane your side.",
-            "En I-5 hacia Portland, Oregon. Con calzadas separadas, un carril en tu sentido.",
-        ),
-        (
-            "Down to two lanes your side. Road widens to three lanes your side.",
-            "Se reduce a dos carriles en tu sentido. La carretera se ensancha a tres carriles en tu sentido.",
-        ),
-        ("Great Lakes (29 cities). 8 of 16.", "Great Lakes (29 ciudades). 8 de 16."),
-        ("Current grade 2.0 percent downhill, terrain hills.", "Pendiente actual 2,0 por ciento de bajada, terreno de colinas."),
-        ("You have 5,000 dollars. First-day objective: open the dispatch board and accept your assigned trainer-recommended load.", "Tienes 5.000 dólares. Objetivo del primer día: abre el tablón de trabajos y acepta la carga asignada que recomienda el instructor."),
-    ] {
-        assert_eq!(tr.translate(english), spanish);
-    }
-}
-
-#[test]
-fn shipped_spanish_dispatch_trust_bands_agree_in_gender() {
-    // "full" alone is "completo" for lane assist; trust lines must not use it.
-    // Whole per-band openings keep feminine agreement with "confianza".
-    use crate::models::enforcement::{
-        dispatch_trust_line_with_display, trust_text_with_display, TRUST_FULL, TRUST_GUARDED,
-        TRUST_LAST_CHANCE, TRUST_POOR,
-    };
-    use crate::models::solvency::test_profile::FakeProfile;
-    use crate::settings::ScoreDisplay;
-
-    let tr = shipped_spanish();
-    assert_eq!(tr.translate("full"), "completo");
-
-    let bands = [
-        (100.0, TRUST_FULL, "completa"),
-        (35.0, TRUST_GUARDED, "con reservas"),
-        (22.0, TRUST_POOR, "baja"),
-        (10.0, TRUST_LAST_CHANCE, "última oportunidad"),
-    ];
-    for (rep, band, spanish_band) in bands {
-        assert_eq!(crate::models::enforcement::trust_band(rep), band);
-        for mode in [
-            ScoreDisplay::Both,
-            ScoreDisplay::Percent,
-            ScoreDisplay::Description,
-        ] {
-            let mut profile = FakeProfile::new();
-            profile.reputation = rep;
-            let line = dispatch_trust_line_with_display(&profile, mode);
-            let spoken = tr.translate(&line);
-            assert!(
-                spoken.contains(&format!("Confianza de despacho: {spanish_band}")),
-                "mode={mode:?} band={band} english={line:?} spanish={spoken:?}"
-            );
-            assert!(
-                !spoken.contains("Confianza de despacho: completo"),
-                "mode={mode:?} band={band} kept masculine completo: {spoken:?}"
-            );
-            if mode != ScoreDisplay::Description {
-                let head = trust_text_with_display(rep, mode);
-                let head_es = tr.translate(&head);
-                assert!(
-                    head_es.contains(&format!("Confianza de despacho: {spanish_band}")),
-                    "trust_text mode={mode:?} band={band} english={head:?} spanish={head_es:?}"
-                );
-            }
-        }
-    }
-
-    // Debt hold: service is full, money sets the band. No reputation number.
-    let mut debt = FakeProfile::new();
-    debt.reputation = 85.0;
-    debt.money = -5_000.0;
-    for mode in [
-        ScoreDisplay::Both,
-        ScoreDisplay::Percent,
-        ScoreDisplay::Description,
-    ] {
-        let line = dispatch_trust_line_with_display(&debt, mode);
-        assert!(!line.contains("out of 100"), "{line}");
-        let spoken = tr.translate(&line);
-        let band = crate::models::enforcement::standing_band(&debt);
-        let spanish_band = match band {
-            TRUST_GUARDED => "con reservas",
-            TRUST_POOR => "baja",
-            TRUST_LAST_CHANCE => "última oportunidad",
-            other => panic!("debt should hold the band below full, got {other}"),
-        };
-        assert!(
-            spoken.contains(&format!("Confianza de despacho: {spanish_band}")),
-            "debt hold mode={mode:?} band={band} english={line:?} spanish={spoken:?}"
-        );
-        assert!(
-            !spoken.contains("Confianza de despacho: completo"),
-            "debt hold kept masculino completo: {spoken:?}"
-        );
-        assert!(
-            spoken.contains("debes") || spoken.contains("Debes") || spoken.contains("5.000"),
-            "debt hold should name the debt: {spoken:?}"
-        );
-    }
-
-    for (band, spanish_band) in [
-        ("guarded", "con reservas"),
-        ("poor", "baja"),
-        ("last chance", "última oportunidad"),
-    ] {
-        let clause = crate::models::career::xp_rate_clause(band);
-        let spoken = tr.translate(&clause);
-        assert!(
-            spoken.contains(spanish_band),
-            "xp clause band={band} english={clause:?} spanish={spoken:?}"
-        );
-        assert!(!spoken.contains("completo"), "{spoken}");
-    }
-}
-
 #[test]
 fn every_facility_kind_and_market_class_has_its_phrases() {
     // lang/extra.pot carries a whole phrase per facility kind and per
@@ -1099,31 +861,4 @@ fn a_long_line_of_commas_is_matched_without_retrying_every_cut() {
     assert_eq!(caps["d"], "Left");
     assert_eq!(caps["e"], "");
     assert_eq!(caps["f"], "Right");
-}
-
-/// The shipped Polish catalog, as a player gets it.
-fn shipped_polish() -> Translator {
-    let po = include_str!("../../../../lang/pl.po");
-    Translator::new(Catalog::from_po("pl", po).expect("lang/pl.po parses"))
-}
-
-#[test]
-fn shipped_polish_says_a_numbered_job_whole() {
-    // "Job 2 of 7: " leads into the load sentence; the clause split broke
-    // that sentence at the commas inside its place names, so the whole
-    // sentence stayed English (issue 549).
-    let tr = shipped_polish();
-    let out = tr.translate(
-        "Job 2 of 7: 19 tons of general freight from Pendleton, Oregon to Boise, Idaho. 364 miles, \
-         deadline 6 hours. Pays 1,204 dollars.",
-    );
-    assert!(out.starts_with("Zlecenie 2 z 7: "), "{out}");
-    assert!(!out.contains(" tons of "), "{out}");
-    let out = tr.translate(
-        "Recommended dispatch, senior company lane: Job 1 of 7: 13 tons of refrigerated goods from \
-         Pendleton, Oregon to Spokane, Washington. 332 miles, deadline 6 hours. Pays 1,090 \
-         dollars.",
-    );
-    assert!(out.contains("Zlecenie 1 z 7: "), "{out}");
-    assert!(!out.contains(" tons of "), "{out}");
 }

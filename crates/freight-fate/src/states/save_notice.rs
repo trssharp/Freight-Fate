@@ -44,6 +44,11 @@ impl Default for SaveModifiedNoticeState {
 }
 
 impl Menu for SaveModifiedNoticeState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -53,13 +58,23 @@ impl Menu for SaveModifiedNoticeState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let text = format!(
-            "This save was changed outside the game, or copied from another \
-             computer, so it is marked as modified. Your career still works on \
-             this computer, but profile sharing may not accept a modified \
-             profile. {}",
-            self.current_text(ctx)
-        );
+        let text = if crate::device::phone() {
+            format!(
+                "This save was changed outside the game, or copied from another \
+                 device, so it is marked as modified. Your career still works on \
+                 this device, but profile sharing may not accept a modified \
+                 profile. {}",
+                self.current_text(ctx)
+            )
+        } else {
+            format!(
+                "This save was changed outside the game, or copied from another \
+                 computer, so it is marked as modified. Your career still works on \
+                 this computer, but profile sharing may not accept a modified \
+                 profile. {}",
+                self.current_text(ctx)
+            )
+        };
         ctx.say(&text);
     }
 
@@ -104,6 +119,11 @@ impl LegacyCareerNoticeState {
 }
 
 impl Menu for LegacyCareerNoticeState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -113,15 +133,27 @@ impl Menu for LegacyCareerNoticeState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let text = format!(
-            "{} was made in an earlier version of Freight Fate. Version 1.9 \
-             rebalances the whole career, from pay to trucks to levels, so \
-             every driver starts fresh. Nothing was lost: the save is still \
-             on this computer, untouched, and it still works in Freight Fate \
-             1.8. {}",
-            self.driver_name,
-            self.current_text(ctx)
-        );
+        // There was never a 1.8 on a phone to go back to.
+        let text = if crate::device::phone() {
+            format!(
+                "{} was made in an earlier version of Freight Fate. Version 1.9 \
+                 rebalances the whole career, from pay to trucks to levels, so \
+                 every driver starts fresh. Nothing was lost: the save is still \
+                 on this device, untouched. {}",
+                self.driver_name,
+                self.current_text(ctx)
+            )
+        } else {
+            format!(
+                "{} was made in an earlier version of Freight Fate. Version 1.9 \
+                 rebalances the whole career, from pay to trucks to levels, so \
+                 every driver starts fresh. Nothing was lost: the save is still \
+                 on this computer, untouched, and it still works in Freight Fate \
+                 1.8. {}",
+                self.driver_name,
+                self.current_text(ctx)
+            )
+        };
         ctx.say(&text);
     }
 
@@ -138,6 +170,65 @@ impl Menu for LegacyCareerNoticeState {
 }
 
 impl_state_for_menu!(LegacyCareerNoticeState);
+
+pub fn newer_career_notice(name: &str, line: &str) -> String {
+    format!(
+        "{name} was made in Freight Fate {line}. This version cannot continue it. \
+         Nothing was lost: the save is untouched and still works in Freight Fate {line}."
+    )
+}
+
+pub struct NewerCareerNoticeState {
+    menu: MenuCore<Self>,
+    driver_name: String,
+    line: String,
+}
+
+impl NewerCareerNoticeState {
+    pub fn new(driver_name: &str, line: &str) -> Self {
+        Self {
+            menu: MenuCore::new("Career from a newer version")
+                .with_intro_help("Escape goes back to the career list."),
+            driver_name: driver_name.to_string(),
+            line: line.to_string(),
+        }
+    }
+}
+
+impl Menu for NewerCareerNoticeState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
+    fn menu(&self) -> &MenuCore<Self> {
+        &self.menu
+    }
+    fn menu_mut(&mut self) -> &mut MenuCore<Self> {
+        &mut self.menu
+    }
+    fn announce_entry(&mut self, ctx: &mut GameContext) {
+        ctx.say(&format!(
+            "{} {}",
+            newer_career_notice(&self.driver_name, &self.line),
+            self.current_text(ctx)
+        ));
+    }
+    fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
+        vec![
+            MenuItem::new("Start a new career", |_s: &mut Self, ctx| {
+                ctx.replace_state(NameEntryState::new());
+            })
+            .help("Start fresh with a different driver name."),
+            MenuItem::new("Back to the career list", |s: &mut Self, ctx| {
+                s.go_back(ctx)
+            })
+            .help("Back to the saved careers, nothing changed."),
+        ]
+    }
+}
+
+impl_state_for_menu!(NewerCareerNoticeState);
 
 /// A career that predates the enforcement record, told where it stands.
 ///
@@ -175,6 +266,11 @@ impl Default for DrivingRecordNoticeState {
 }
 
 impl Menu for DrivingRecordNoticeState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -194,7 +290,7 @@ impl Menu for DrivingRecordNoticeState {
         let text = format!(
             "Freight Fate now keeps a driving record for your career: \
              citations, serious violations, and whether your CDL is clear. \
-             Two serious violations in 180 days suspend it; running from a \
+             Two serious violations in 180 days suspend it. Running from a \
              police stop is a major offense that disqualifies it for a year. \
              Reputation also decides how much freight dispatch shows you and \
              how much choice you get. Nothing was reset or taken. {standing} \
@@ -247,6 +343,11 @@ impl Default for SaveMigrationNoticeState {
 }
 
 impl Menu for SaveMigrationNoticeState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -260,7 +361,7 @@ impl Menu for SaveMigrationNoticeState {
             "Save file updated. This career was converted from an older \
              version: every truck you own now keeps its own fuel, damage, tire \
              wear, and road grime. The truck you were driving keeps its \
-             condition; your other trucks start fueled and fresh. The updated \
+             condition. Your other trucks start fueled and fresh. The updated \
              save no longer opens in older versions of the game. {}",
             self.current_text(ctx)
         );

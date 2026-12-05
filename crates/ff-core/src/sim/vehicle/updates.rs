@@ -3,11 +3,13 @@
 
 use std::f64::consts::PI;
 
+use crate::sim::transmission::NEUTRAL;
+
 use super::{
     TruckState, AMBIENT_C, BRAKE_COOL_BASE_PER_S, BRAKE_COOL_SPEED_PER_S, BRAKE_WEAR_HOT_MULT,
     BRAKE_WEAR_PCT_PER_MJ, CARGO_BRAKE_PCT_PER_G_S, CARGO_CORNER_PCT_PER_G_S, CARGO_HARD_BRAKE_G,
-    CHAIN_SAFE_MPH, CHAIN_SNAP_DAMAGE_PCT, CHAIN_WEAR_BARE_MULT, CHAIN_WEAR_OVERSPEED_MULT,
-    CHAIN_WEAR_PCT_PER_MILE, CRUISE_MPG, ENGINE_MOTORING_DRAG_FRACTION,
+    CHAIN_BARE_GRACE_MI, CHAIN_OVERSPEED_MPH, CHAIN_SNAP_DAMAGE_PCT, CHAIN_WEAR_BARE_MULT,
+    CHAIN_WEAR_OVERSPEED_MULT, CHAIN_WEAR_PCT_PER_MILE, CRUISE_MPG, ENGINE_MOTORING_DRAG_FRACTION,
     ENGINE_ROTATING_INERTIA_KG_M2, ENGINE_WEAR_FUEL_PENALTY, ENGINE_WEAR_LUG_PCT_PER_S,
     ENGINE_WEAR_OVER_REV_PCT_PER_S, ENGINE_WEAR_PCT_PER_H_FULL_LOAD, ENGINE_WEAR_PCT_PER_H_IDLE, G,
     LUG_RPM_FRACTION, LUG_THROTTLE, MAX_REVERSE_MPS, OVER_REV_RPM_MULT, ROAD_OVERSPEED_RPM_MULT,
@@ -148,11 +150,16 @@ impl TruckState {
                 }
                 // Launch regime: in a low gear the clutch slips and the engine
                 // holds idle-or-better. In a high gear the engine lugs.
-                let gear = tr.gear;
                 let automatic = tr.automatic;
-                if gear >= 4 && road_rpm < s.idle_rpm * 0.5 {
+                if self.lugging_in_tall_gear() {
                     let braking = self.brake > 0.01 || self.emergency_brake;
-                    if !automatic {
+                    if !automatic && self.lug_to_neutral {
+                        // On touch one finger is the truck, so every brake
+                        // lift would stall here: take neutral at the same
+                        // moment every time, brake or no brake.
+                        self.transmission.request_gear(NEUTRAL);
+                        self.took_lug_neutral = true;
+                    } else if !automatic {
                         // Braking to a stop in a tall gear holds idle rather
                         // than stalling, so a manual driver can gear down and
                         // brake for traffic at once (owner ruling,
@@ -183,6 +190,34 @@ impl TruckState {
             let target = floor.max(s.idle_rpm + (s.max_rpm - s.idle_rpm) * self.throttle);
             self.rpm += (target - self.rpm) * (4.0 * dt).min(1.0);
         }
+    }
+
+    /// The engine is coupled in fourth or taller with the road turning it
+    /// under half of idle: where a manual stalls once the brake is off, and
+    /// an automatic kicks down, or a touch driver's manual takes neutral
+    /// ([`Self::lug_to_neutral`]). The parking brake holding a standing
+    /// truck is not this; the engine free-revs there.
+    pub fn lugging_in_tall_gear(&self) -> bool {
+        let s = &self.specs;
+        let tr = &self.transmission;
+        if !self.engine_on || tr.in_neutral() || tr.gear < 4 {
+            return false;
+        }
+        let ratio = tr.ratio_for(tr.gear);
+        if ratio == 0.0 || tr.clutch > 0.5 || tr.shifting() {
+            return false;
+        }
+        if self.parking_brake && self.velocity_mps.abs() < 0.1 {
+            return false;
+        }
+        let wheel_rps = self.velocity_mps.abs() / (2.0 * PI * s.wheel_radius_m);
+        wheel_rps * 60.0 * ratio.abs() < s.idle_rpm * 0.5
+    }
+
+    /// Whether a step took neutral for [`Self::lug_to_neutral`] since the
+    /// last ask; asking clears it.
+    pub fn take_lug_neutral(&mut self) -> bool {
+        std::mem::take(&mut self.took_lug_neutral)
     }
 
     pub fn stall(&mut self) {
@@ -322,24 +357,29 @@ impl TruckState {
         }
         self.tire_wear_pct = (self.tire_wear_pct + tire * self.tire_wear_buff_mult).min(100.0);
 
-        // Chains wear by the mile, brutally faster on bare pavement or past
-        // chain speed. A set ground to nothing lets a cross chain go: the
-        // links flail into the fender and the whole set is scrap.
+        // Chains wear by the mile, brutally faster on bare pavement past its
+        // grace or over chain speed. A set ground to nothing lets a cross
+        // chain go: the links flail into the fender and the whole set is
+        // scrap. The bare stretch is counted in road miles (`sim_dt`, the
+        // same compressed clock the route advances on) and starts again on
+        // snow or ice or with the chains off.
+        let bare = self.surface != "snow" && self.surface != "ice";
+        if self.chains_on && bare {
+            self.chain_bare_mi += speed * sim_dt / 1609.344;
+        } else {
+            self.chain_bare_mi = 0.0;
+        }
         if self.chains_on && speed > 0.01 {
-            let mut rate = CHAIN_WEAR_PCT_PER_MILE;
-            if self.surface != "snow" && self.surface != "ice" && !self.chain_control_road {
-                rate *= CHAIN_WEAR_BARE_MULT;
-            }
-            if self.speed_mph() > CHAIN_SAFE_MPH {
-                rate *= CHAIN_WEAR_OVERSPEED_MULT;
-            }
-            self.chain_wear_pct =
-                (self.chain_wear_pct + rate * speed * sim_dt / 1609.344).min(100.0);
+            self.chain_wear_pct = (self.chain_wear_pct
+                + chain_wear_pct_per_mile(self.chain_bare_mi, self.speed_mph()) * speed * sim_dt
+                    / 1609.344)
+                .min(100.0);
             if self.chain_wear_pct >= 100.0 {
                 self.chains_on = false;
+                self.chain_bare_mi = 0.0;
                 self.chains_just_snapped = true;
                 // Grinding a set to destruction on bare pavement is a choice.
-                self.add_damage(CHAIN_SNAP_DAMAGE_PCT, true);
+                self.add_damage_from(CHAIN_SNAP_DAMAGE_PCT, true, "chains worn through");
             }
         }
 
@@ -361,7 +401,7 @@ impl TruckState {
         // threshold the truck has gone.
         if self.speed_mph() > RUNAWAY_SPEED_MPH {
             let over = (self.speed_mph() - RUNAWAY_SPEED_MPH) / 10.0;
-            self.add_damage(RUNAWAY_DAMAGE_PCT_PER_S * over * dt, true);
+            self.add_damage_from(RUNAWAY_DAMAGE_PCT_PER_S * over * dt, true, "a runaway");
         }
 
         if self.engine_on {
@@ -418,4 +458,19 @@ impl TruckState {
             self.add_cargo_damage(rate * self.cargo_fragility * dt);
         }
     }
+}
+
+/// Chain wear in percent of a set per mile: the base rate, times the bare
+/// rate once a bare stretch has run past its grace (`CHAIN_BARE_GRACE_MI`),
+/// times the overspeed rate over `CHAIN_OVERSPEED_MPH`. `bare_mi` is 0 on
+/// snow or ice.
+pub fn chain_wear_pct_per_mile(bare_mi: f64, mph: f64) -> f64 {
+    let mut rate = CHAIN_WEAR_PCT_PER_MILE;
+    if bare_mi > CHAIN_BARE_GRACE_MI {
+        rate *= CHAIN_WEAR_BARE_MULT;
+    }
+    if mph > CHAIN_OVERSPEED_MPH {
+        rate *= CHAIN_WEAR_OVERSPEED_MULT;
+    }
+    rate
 }

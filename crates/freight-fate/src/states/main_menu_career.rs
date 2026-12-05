@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use ff_core::data::regions::region_label;
-use ff_core::models::profile::{find_save_path, is_pre_1_9_save_file, Profile, DEFAULT_CITY};
+use ff_core::models::profile::{
+    find_save_path, is_pre_1_9_save_file, newer_career_file, Profile, DEFAULT_CITY,
+};
 use ff_core::models::start_options::{all_start_options, apply_start_option, start_option};
 
 use crate::app::{GameContext, Say};
@@ -36,7 +38,7 @@ impl CareerStartState {
     pub fn new(driver_name: &str) -> Self {
         Self {
             menu: MenuCore::new("Career start").with_intro_help(
-                "Company starts use assigned carrier equipment; the carrier pays \
+                "Company starts use assigned carrier equipment. The carrier pays \
                  fuel, repairs, insurance, and trailer support. The owner-operator \
                  start is higher risk: you own a brand-new truck and pay business \
                  costs from day one. Enter selects, Escape goes back.",
@@ -184,20 +186,19 @@ impl Menu for HomeTerminalState {
         let mut items = Vec::new();
         for region in &self.regions {
             // The region is a name; the count is words a catalog has whole.
+            // No row help: the help key reads a row without one back, which
+            // is all this help said (phone walk N6).
             let place = region_menu_name(region);
             let count = self.cities_by_region[region].len();
-            let (label, help) = if count == 1 {
-                (format!("{place} (1 city)"), format!("{place}, 1 city."))
+            let label = if count == 1 {
+                format!("{place}, 1 city")
             } else {
-                (
-                    format!("{place} ({count} cities)"),
-                    format!("{place}, {count} cities."),
-                )
+                format!("{place}, {count} cities")
             };
             let r = region.clone();
-            items.push(
-                MenuItem::new(label, move |s: &mut Self, ctx| s.pick_region(ctx, &r)).help(help),
-            );
+            items.push(MenuItem::new(label, move |s: &mut Self, ctx| {
+                s.pick_region(ctx, &r)
+            }));
         }
         items
     }
@@ -250,6 +251,16 @@ impl HomeCityState {
         // the legacy notice just promised that save stays safe on disk for
         // 1.8, and this is the only path that could break the promise.
         if let Some(same_name) = find_save_path(&name) {
+            if let Some(newer) = newer_career_file(&same_name) {
+                ctx.audio.play("ui/error");
+                ctx.say(&format!(
+                    "There is already a career named {name} from Freight Fate {}. \
+                     That save stays as it is, so this career needs a different driver name. \
+                     Escape goes back to change it.",
+                    newer.line
+                ));
+                return;
+            }
             if is_pre_1_9_save_file(&same_name) {
                 ctx.audio.play("ui/error");
                 ctx.say(&format!(

@@ -65,6 +65,8 @@ ff-core = { path = "../ff-core" }
 hearken.workspace = true
 # The self-updater (see src/updater.rs).
 hearken-update = { workspace = true, features = ["http"] }
+# Problem reports (see src/problem_reports.rs).
+hearken-report.workspace = true
 log.workspace = true
 env_logger.workspace = true
 serde.workspace = true
@@ -82,7 +84,9 @@ keyring.workspace = true
 discord-rich-presence.workspace = true
 once_cell.workspace = true
 regex.workspace = true
-sdl2 = { workspace = true, features = ["raw-window-handle"] }
+# `hidapi` is an empty feature of the sdl2 crate that turns on its Rust
+# `sensor` module (tilt steering reads the phone's accelerometer through it).
+sdl2 = { workspace = true, features = ["raw-window-handle", "hidapi"] }
 ab_glyph = { workspace = true, optional = true }
 memmap2 = { workspace = true, optional = true }
 url.workspace = true
@@ -123,6 +127,15 @@ sdl2 = { workspace = true, features = ["bundled", "static-link"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 sdl2 = { workspace = true, features = ["bundled", "static-link"] }
 raw-window-handle.workspace = true
+
+# Android compiles SDL2 from source too, but as its own libSDL2.so rather
+# than static: SDL's Java activity calls into SDL through JNI symbols, which
+# a static SDL inside the game's cdylib would hide. The APK carries
+# libSDL2.so beside libmain.so (see `crates/freight-fate-android`).
+[target.'cfg(target_os = "android")'.dependencies]
+sdl2 = { workspace = true, features = ["bundled"] }
+jni.workspace = true
+ndk-context.workspace = true
 
 [build-dependencies]
 cc = "1"

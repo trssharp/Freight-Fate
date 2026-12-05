@@ -132,6 +132,7 @@ impl DrivingState {
         self.keeper_held_reason = String::new();
         self.keeper_snub = 0.0;
         self.keeper_corner_braking = false;
+        self.keeper_follow = Default::default();
         self.keeper_droop_s = 0.0;
         self.keeper_droop_said = false;
         self.keeper_overrun_s = 0.0;
@@ -186,7 +187,27 @@ impl DrivingState {
             return;
         }
         let Some(target) = self.resume_target_mph else {
-            let key = ctx.control_name(crate::bindings::Action::Cruise);
+            // With cruise off, the gesture on Raise the cruise target sets it
+            // at this speed; touch_instruction names that gesture first.
+            if ctx.touch_hints() {
+                let line = ctx
+                    .touch_action_line(
+                        crate::bindings::Action::Cruise,
+                        crate::bindings::TouchForm::Opening,
+                        "No remembered cruise speed yet. Flick up to set one.",
+                        |touch_instruction| {
+                            format!(
+                                "No remembered cruise speed yet. {touch_instruction} to set one."
+                            )
+                        },
+                    )
+                    .unwrap_or_else(|| "No remembered cruise speed yet.".to_string());
+                ctx.say(&line);
+                return;
+            }
+            let key = ff_core::speech_text::sentence_start(
+                &ctx.control_name(crate::bindings::Action::Cruise),
+            );
             ctx.say(&format!("No remembered cruise speed yet. {key} sets one."));
             return;
         };
@@ -457,7 +478,9 @@ impl DrivingState {
             );
             return;
         }
-        let target = self.speed_control_target_mph.unwrap_or(limit);
+        let target = self
+            .speed_control_target_mph
+            .unwrap_or_else(|| self.handoff_cruise_target(limit));
         self.engage_cruise(ctx, target, true);
     }
 

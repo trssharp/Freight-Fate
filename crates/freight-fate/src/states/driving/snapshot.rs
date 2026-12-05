@@ -240,6 +240,7 @@ impl DrivingState {
         );
         out.insert("rig_buffs".to_string(), json!(self.rig_buffs));
         out.insert("stop_visit".to_string(), json!(self.stop_visit));
+        out.insert("road_tally".to_string(), json!(self.road_tally));
         out.insert("drove_automatic".to_string(), json!(self.drove_automatic));
         out.insert(
             "speed_control_armed".to_string(),
@@ -300,6 +301,9 @@ impl DrivingState {
             json!(self.record_events.clone()),
         );
         out.insert("fatigue_events".to_string(), json!(self.fatigue_events));
+        out.insert("alertness".to_string(), json!(self.alertness.key()));
+        out.insert("nod".to_string(), self.nod.to_json());
+        out.insert("rest_call".to_string(), json!(self.rest_call.key()));
         out.insert(
             "jake_zone_grace_used".to_string(),
             json!(jake_zone_grace_used),
@@ -397,6 +401,7 @@ impl DrivingState {
         normalize_job_cities(&mut job, ctx.world);
         let position_mi = f(data, "position_mi", 0.0);
         let game_minutes = f(data, "game_minutes", 0.0);
+        let duty_log_boundary_hour = profile_of(ctx).game_hours + game_minutes / 60.0;
         // fair_active_deadline is a one-time compatibility floor, but it
         // used to run on every resume: a late run could buy hours simply by
         // saving at a stop and continuing. Snapshots now carry the deadline
@@ -508,6 +513,15 @@ impl DrivingState {
         // it was at the last stop. An older save keeps the profile's value.
         state.trip.truck.chain_wear_pct =
             f(data, "chain_wear_pct", state.trip.truck.chain_wear_pct);
+        // The chain states are rebuilt from what the save already holds:
+        // the chains on or not, and the road under them now.
+        state.trip.chain_control = ff_core::sim::chain_control::ChainControl::from_reading(
+            state.trip.chain_road_reading(),
+        );
+        state.chain_set = ff_core::sim::chain_control::ChainSet::from_truck(
+            state.trip.truck.chains_on,
+            ff_core::sim::chain_control::snow_or_ice(state.trip.weather.effects().surface),
+        );
         state.trailer_refused = b(data, "trailer_refused", false);
         state.trailer_repaired = b(data, "trailer_repaired", false);
         state.rig_buffs = data
@@ -521,6 +535,16 @@ impl DrivingState {
             .cloned()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
+        // A snapshot from before the tally starts counting inspections here.
+        let mut road_tally: ff_core::sim::road_tally::RoadTally = data
+            .get("road_tally")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        road_tally.inspections_before.get_or_insert_with(|| {
+            crate::states::driving_updates::road_tally::career_inspections(ctx)
+        });
+        state.road_tally = road_tally;
         state.drove_automatic = b(data, "drove_automatic", false);
         // A team load resumes with the player at the wheel.
         state.team = data
@@ -640,6 +664,32 @@ impl DrivingState {
         state.failure_to_stop_count = i(data, "failure_to_stop_count", 0);
         state.record_events = strings(data, "record_events");
         state.fatigue_events = i(data, "fatigue_events", 0);
+        // The band as the road last cued it, so a resume does not replay a
+        // cue; a save from before the band was kept rebuilds it from the
+        // number, silently.
+        let fatigue = profile_of(ctx).fatigue;
+        state.alertness = data
+            .get("alertness")
+            .and_then(Value::as_str)
+            .and_then(Alertness::from_key)
+            .unwrap_or_else(|| Alertness::from_fatigue(fatigue));
+        // The nod-off's count and misses carry over. A trip saved with a
+        // nod's window open comes back awake with that nod staged, so it
+        // opens again with its warning instead of a window already run down.
+        state.nod = data
+            .get("nod")
+            .and_then(NodState::from_json)
+            .unwrap_or_default();
+        if state.nod.demands_driver() {
+            state.nod.nod = Nod::default();
+            state.nod_staged = true;
+        }
+        // A load whose rest call is spent stays at its base rate on resume.
+        state.rest_call = data
+            .get("rest_call")
+            .and_then(Value::as_str)
+            .and_then(RestCall::from_key)
+            .unwrap_or_default();
         state.jake_zone_grace_used = strings(data, "jake_zone_grace_used").into_iter().collect();
         state.restore_pull_over(data.get("pull_over"));
         state.jake_zone_fines = i(data, "jake_zone_fines", 0);
@@ -648,6 +698,9 @@ impl DrivingState {
         state.turn_miss_count = i(data, "turn_miss_count", 0);
         state.lane.offset = f(data, "lane_offset", 0.0);
         state.lane.lane = i(data, "lane_index", 0).max(0);
+        profile_mut_of(ctx)
+            .duty_log
+            .truncate_after(duty_log_boundary_hour);
         Some(state)
     }
 }

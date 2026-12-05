@@ -325,8 +325,20 @@ impl State for SchoolDrivingState {
         self.drive.handle_event(ctx, event);
     }
 
+    fn touch_mode(&self) -> crate::touch::TouchMode {
+        self.drive.touch_mode()
+    }
+
     fn handle_gesture(&mut self, ctx: &mut GameContext, gesture: Gesture) -> bool {
         self.drive.handle_gesture(ctx, gesture)
+    }
+
+    fn touch_controls_released(
+        &mut self,
+        ctx: &mut GameContext,
+        released: &[ff_core::touch_holds::HeldControl],
+    ) {
+        self.drive.touch_controls_released(ctx, released);
     }
 
     fn handle_controller(&mut self, ctx: &mut GameContext, event: &InputEvent) {
@@ -335,6 +347,10 @@ impl State for SchoolDrivingState {
 
     fn on_controller_disconnect(&mut self, ctx: &mut GameContext) {
         self.drive.on_controller_disconnect(ctx);
+    }
+
+    fn on_app_leaving(&mut self, ctx: &mut GameContext) {
+        self.drive.on_app_leaving(ctx);
     }
 
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {
@@ -349,7 +365,7 @@ impl State for SchoolDrivingState {
         self.drive.presence(ctx)
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         self.drive.online_presence(ctx)
     }
 

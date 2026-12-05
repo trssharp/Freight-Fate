@@ -2,6 +2,7 @@
 //! choice, and delete (the `CloudSlotState` half of
 //! `freight_fate/states/cloud_save_states.py`, split out for length).
 
+use crate::states::base::default_go_back;
 use std::path::PathBuf;
 
 use ff_core::models::profile::{find_save_path, is_pre_1_9_save, LoadError, Profile};
@@ -10,12 +11,12 @@ use serde_json::{Map, Value};
 use crate::app::{GameContext, SharedState};
 use crate::cloud_saves::{
     self, eviction_status, rejection_status, save_slot_name, DownloadError, RestoreError,
-    RestoreHooks, AUTH_HELP,
+    RestoreHooks, AUTH_HELP, STALE_BACKUP_STATUS,
 };
 use crate::impl_state_for_menu;
 use crate::states::base::{Label, Menu, MenuCore, MenuItem};
 use crate::states::city::BACKUP_RESULT_WAIT_S;
-use crate::states::online_states::{load_identity, menu_default_go_back, run_worker, Mailbox};
+use crate::states::online_states::{load_identity, run_worker, Mailbox};
 
 use super::{
     backed_up_text, created_at_ms, install_restored_profile, is_legacy_snapshot, local_summary_for,
@@ -173,7 +174,7 @@ impl CloudSlotState {
         if let Some(summary) = summary {
             bits.push(format!("The cloud copy is {summary}."));
         }
-        bits.push("The choices below pick which copy to keep.".to_string());
+        bits.push("Choose which copy to keep.".to_string());
         bits.join(" ")
     }
 
@@ -257,8 +258,20 @@ impl CloudSlotState {
                 // version); restore_to_disk checked the downloaded profile
                 // itself and refused before touching disk.
                 Err(RestoreError::LegacyCareer(_)) => outcome.post("legacy_refused".to_string()),
+                Err(RestoreError::NewerCareer { line, .. }) => {
+                    outcome.post(format!("newer_refused:{line}"))
+                }
                 Err(_) => outcome.post("restore_failed".to_string()),
                 Ok(path) => {
+                    if let Some(revision) = payload.get("revision").and_then(Value::as_i64) {
+                        let (_, hash) = cloud_saves::cloud_content(&payload["profile"]);
+                        service.sync_state().record_synced_for_driver(
+                            &save_name,
+                            revision,
+                            &hash,
+                            &identity.driver_id,
+                        );
+                    }
                     restored_slot.post(path);
                     outcome.post("restored".to_string());
                 }
@@ -375,6 +388,12 @@ impl CloudSlotState {
         };
         let profile_dict = match loaded {
             Ok(profile) => Value::Object(profile.to_dict()),
+            Err(Some(LoadError::NewerCareer(err))) => {
+                ctx.say(&crate::states::save_notice::newer_career_notice(
+                    &err.name, &err.line,
+                ));
+                return;
+            }
             Err(Some(LoadError::LegacyCareer(_))) => {
                 ctx.say(
                     "This computer's save is from an earlier version of Freight Fate and \
@@ -444,6 +463,12 @@ impl CloudSlotState {
         };
         let profile = match loaded {
             Ok(profile) => profile,
+            Err(Some(LoadError::NewerCareer(err))) => {
+                ctx.say(&crate::states::save_notice::newer_career_notice(
+                    &err.name, &err.line,
+                ));
+                return;
+            }
             Err(Some(LoadError::LegacyCareer(_))) => {
                 ctx.say(
                     "This computer's save is from an earlier version of Freight Fate and \
@@ -496,12 +521,16 @@ impl CloudSlotState {
                     "Already backed up. The cloud copy matches this computer's save.".to_string();
                 ctx.say("Already backed up. The cloud copy matches this computer's save.");
             }
+            "stale" => {
+                self.status = STALE_BACKUP_STATUS.to_string();
+                ctx.say(STALE_BACKUP_STATUS);
+            }
             "conflict" => {
                 self.status =
                     "The cloud copy changed on another computer. Nothing was changed.".to_string();
                 ctx.say(
                     "The cloud copy changed on another computer, so nothing was \
-                     changed. Choose which copy to keep from the rows below.",
+                     changed. Choose which copy to keep.",
                 );
             }
             "auth" => {
@@ -539,6 +568,9 @@ impl CloudSlotState {
     }
 
     fn speak_outcome(&mut self, ctx: &mut GameContext, outcome: &str) {
+        if outcome == "restored" {
+            ctx.cloud_saves_service().restore_succeeded(&self.save_name);
+        }
         match outcome {
             "restored" if !self.replaces_local => {
                 self.status = "Backup restored and verified.".to_string();
@@ -682,6 +714,14 @@ impl CloudSlotState {
                     "{LEGACY_BACKUP_NOTICE} Your local save was not touched."
                 ));
             }
+            tag if tag.starts_with("newer_refused:") => {
+                let line = tag.trim_start_matches("newer_refused:");
+                self.status = "Backup needs a newer version. Nothing was restored.".to_string();
+                ctx.say(&format!(
+                    "This career was made in Freight Fate {line}. This version cannot restore it. \
+                     Your local save and the cloud backup are untouched."
+                ));
+            }
             "auth_failed" => {
                 self.status = "Reconnect needed. Nothing was restored.".to_string();
                 ctx.say(&format!(
@@ -787,8 +827,8 @@ impl Menu for CloudSlotState {
                             s.start_backup_now(ctx)
                         })
                         .help(
-                            "Sends this computer's save to your orinks.net account now and \
-                             says the result. Nothing on this computer changes.",
+                            "Sends this computer's save to your orinks.net account now. \
+                             Nothing on this computer changes.",
                         ),
                     );
                 }
@@ -905,7 +945,7 @@ impl Menu for CloudSlotState {
             ctx.say("Cloud backup is still working. Stay here for the result.");
             return;
         }
-        menu_default_go_back(self, ctx);
+        default_go_back(self, ctx);
     }
 }
 

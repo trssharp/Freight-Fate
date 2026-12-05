@@ -44,13 +44,15 @@ use ff_core::data::world_models::Route;
 use ff_core::models::jobs::Job;
 use ff_core::pyrandom::PyRandom;
 use ff_core::radio::RadioState;
+use ff_core::sim::alertness::{Alertness, NodState};
 use ff_core::sim::cross_traffic::CrossTraffic;
 use ff_core::sim::enforcement_observe::Observation;
+use ff_core::sim::fatigue_costs::RestCall;
 use ff_core::sim::lane::LaneKeeping;
 use ff_core::sim::lane_guidance::LaneGuidance;
 use ff_core::sim::pedal_latch::PedalLatch;
 use ff_core::sim::trip::Trip;
-use ff_core::sim::trip_models::{ExitRampLayout, RoadStop};
+use ff_core::sim::trip_models::{DebrisClass, ExitRampLayout, RoadStop};
 use ff_core::sim::turn_guide::TurnGuide;
 
 use crate::states::driving_core::{
@@ -126,6 +128,9 @@ pub struct DrivingState {
     pub rig_buffs: RigBuffs,
     /// See [`StopVisit`]; read and written through `stop_visit`.
     pub stop_visit: StopVisit,
+    /// What the drive met on the road, for the delivery the road journal
+    /// posts (`ff_core::sim::road_tally`).
+    pub road_tally: ff_core::sim::road_tally::RoadTally,
     /// The truck moved in automatic at some point on this run, so the gate
     /// pays no manual-spec differential however the run ends.
     pub drove_automatic: bool,
@@ -193,7 +198,7 @@ pub struct DrivingState {
     pub radio_reconnect_timer: f64,
     // The song the tuned stream last reported (ICY StreamTitle), polled on
     // the reception tick; None when nothing is streaming or the station
-    // sends no song information. Shift+Y speaks it, the Tab radio screen
+    // sends no song information. Shift+Y speaks it, the Radio app
     // and the drivers board line carry it.
     pub radio_now_playing: Option<String>,
     // The radio draws power from the engine: last power state, so the
@@ -224,13 +229,20 @@ pub struct DrivingState {
     pub hos_plan_hint_pending: Option<String>,
     pub enforcement_events: HashSet<String>,
     pub out_of_service_count: i64,
-    pub drowsy_said: bool,
-    pub severe_said: bool,
+    /// The fatigue band the road last cued (`ff_core::sim::alertness`).
+    pub alertness: Alertness,
     pub fatigue_cue_gm: f64, // game minutes since the last drowsy cue
-    pub microsleep_deadline: Option<f64>, // reaction window, real seconds
-    pub microsleep_gm: f64,  // game minutes since the last nod
-    pub microsleep_cooldown_gm: f64,
-    pub microsleep_misses: i64, // consecutive nods drifted off the road
+    /// The nod-off severe fatigue brings on: its count, window and misses.
+    pub nod: NodState,
+    /// Past the runaway speed or not, and the two lines its edges speak.
+    pub runaway: ff_core::sim::runaway::Runaway,
+    /// A nod a play tester asked for (or a trip saved mid-nod), opened on
+    /// the next rolling frame.
+    pub nod_staged: bool,
+    /// Whether this load's rest call to dispatch is spent
+    /// (`ff_core::sim::fatigue_costs`): once used, the load pays its base
+    /// rate against the moved appointment.
+    pub rest_call: RestCall,
     pub hazard_deadline: Option<f64>,
     // What is actually pending, in the order it armed. A second hazard
     // arming while one is still live folds its name in here instead of
@@ -238,7 +250,6 @@ pub struct DrivingState {
     // the resolution line can name everything that just cleared.
     pub hazard_names: Vec<String>,
     pub horn_scare_tried: bool,
-    pub hazard_slow_hint_said: bool,
     pub automatic_braking_announced: bool,
     pub automatic_braking_escalated: bool,
     // The service application the hazard assist is holding (0.0 = off the
@@ -289,7 +300,10 @@ pub struct DrivingState {
     // engages at whatever stage was last chosen. Full retard by default
     // -- the setting every driver leaves it on until ice says otherwise.
     pub jake_selected_stage: i32,
-    pub chains_fast_active: bool, // spoken chains-over-speed warning edge tracking
+    /// Over chain speed since the last time back at or under it: the
+    /// "Too fast for chains." onset, and how many onsets this drive.
+    pub chains_fast_active: bool,
+    pub chains_fast_onsets: u32,
     /// The cruise and keeper set speeds held down to chain speed while the
     /// chains are on, given back when they come off (`apply_chain_speed_cap`).
     pub chain_cap_cruise_mph: Option<f64>,
@@ -319,14 +333,21 @@ pub struct DrivingState {
     /// Chain-law areas the chain-up stop has handled, declined or had
     /// cancelled: never retried.
     pub chain_stop_areas_done: HashSet<usize>,
-    /// The last chain-law area each chain-off decision was made after.
-    pub chain_off_done: HashSet<usize>,
-    /// Route mile the bare road began, past the last chain-law area.
-    pub chain_off_bare_from: Option<f64>,
+    /// The chains against the road (`ff_core::sim::chain_control`): owns
+    /// the bare-road run; `truck.chains_on` stays the physics' input.
+    pub chain_set: ff_core::sim::chain_control::ChainSet,
+    /// `ChainSet`'s bare-road cue, not yet answered by the line or by
+    /// facility stopping assistance.
+    pub chain_bare_cue_pending: bool,
     /// The slap tighten was offered once since the chains went on.
     pub chain_assist_tighten_tried: bool,
-    /// A chain broke this drive and the assist hasn't answered it yet.
+    /// A chain broke this drive and the assist or the co-driver hasn't
+    /// answered it yet.
     pub chain_assist_snapped: bool,
+    /// The chain-law areas the truck rolled into under a posted law: the
+    /// only ones the chain control and the patrol cite in. Not saved: the
+    /// first look after a resume rebuilds it.
+    pub chain_area_entry: ff_core::sim::chain_work::ChainAreaEntry,
     // Curve management: the curve the too-fast warning has been spoken for
     // (its start milepost; the ramp curve has its own id), `driving_rollover`.
     pub curve_warned_mi: Option<f64>,
@@ -345,8 +366,12 @@ pub struct DrivingState {
     // Zones whose one warning has already been spent this trip; a second
     // engagement in the same town is cited without a fresh grace window.
     pub jake_zone_grace_used: HashSet<String>,
-    pub jake_zone_warned_key: Option<String>, // approach callout latch
-    pub assist_zone_cue_key: Option<String>,  // once-per-zone assist-release cue
+    /// What the driver has been told about the no engine brake zone ahead
+    /// or under the truck on this pass.
+    pub jake_zone_notice: ff_core::sim::jake_zone::ZoneNotice,
+    /// The clutch a touch shift works in a manual truck: a phone has no
+    /// Shift key to hold.
+    pub touch_clutch: ff_core::sim::touch_clutch::TouchClutch,
     /// `None` | `PULL_OVER_LIGHTS` | `PULL_OVER_STOPPING`.
     pub pull_over: Option<String>,
     pub pull_over_start_mi: f64,
@@ -379,6 +404,10 @@ pub struct DrivingState {
     pub fatigue_events: i64, // run-off-road microsleeps this trip
     // Every open scale whose notice has been spoken this trip, by key.
     pub weigh_station_noticed: HashSet<String>,
+    /// The scale the weigh station notice last named in words, and the real
+    /// seconds left in which the exit signal can call it "the scale exit".
+    pub scale_named_key: String,
+    pub scale_named_s: f64,
     // The half-mile "slow for the scale" nudge, latched separately so it
     // speaks once per announced scale and never re-fires on a re-approach.
     pub weigh_station_reminder_key: String,
@@ -519,6 +548,10 @@ pub struct DrivingState {
     pub exit_right_hold_s: f64,
     pub exit_right_taps: i64,
     pub exit_tap_hint_said: bool,
+    /// The touch line for the stop the truck is waiting at was spoken.
+    /// Cleared when the double tap stops offering the stop, so it is said
+    /// once per stop, at a standstill.
+    pub stop_offer_line_said: bool,
     /// `set[float]` of the `EXIT_COUNTDOWN_MILESTONES_MI` already spoken.
     pub exit_countdown_said: Vec<f64>,
     pub ramp_mi: Option<f64>, // ramp distance left, once taken
@@ -682,7 +715,10 @@ pub struct DrivingState {
     pub written_up: HashSet<String>,
     pub nice_speed_mi: f64,    // distance held at a very particular speed
     pub double_nickel_mi: f64, // and at the limit Congress retired in 1995
-    pub jake_descent_mi: f64,  // downgrade held on the engine alone
+    /// The drums were below fade with the player driving, so crossing into
+    /// fade now is the player's own doing and earns the brake smoke badge.
+    pub brake_smoke_armed: bool,
+    pub jake_descent_mi: f64,         // downgrade held on the engine alone
     pub radio_states_station: String, // station the state tally belongs to
     pub radio_states_held: HashSet<String>,
     pub cruise_descent_mph: Option<f64>, // interactive descent ceiling, while it lasts
@@ -783,6 +819,10 @@ pub struct DrivingState {
     // number; None until the loop has run.
     pub keeper_held_mph: Option<f64>,
     pub keeper_held_reason: String,
+    /// Whether the keeper is matching a slower vehicle ahead; the ease
+    /// window starts it and only the lead itself ends it
+    /// (`ff_core::sim::keeper_follow`).
+    pub keeper_follow: ff_core::sim::keeper_follow::KeeperFollow,
     // The service-brake snub the keeper is holding (0.0 = off the pedal),
     // and how long it has been out of authority with the truck still over
     // the number -- past which it owns up rather than riding it out.
@@ -804,8 +844,9 @@ pub struct DrivingState {
     pub keeper_overrun_said: bool,
 
     // ---- driving_events.py / driving_pickup.py / driving_facility_gate.py: arrival ----
-    pub arrival_stop_said: bool,
-    pub arrival_full_stop_said: bool,
+    /// The stop at a facility gate (`ff_core::sim::arrival_gate`); moved
+    /// only through [`DrivingState::step_gate`].
+    pub gate: ff_core::sim::arrival_gate::GateStop,
     pub arrival_menu_open: bool,
     pub gate_reminder_s: f64,
     // Facility gate misses (driving_facility_gate.py): the pre-gate speed
@@ -881,9 +922,9 @@ pub struct DrivingState {
     // Discrete lanes: tap-change progress (assist off), closed-lane
     // policing, hazard-dodge context, and keep-right pressure.
     pub lane_change_target: Option<i64>,
-    /// Full lane keeping: the side the left stick last asked to change
-    /// lanes toward, until it comes back near the center.
-    pub stick_lane_request: i8,
+    /// Full lane keeping: whether the left stick or a tilt of the phone
+    /// has asked for its lane and not come back near the centre yet.
+    pub lane_push: ff_core::sim::lane_push::LanePush,
     pub lane_change_timer: f64,
     pub lane_signal_timer: f64,
     /// Lane keeping on full is passing a slow vehicle: (the lane to come
@@ -955,6 +996,12 @@ pub struct DrivingState {
     pub hazard_arm_mi: f64,
     // See HazardShape::brake_to_mph.
     pub hazard_brake_to_mph: Option<f64>,
+    // The live hazard group is debris the truck takes rather than stops
+    // for, and what a strike costs at 65: small debris is driven over with
+    // no braking, big debris is taken at 30 or struck above it. None is a
+    // hard object, or a group with one in it. See `HazardDef::debris`.
+    pub hazard_debris: Option<DebrisClass>,
+    pub hazard_strike_pct: f64,
     // The speed of the VEHICLE this hazard is about, when it is a vehicle.
     // None for debris, animals and anything else that is not going
     // anywhere. See hazard_target_mph.
@@ -1000,6 +1047,10 @@ pub struct DrivingState {
     pub lane_locator_timer: f64,
     /// The driver window and the climate controls: pure ambience, not saved.
     pub cab: ff_core::sim::cab::CabState,
+    /// The beds outside the truck: birds, insects, a river under it.
+    pub outside: crate::states::driving_updates::outside::OutsideAudio,
+    /// Seams and bridge joints under the wheels.
+    pub road_texture: crate::states::driving_updates::road_texture::RoadTexture,
     // The same tock, summoned by the steering itself rather than by I:
     // while a lane move is underway it runs on its own and ends with the
     // signal cancelling. See _update_steering_lane_cue.
@@ -1010,11 +1061,12 @@ pub struct DrivingState {
     pub curve_run: Option<CurveRun>, // the bend underway, and how it is going
     pub cross_repeat_s: f64,   // rapid re-crossings keep only the quiet thump
     pub sideswipe_cooldown_s: f64, // one contact, however many crossings
-    // Off-pavement is a standing condition: the panned edge-rumble loop
-    // carries "where am I right now", and speech fires only at transitions
-    // -- left the pavement, worse, back on it (research doc R12). None means
-    // on the pavement; otherwise the last-spoken severity band.
-    pub road_position_band: Option<i32>,
+    // Off-pavement is a standing condition with a line at each edge: the
+    // first charge says the place and the damage, later charges are the
+    // rumble alone, and "Back on the pavement." closes it with the damage if
+    // it rose (research doc R12, issue 533). Holds the place line last spoken
+    // and the damage it said, from the first charge until the truck is back.
+    pub off_pavement_said: Option<(String, f64)>,
     pub reverse_cue_active: bool,
     pub air_cue_active: bool, // compressor fill loop below governor release
     pub jake_cue_key: Option<String>, // jake growl loop currently playing
@@ -1060,6 +1112,8 @@ pub struct DrivingState {
 
     // ---- driving.py: lifecycle -----------------------------------------------------------
     pub entered_once: bool,
+    /// The input device `trip.exit_hint` was chosen for.
+    pub exit_hint_device: &'static str,
     /// The co-driver for this load, once one has been paired.
     pub team: Option<crate::states::driving_team::TeamDrive>,
     /// A team departure chosen at the shipper: the co-driver takes the

@@ -14,6 +14,7 @@ use ff_core::pyfmt::fmt_f;
 use ff_core::settings::Settings;
 
 use crate::app::{version, GameContext, Say};
+use crate::bindings::{MenuCommand, TouchForm};
 use crate::impl_state_for_menu;
 use crate::states::base::{InputEvent, Key, Menu, MenuCore, MenuItem, State};
 use crate::updater::{self, DownloadError, Install, Phase, Staged, UpdateInfo};
@@ -131,7 +132,7 @@ impl State for UpdateCheckState {
             return;
         }
         if self.checker.is_none() {
-            ctx.say("Checking for updates...");
+            ctx.say("Checking for updates.");
             self.checker = Some(UpdateChecker::new(&ctx.settings));
         }
     }
@@ -170,7 +171,7 @@ impl State for UpdateCheckState {
 
     fn lines(&self, _ctx: &GameContext) -> Vec<String> {
         let status = if self.message.is_empty() {
-            "Checking for updates...".to_string()
+            "Checking for updates.".to_string()
         } else {
             self.message.clone()
         };
@@ -283,7 +284,9 @@ impl Menu for UpdatePromptState {
                 .help("Download, then restart into the new version."),
             MenuItem::new("What's new", |s: &mut Self, ctx| s.whats_new(ctx))
                 .help("The changes in this update, line by line."),
-            MenuItem::new("Remind me later", |s: &mut Self, ctx| s.go_back(ctx)).help(
+            MenuItem::new("Remind me later", |s: &mut Self, ctx| s.go_back(ctx))
+                .goes_back()
+                .help(
                 "Ask again on returning to the main menu from a terminal or pickup facility, or the next time the game starts.",
             ),
             MenuItem::new("Skip this version", |s: &mut Self, ctx| s.skip(ctx))
@@ -318,12 +321,57 @@ impl WhatsNewState {
 
 impl State for WhatsNewState {
     fn enter(&mut self, ctx: &mut GameContext) {
+        if ctx.touch_hints() {
+            let b = &ctx.bindings;
+            let moved = [MenuCommand::NextOption, MenuCommand::PreviousOption]
+                .into_iter()
+                .chain([MenuCommand::Choose, MenuCommand::Back])
+                .any(|command| !b.menu_at_default(command));
+            let line = if moved {
+                let template = format!(
+                    "What's new in {}. {} lines. {{{{mpair:next_option:previous_option|Flick right \
+                     or left to read line by line|for the next line|for the previous one}}}}. \
+                     {{{{m:choose}}}} reads everything, and {{{{ma:back}}}} goes back.",
+                    self.info.title,
+                    self.notes.len()
+                );
+                b.render_menu(&template).unwrap_or_default()
+            } else {
+                format!(
+                    "What's new in {}. {} lines. Flick right or left to read line by line. Double \
+                     tap reads everything, and a flick down with two fingers goes back.",
+                    self.info.title,
+                    self.notes.len()
+                )
+            };
+            ctx.say(&line);
+            return;
+        }
         ctx.say(&format!(
             "What's new in {}. {} lines. Up and Down arrows read line \
              by line, Enter reads everything, Escape goes back.",
             self.info.title,
             self.notes.len()
         ));
+    }
+
+    /// The opening line again: the release, its length and the keys.
+    fn on_app_return(&mut self, ctx: &mut GameContext) {
+        self.enter(ctx);
+    }
+
+    /// Read it again reads the current line again.
+    fn handle_menu_command(&mut self, ctx: &mut GameContext, command: MenuCommand) -> bool {
+        if command != MenuCommand::ReadAgain {
+            return false;
+        }
+        if let Some(line) = usize::try_from(self.line)
+            .ok()
+            .and_then(|i| self.notes.get(i))
+        {
+            ctx.say(line);
+        }
+        true
     }
 
     fn handle_event(&mut self, ctx: &mut GameContext, event: &InputEvent) {
@@ -351,7 +399,7 @@ impl State for WhatsNewState {
     }
 
     fn lines(&self, _ctx: &GameContext) -> Vec<String> {
-        let mut out = vec![format!("What's new - {}", self.info.title), String::new()];
+        let mut out = vec![format!("What's new in {}", self.info.title), String::new()];
         for (i, text) in self.notes.iter().take(14).enumerate() {
             let marker = if i as i64 == self.line { "> " } else { "  " };
             out.push(format!("{marker}{text}"));
@@ -785,11 +833,30 @@ impl State for UpdateDownloadState {
         let size = megabytes(&self.info)
             .map(|mb| format!(", {mb}"))
             .unwrap_or_default();
-        ctx.say(&format!(
-            "Downloading {}{size}. The game restarts when the download \
-             finishes. Escape cancels.",
-            self.info.title
-        ));
+        if ctx.touch_hints() {
+            let line = match ctx
+                .bindings
+                .menu_moved(MenuCommand::Back, TouchForm::Opening)
+            {
+                None => format!(
+                    "Downloading {}{size}. The game restarts when the download \
+                     finishes. Flick down with two fingers to cancel.",
+                    self.info.title
+                ),
+                Some(back) => format!(
+                    "Downloading {}{size}. The game restarts when the download \
+                     finishes. {back} to cancel.",
+                    self.info.title
+                ),
+            };
+            ctx.say(&line);
+        } else {
+            ctx.say(&format!(
+                "Downloading {}{size}. The game restarts when the download \
+                 finishes. Escape cancels.",
+                self.info.title
+            ));
+        }
         self.started = true;
         let info = self.info.clone();
         let install = self.install.clone();
@@ -875,6 +942,8 @@ impl State for UpdateDownloadState {
             return;
         }
         ctx.say("Installing the update. The game closes and restarts by itself.");
+        #[cfg(windows)]
+        log::info!("Update restart requested");
         ctx.quit();
     }
 

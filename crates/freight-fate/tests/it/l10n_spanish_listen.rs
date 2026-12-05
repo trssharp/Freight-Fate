@@ -62,7 +62,7 @@ fn every_yard_arrival_is_whole_spanish() {
 }
 
 #[test]
-fn the_chicago_start_and_kenosha_drive_are_whole_spanish() {
+fn the_chicago_start_and_first_drive_are_whole_spanish() {
     let es = spanish();
     for first_day_done in [false, true] {
         let mut harness = PlaytestHarness::new();
@@ -76,7 +76,7 @@ fn the_chicago_start_and_kenosha_drive_are_whole_spanish() {
         let lines = harness.app.main_lines();
         let said = lines.join(" ");
         assert!(said.contains("Chicago Company Yard"), "{said}");
-        assert!(said.contains("routed you to Kenosha"), "{said}");
+        assert!(said.contains("Dispatch routed you to "), "{said}");
         assert!(said.contains(" empty to "), "{said}");
         let mut leaks = Vec::new();
         // The board's market and offer rows and the facility phrases
@@ -115,7 +115,7 @@ fn the_keyboard_help_is_whole_spanish() {
     harness.clear_speech();
     harness.with_drive(|drive, ctx| drive.speak_keyboard_help(ctx));
     let lines = harness.app.main_lines();
-    assert!(lines.join(" ").contains("tuning keys"), "{lines:?}");
+    assert!(lines.join(" ").contains("tuning key"), "{lines:?}");
     for line in &lines {
         assert_eq!(english_left(&es, line), Vec::<String>::new());
     }
@@ -143,6 +143,33 @@ fn a_called_off_lane_keeping_move_is_whole_spanish() {
     ] {
         assert_eq!(es.translate(line), want);
     }
+}
+
+#[test]
+fn the_radio_status_is_whole_spanish_with_favorites() {
+    let es = spanish();
+    let mut harness = PlaytestHarness::new();
+    harness.start_delivery(StartDelivery::named("Radio Status Listen"));
+    harness.with_drive(|drive, ctx| {
+        ctx.settings.radio_station_id = ff_core::radio::SAFE_ROUTE_PLAYLIST.to_string();
+        ctx.settings.radio_streamer_safe = false;
+        drive.trip.truck.start_engine();
+        drive.sync_radio_settings(ctx);
+        for (favorite, membership) in [(false, "No es favorita."), (true, "Favorita.")] {
+            drive.radio.set_favorite(favorite);
+            let line = drive.radio.status_text();
+            let translated = es.translate(&line);
+            assert!(
+                translated.contains("Volumen 25 por ciento."),
+                "{translated}"
+            );
+            assert!(
+                translated.contains("Apto para streaming desactivado."),
+                "{translated}"
+            );
+            assert!(translated.ends_with(membership), "{translated}");
+        }
+    });
 }
 
 #[test]

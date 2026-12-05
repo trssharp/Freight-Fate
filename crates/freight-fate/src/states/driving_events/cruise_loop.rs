@@ -4,6 +4,7 @@
 use crate::speech::EventPriority;
 use ff_core::sim::transmission::JAKE_MAX_RPM;
 use ff_core::sim::trip::{is_highway_zone_reason, LIMIT_WARNING_MAX_LEAD_MI};
+use ff_core::sim::vehicle::CHAIN_SAFE_MPH;
 use ff_core::speech_pacing::SpeechCategory;
 use ff_core::speech_text::SpokenMessage;
 
@@ -113,13 +114,33 @@ impl DrivingState {
         LIMIT_WARNING_MAX_LEAD_MI.min(ACC_LIMIT_LOOKAHEAD_MAX_MI * scale)
     }
 
+    /// The gore of the exit cruise is set for, while the truck is short of it.
+    ///
+    /// The road past it is not the truck's: the trip's miles run on along the
+    /// highway into town, and a town limit there is on the highway, not on
+    /// the ramp. Read as a drop ahead, the 50 inside Oshawa held cruise at 58
+    /// on Highway 401 for three kilometres, then let go 800 meters before exit
+    /// 415, and cruise built from 59 to 87 into a 50 ramp (agent drive,
+    /// 2026-11-25). The ramp has its own number, `cruise_exit_mph`.
+    pub fn armed_exit_gore_mi(&self) -> Option<f64> {
+        self.cruise_exit_mph?;
+        if self.ramp_mi.is_some() {
+            return None;
+        }
+        self.exit_stop
+            .as_ref()
+            .map(|stop| stop.at_mi)
+            .filter(|gore| *gore > self.trip.position_mi)
+    }
+
     /// Lowest posted limit close enough that ACC should start slowing now.
     pub fn acc_posted_limit_ahead(&mut self, ctx: &mut GameContext) -> (f64, Option<String>) {
         let start = self.trip.position_mi;
         let end = self
             .trip
             .total_miles()
-            .min(start + self.acc_limit_lookahead_max_mi());
+            .min(start + self.acc_limit_lookahead_max_mi())
+            .min(self.armed_exit_gore_mi().unwrap_or(f64::INFINITY));
         let (under_wheels, under_reason) = self.trip.speed_limit_at(start);
         let (mut lowest_limit, mut lowest_reason) = (under_wheels, under_reason);
         // Keep aiming at a drop already being slowed for. The window below
@@ -148,8 +169,11 @@ impl DrivingState {
             self.trip.time_scale
         };
         match self.acc_limit_hold.clone() {
+            // Not past the gore either: a hold caught before the exit was
+            // set is the same town limit the scan below no longer reads.
             Some((at_mi, limit, reason))
                 if start < at_mi
+                    && at_mi <= end
                     && limit < lowest_limit
                     && at_mi - start
                         <= self.acc_limit_lookahead_at_scale_mi(
@@ -634,8 +658,8 @@ impl DrivingState {
                 // The cause only where the speed limit cue does not already
                 // carry it: a plain posted drop is its own announcement.
                 let reason = match limit_reason.as_deref() {
-                    Some("construction") => Some("Construction zone ahead"),
-                    Some("heavy traffic") => Some("Heavy traffic ahead"),
+                    Some("construction") => Some("Construction zone"),
+                    Some("heavy traffic") => Some("Heavy traffic"),
                     _ => None,
                 };
                 // ROUTE, not the ambient default. An assist saying it is
@@ -721,9 +745,19 @@ impl DrivingState {
         let (bias, reason) = self.predictive_cruise_bias(ctx, target_mph);
         // The cue hears the clamped delta, not the raw bias: a shave the cap
         // cancelled is not easing and stays silent.
+        //
+        // Nor past chain speed: the bank built before a climb in the preview
+        // put a chained truck's target near 33 on the Donner descent with
+        // cruise "held to 30 for chains", where the chains wear six times as
+        // fast over 32 (brief 4 drive, 2026-11-23).
+        let bank_cap_mph = if self.trip.truck.chains_on {
+            cap_mph.min(CHAIN_SAFE_MPH)
+        } else {
+            cap_mph
+        };
         let mut delta = 0.0;
         if bias != 0.0 {
-            let applied = CRUISE_MIN_MPH.max((target_mph + bias).min(cap_mph));
+            let applied = CRUISE_MIN_MPH.max((target_mph + bias).min(bank_cap_mph));
             delta = applied - target_mph;
             target_mph = applied;
         }
@@ -751,7 +785,7 @@ impl DrivingState {
                 // cruise is still holding the gap.
                 let mut opts = SayEvent::queued().priority(EventPriority::Important);
                 opts.category = Some(SpeechCategory::Safety);
-                ctx.say_event_with("Stopped traffic ahead; cruise canceled.", opts);
+                ctx.say_event_with("Stopped traffic. Cruise canceled.", opts);
                 return;
             }
             // Approach control: a slower lead constrains the target only once the
@@ -787,7 +821,7 @@ impl DrivingState {
                     .slow_call_fresh(&c.lead.key, self.trip.position_mi)
             });
             if !just_called {
-                self.say_route_line(ctx, "Traffic ahead, slowing.", SpeechCategory::Traffic);
+                self.say_route_line(ctx, "Slowing for traffic.", SpeechCategory::Traffic);
             }
         }
         self.acc_following = following;
@@ -806,7 +840,7 @@ impl DrivingState {
         // from a key press would re-run look-aheads that latch state.
         self.cruise_held_mph = Some(target_mph);
         self.cruise_held_reason = if following {
-            "for the traffic ahead".to_string()
+            "for the traffic".to_string()
         } else if exit_capped {
             "for the exit".to_string()
         } else if curve_capped {
@@ -969,7 +1003,12 @@ impl DrivingState {
         // sitting below the number cruise is working to. The three ported
         // guards (see CRUISE_GRADE_BEATEN_* in driving_core): a real grade,
         // not mid-shift, and the condition holding rather than one frame.
+        // Losing speed, too: a target that has just gone up (a cap let go)
+        // floors the pedal on a climb the truck is still gaining on, and
+        // "Cruise down to 59 on this grade" there was heard as cruise's new
+        // number while it built to 77 (agent drive, Oshawa, 2026-11-25).
         let beaten = self.cruise_applied >= CRUISE_FLOORED_THROTTLE
+            && self.trip.truck.net_accel_mph_per_s() <= 0.0
             && self.trip.truck.grade * 100.0 >= CRUISE_GRADE_BEATEN_PCT
             && error > CRUISE_DROOP_MPH;
         if !beaten {
@@ -1220,6 +1259,15 @@ impl DrivingState {
         let past_safe_descent = self
             .descent_safe_mph
             .is_some_and(|safe| speed_now > safe + CRUISE_BRAKE_OVER_MPH);
+        // Held to chain speed, the band over the number is the chains', not
+        // the retarder's: past `CHAIN_OVERSPEED_MPH` the set wears six times
+        // as fast. At 2.5 over, waiting on a retarder that never maxed, the
+        // Donner descent ran 33 to 35 mph with cruise "held to 30 for
+        // chains" (brief 4 drive, 2026-11-23). So the drums snub a mile an
+        // hour over, whatever the retarder is doing, and let go half a mile
+        // an hour under, as every snub does.
+        let held_to_chain_speed =
+            self.trip.truck.chains_on && self.cruise_mph.is_some_and(|set| set <= CHAIN_SAFE_MPH);
         let guarding_gear = self.trip.truck.transmission.automatic
             && self.on_downgrade()
             && self.trip.truck.engine_brake_stage > 0;
@@ -1235,6 +1283,7 @@ impl DrivingState {
         } else if (jake_maxed && over > CRUISE_BRAKE_OVER_MPH)
             || revs_at_ceiling
             || past_safe_descent
+            || (held_to_chain_speed && over > CRUISE_CHAIN_BRAKE_OVER_MPH)
         {
             self.cruise_snubbing = true;
         }

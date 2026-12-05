@@ -29,7 +29,6 @@ use ff_core::speech_pacing::SpeechCategory;
 use crate::app::{GameContext, SayEvent};
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
-use crate::states::driving_updates::live;
 
 /// Game minutes one loop through the safe turnaround costs -- the same charge
 /// as the missed-destination-exit loop, which is the same maneuver a road up.
@@ -271,7 +270,7 @@ impl DrivingState {
         }
         let facility = self.approach_facility_text(ctx);
         Some(format!(
-            "Gate at {facility}, {} ahead.",
+            "Gate at {facility}, {}.",
             self.closing_text(remaining)
         ))
     }
@@ -296,6 +295,16 @@ impl DrivingState {
     /// The hours and fatigue half of `charge_scripted_loop`, for a scripted
     /// drive that burns its own fuel (the chain checkpoint turn back).
     pub fn charge_scripted_hours(&mut self, ctx: &mut GameContext, minutes: f64) {
+        let end_hour = self.absolute_game_hour(ctx, None);
+        record_duty_interval(
+            self,
+            ctx,
+            end_hour - minutes / 60.0,
+            end_hour,
+            "driving",
+            "",
+            None,
+        );
         // A turnaround is driving time on every commercial reposition.
         hos_mut_of(ctx).drive(minutes);
         let fatigue_mult = tuning_for_time_scale(self.trip.time_scale).fatigue_rate;
@@ -329,9 +338,7 @@ impl DrivingState {
         // at route end. The next approach warns and speaks fresh, and the
         // "still at the gate" reminder is unreachable until the trip ends
         // at the gate again.
-        self.arrival_stop_said = false;
-        self.arrival_full_stop_said = false;
-        live::set_gate_stop_prompted(false);
+        self.step_gate(ff_core::sim::arrival_gate::GateEvent::Reset);
         self.gate_reminder_s = 0.0;
         self.gate_speed_warned = false;
         self.gate_warning_spoken = false;
@@ -350,10 +357,23 @@ impl DrivingState {
         if self.gate_miss_count >= 2 {
             // The identical core line keeps the flow predictable by ear; a
             // repeat miss earns help, not scolding.
-            message += &format!(
-                " Brake with {} well before the gate.",
-                ctx.control_hint("brake")
-            );
+            if self.driving_hints(ctx) && ctx.touch_hints() {
+                message += &ctx
+                    .touch_action_line(
+                        crate::bindings::Action::Brake,
+                        crate::bindings::TouchForm::Opening,
+                        " Swipe down and hold to brake well before the gate.",
+                        |brake| format!(" {brake} to brake well before the gate."),
+                    )
+                    .unwrap_or_else(|| " Brake well before the gate.".to_string());
+            } else if self.driving_hints(ctx) {
+                message += &format!(
+                    " Brake with {} well before the gate.",
+                    ctx.control_hint("brake")
+                );
+            } else {
+                message += " Brake well before the gate.";
+            }
             if !ctx.settings.destination_approach_assist {
                 message +=
                     " Facility stopping assistance in Settings, Gameplay, Driving assistance, \

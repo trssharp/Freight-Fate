@@ -14,7 +14,7 @@ use super::{
     station_identity, RadioAction, RadioPlaybackBackend, RadioReception, RadioStation,
     SAFE_ROUTE_PLAYLIST, SIGNAL_FULL_VOLUME, STATIC_SIGNAL_THRESHOLD,
 };
-use crate::pyfmt::{fmt_f, round_py_int};
+use crate::pyfmt::round_py_int;
 
 /// Saved stations pull forward to this dial group ([`RadioState::group`]): with
 /// thousands of stations on the dial, the driver's own picks sit right after
@@ -526,37 +526,21 @@ impl RadioState {
         dial_category_name(dial_group(station))
     }
 
-    pub fn station_list_lines(
-        &mut self,
-        limit: usize,
-        distance_text: Option<&dyn Fn(f64) -> String>,
-    ) -> Vec<String> {
-        let current_id = self.current_station().id;
-        let mut lines = Vec::new();
-        for reception in self.receivable_stations().into_iter().take(limit) {
-            let station = &reception.station;
-            let selected = if station.id == current_id {
-                "current, "
-            } else {
-                ""
-            };
-            let mut distance = String::new();
-            if let Some(miles) = reception.distance_miles {
-                let spoken = match distance_text {
-                    Some(f) => f(miles),
-                    None => format!("{} miles", fmt_f(miles, 0)),
-                };
-                distance = format!(", {spoken} away");
-            }
-            lines.push(format!(
-                "{selected}{}: {}, {}{distance}. Source: {}.",
-                station.display_name(),
-                station.format,
-                reception.signal_label(),
-                station.source
-            ));
-        }
-        lines
+    /// The Radio app's Local stations list: every receivable station from
+    /// the dial's local groups -- the Freight Fate stations, the driver's
+    /// playlists, saved favorites and terrestrial stations in range, plus
+    /// the safety fallback -- in dial order. Web, satellite and the rest
+    /// (thousands of them, in range everywhere) stay on Stations in range.
+    ///
+    /// The Tab radio screen this list came from once read the first 16
+    /// receivable stations. Once the Freight Fate group grew past 16, that
+    /// cut Channel 3000 and the last few regional stations, and never
+    /// reached a single station in range (owner, 2026-11-17).
+    pub fn local_stations(&self) -> Vec<RadioReception> {
+        self.receivable_stations()
+            .into_iter()
+            .filter(|r| r.fallback || self.group(&r.station) <= TERRESTRIAL_GROUP)
+            .collect()
     }
 
     pub fn current_station(&mut self) -> RadioStation {
@@ -693,13 +677,18 @@ impl RadioState {
         let reception = self.current_reception();
         let station = &reception.station;
         let state = if self.enabled { "on" } else { "off" };
-        let safety = if self.streamer_safe {
-            "streamer-safe"
+        let favorite = if self.is_favorite(station) {
+            "Favorite"
         } else {
-            "streamer-safe off"
+            "Not a favorite"
+        };
+        let safety = if self.streamer_safe {
+            "Streamer-safe"
+        } else {
+            "Streamer-safe off"
         };
         format!(
-            "Radio {state}. {}, {}. {}. Volume {} percent. {safety}. Source: {}.",
+            "Radio {state}. {}, {}. {}. Volume {} percent. {safety}. Source: {}. {favorite}.",
             station.display_name(),
             station.format,
             reception.signal_label(),
@@ -780,10 +769,10 @@ impl RadioState {
             return self.dial_is_off();
         }
         let receptions = self.sweep_receptions();
-        let current = self.current_station();
+        let current = station_identity(&self.current_station());
         let index = receptions
             .iter()
-            .position(|r| r.station.id == current.id)
+            .position(|r| station_identity(&r.station) == current)
             .unwrap_or(0) as i64;
         let len = receptions.len() as i64;
         let reception = &receptions[(index + direction).rem_euclid(len) as usize];
@@ -797,8 +786,8 @@ impl RadioState {
     /// Built strongest-first when a sweep starts and held while the truck
     /// stays within `DIAL_SWEEP_MI` of where it started; a station that has
     /// since come into range joins at the end of its category, one that has
-    /// dropped out is skipped. So every press visits the next station, and
-    /// no station twice, however the signals drift under a moving truck.
+    /// dropped out is skipped. Each identity keeps its slot even when a
+    /// different transmitter represents it.
     pub fn sweep_receptions(&mut self) -> Vec<RadioReception> {
         let receptions = self.receivable_stations();
         let moved = match (self.sweep_anchor, self.position) {
@@ -814,15 +803,21 @@ impl RadioState {
             (Some(_), None) => 0.0,
         };
         if self.sweep_order.is_empty() || moved >= DIAL_SWEEP_MI {
-            self.sweep_order = receptions.iter().map(|r| r.station.id.clone()).collect();
+            self.sweep_order = receptions
+                .iter()
+                .map(|r| station_identity(&r.station))
+                .collect();
             self.sweep_anchor = self.position;
             return receptions;
         }
-        let rank = |id: &str| self.sweep_order.iter().position(|known| known == id);
+        let rank = |identity: &str| self.sweep_order.iter().position(|known| known == identity);
         let mut ordered: Vec<(usize, usize, RadioReception)> = receptions
             .into_iter()
             .enumerate()
-            .map(|(fresh, r)| (rank(&r.station.id).unwrap_or(usize::MAX), fresh, r))
+            .map(|(fresh, r)| {
+                let known = rank(&station_identity(&r.station)).unwrap_or(usize::MAX);
+                (known, fresh, r)
+            })
             .collect();
         ordered.sort_by_key(|(known, fresh, _)| (*known, *fresh));
         ordered.into_iter().map(|(_, _, r)| r).collect()
@@ -1043,12 +1038,12 @@ impl RadioState {
     fn refusal_clause(station: &RadioStation) -> String {
         if station.source_type == PERSONAL_PLAYLIST_SOURCE_TYPE {
             return format!(
-                "None of the tracks in {} would open; it is off the dial for the rest of this session.",
+                "None of the tracks in {} would open. It is off the dial for the rest of this session.",
                 station.display_name()
             );
         }
         format!(
-            "{} is off the air; it is off the dial for the rest of this session.",
+            "{} is off the air. It is off the dial for the rest of this session.",
             station.display_name()
         )
     }
@@ -1171,6 +1166,15 @@ impl RadioState {
 
     /// Save or unsave the current station; the spoken confirmation.
     pub fn toggle_favorite(&mut self) -> String {
+        self.change_favorite(None)
+    }
+
+    /// Save or remove the current station without reversing an existing choice.
+    pub fn set_favorite(&mut self, favorite: bool) -> String {
+        self.change_favorite(Some(favorite))
+    }
+
+    fn change_favorite(&mut self, desired: Option<bool>) -> String {
         if self.station_locked() {
             return String::new();
         }
@@ -1178,8 +1182,19 @@ impl RadioState {
         if station.fallback {
             return "The safety fallback is always on the dial.".to_string();
         }
+        let saved = self.is_favorite(&station);
+        let favorite = desired.unwrap_or(!saved);
+        let name = station.display_name();
+        if saved == favorite {
+            return if saved {
+                format!("{name} is already a favorite.")
+            } else {
+                format!("{name} is not a favorite.")
+            };
+        }
+        let _ = self.sweep_receptions();
         let ids = self.identity_ids(&station);
-        if ids.iter().any(|id| self.favorite_ids.contains(id)) {
+        if !favorite {
             for id in &ids {
                 self.favorite_ids.remove(id);
             }
