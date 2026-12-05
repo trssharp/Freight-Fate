@@ -29,14 +29,20 @@ use crate::sim::vehicle::TruckState;
 use crate::sim::weather::WeatherSystem;
 use crate::units::{distance_unit, spoken_distance, spoken_gap, to_distance};
 
+mod bridges;
+mod climate;
+pub mod destination_exit;
 mod exit_ramps;
 mod limits;
 mod lookups;
+mod pavement;
 mod place_time;
 mod placement;
+mod rivers;
 mod streets;
 mod update;
 mod zones;
+pub use zones::keep_exits_open;
 
 pub use lookups::LaneRun;
 pub use streets::{
@@ -73,6 +79,9 @@ pub const PACENOTE_LINK_GAP_MI: f64 = 0.3;
 /// the road the truck genuinely needs to reach ramp speed, widened so the
 /// clock is already real by the time anything has to start shedding.
 pub const EXIT_APPROACH_DECOMPRESS_SLACK: f64 = 1.5;
+/// With nothing to shed before the gore, the clock goes real only for this
+/// last stretch: the half-mile call and the exit lane.
+pub const EXIT_FINAL_REAL_MI: f64 = 0.5;
 /// And pacing climbs back over this many real seconds afterwards.
 pub const EXIT_APPROACH_RELEASE_S: f64 = 3.0;
 
@@ -98,7 +107,7 @@ pub const LIMIT_REASON_LOOKAHEAD_MI: f64 = 1.5;
 /// The only RoadStop types that actually cause a lower posting.
 pub fn limit_reason_by_stop_type(stop_type: &str) -> Option<&'static str> {
     match stop_type {
-        "weigh_station" => Some(" for the weigh station ahead"),
+        "weigh_station" => Some(" for the weigh station"),
         _ => None,
     }
 }
@@ -159,6 +168,9 @@ pub struct TripOptions {
     pub imperial: bool,
     pub hazard_scale: f64,
     pub career_hours: Option<f64>,
+    /// Whole days from the career clock to the date the player hears
+    /// (`Profile::calendar_game_hours`), for schedules kept by date.
+    pub calendar_shift_h: f64,
     /// The career calendar follows the real date, so weekdays are real.
     pub live_calendar: bool,
     pub traffic_provider: Option<Arc<dyn TrafficProvider>>,
@@ -183,6 +195,7 @@ impl Default for TripOptions {
             imperial: true,
             hazard_scale: 1.0,
             career_hours: None,
+            calendar_shift_h: 0.0,
             live_calendar: false,
             traffic_provider: None,
             parking_provider: None,
@@ -215,6 +228,8 @@ pub struct Trip {
     pub weather_source_status: &'static str,
     pub weather_location_refreshing: bool,
     pub weather_refresh_issue_announced: bool,
+    /// Driver's windshield clarity fraction `0.0..=1.0`, published by the cab.
+    pub windshield_clarity: f64,
     pub time_scale: f64,
     pub hazard_scale: f64,
     /// clock hour of day at departure
@@ -222,6 +237,10 @@ pub struct Trip {
     /// Absolute career clock at departure: carries the day of the week so
     /// commuter rush hour only forms on weekdays. None reads as a weekday.
     pub career_hours: Option<f64>,
+    /// Whole days from the career clock to the spoken date: a schedule
+    /// published by date (the Whittier tunnel's seasons) reads the date the
+    /// player hears, not the career's own day count.
+    pub calendar_shift_h: f64,
     /// The career calendar follows the real date, so weekdays are real.
     pub live_calendar: bool,
     imperial: bool,
@@ -300,11 +319,28 @@ pub struct Trip {
     pub traffic_pressures: Vec<TrafficPressure>,
     pub navigation_cues: Vec<NavigationCue>,
     pub border_booths: Vec<BorderBooth>,
+    /// The load's border papers (`sim::bond`), moved at each booth by
+    /// [`Trip::clear_booth`].
+    pub bond: crate::sim::bond::BondState,
     pub landmarks: Vec<RoadsideCallout>,
+    /// The named bridges on the route, and whether the truck is on one.
+    pub bridges: Vec<crate::sim::bridges::RouteBridge>,
+    pub bridge: crate::sim::bridges::BridgeCrossing,
+    /// The rivers on the route, and the water under the truck with the
+    /// river it is for (`sim::river_crossing`).
+    pub rivers: Vec<crate::sim::river_crossing::RouteRiver>,
+    pub river: crate::sim::river_crossing::RiverCrossing,
     pub billboards: Vec<RoadsideCallout>,
     pub chain_law_areas: Vec<(f64, f64)>,
     pub posts: Vec<EnforcementPost>,
     pub curves: Vec<RouteCurve>,
+    /// Per route leg: where the town streets at each end take the district
+    /// limit because no posting was read there. See `sim::town_limits`.
+    /// Set once the facility street chain hands over at the on-ramp: the
+    /// mile the first leg's town streets end and the highway limit they read
+    /// from then on. See [`Trip::join_highway_after_streets`].
+    pub town_streets_driven: Option<(f64, f64)>,
+    pub town_ends: Vec<crate::sim::town_limits::TownEnds>,
     /// True while the player is on an exit ramp that ends in a light or a
     /// stop sign; pins the clock to real time.
     pub controlled_ramp: bool,
@@ -321,6 +357,12 @@ pub struct Trip {
     pub turn_clock: f64,
     /// True while curve assistance is still taking speed off for a bend.
     pub curve_shed_active: bool,
+    /// True while All assists is stopping the truck at a customs booth,
+    /// set by the game: the stop runs on the real clock to the booth.
+    pub booth_stop_active: bool,
+    /// True on the Automatic units, set by the game: a posted limit is then
+    /// spoken in the units of the country its sign stands in.
+    pub automatic_units: bool,
     /// How the lane work is shared, set by the game from the driver's lane
     /// keeping (`TruckState::curve_safe_mph`): None with it automated. The
     /// curve call prices a bend by it.
@@ -332,9 +374,27 @@ pub struct Trip {
     /// reminder buys the driver real seconds to signal at any pacing. Set by
     /// the game; past the milepost, or on a ramp, it holds nothing.
     pub scale_reminder_hold_mi: Option<f64>,
+    /// The milepost of a customs booth whose half-mile reminder has been
+    /// spoken. From that line to the booth the clock runs real while the
+    /// truck is over the bypass speed, so "Stop at the booth" leaves room
+    /// to stop at any pacing. Set by the game; past the booth it holds
+    /// nothing.
+    pub border_reminder_hold_mi: Option<f64>,
     pub exit_approach_release_s: f64,
     pub announced_chain_law: HashSet<String>,
+    /// Whether a chain law is posted (`chain_control`): moved only by
+    /// `refresh_chain_control`, read by `chain_law_level`.
+    pub chain_control: crate::sim::chain_control::ChainControl,
+    /// The chain-law area whose sign call was spoken and whose law just
+    /// lifted, for `check_chain_law` to say so. A truck held at the
+    /// checkpoint hears the officer instead, so the drive clears it there.
+    pub chain_law_lift_to_speak: Option<usize>,
     pub announced_curves: HashSet<String>,
+    /// The speed cruise or the speed keeper is taking the truck to, set by
+    /// the driving layer each frame; None with neither engaged. The bend
+    /// approach call is judged on the speed the truck will carry into the
+    /// bend, and this caps that projection (`approach_speed_mph`).
+    pub speed_control_target_mph: Option<f64>,
     pub announced_lane_changes: HashSet<String>,
     /// lazily built, direction-aware
     pub lane_runs: Option<Vec<LaneRun>>,
@@ -354,6 +414,10 @@ pub struct Trip {
     /// deceleration lane running beside it. Honoured only while `on_ramp`.
     pub ramp_grade: Option<f64>,
     pub last_moved_mi: f64,
+    /// Exact normal-frame game minutes charged by the most recent `Trip::update`
+    /// (excluding discrete crossing-wait jumps that `handle_trip_event` logs
+    /// separately).
+    pub last_frame_game_min: f64,
     pub announced_cities: HashSet<usize>,
     pub announced_navigation: HashSet<String>,
     pub charged_tolls: HashSet<String>,
@@ -396,6 +460,9 @@ pub struct Trip {
     /// Posts that have already entered the lead window.
     pub heads_up_seen: HashSet<String>,
     pub hazard_check_mi: f64,
+    /// A catalog hazard asked for by name (`stage_hazard`), fired on the
+    /// next rolling update in place of the road's own draw.
+    pub staged_hazard: Option<&'static str>,
     pub inspection_check_mi: f64,
     pub conditions_check_mi: f64,
     pub traffic_warning_mi: f64,
@@ -453,10 +520,12 @@ impl Trip {
             weather_source_status,
             weather_location_refreshing: false,
             weather_refresh_issue_announced: false,
+            windshield_clarity: 1.0,
             time_scale: opts.time_scale,
             hazard_scale,
             start_hour,
             career_hours: opts.career_hours,
+            calendar_shift_h: opts.calendar_shift_h,
             live_calendar: opts.live_calendar,
             imperial: opts.imperial,
             traffic_provider: opts.traffic_provider,
@@ -501,23 +570,36 @@ impl Trip {
             traffic_pressures: Vec::new(),
             navigation_cues: Vec::new(),
             border_booths: Vec::new(),
+            bond: crate::sim::bond::BondState::None,
             landmarks: Vec::new(),
+            bridges: Vec::new(),
+            bridge: Default::default(),
+            rivers: Vec::new(),
+            river: Default::default(),
             billboards: Vec::new(),
             chain_law_areas: Vec::new(),
             posts: Vec::new(),
             curves: Vec::new(),
+            town_ends: Vec::new(),
+            town_streets_driven: None,
             controlled_ramp: false,
             dock_run_in: false,
             pull_over_active: false,
             controlled_turn: false,
             turn_clock: 0.0,
             curve_shed_active: false,
+            booth_stop_active: false,
+            automatic_units: false,
             lane_steers: None,
             exit_approach_mi: None,
             scale_reminder_hold_mi: None,
+            border_reminder_hold_mi: None,
             exit_approach_release_s: 0.0,
             announced_chain_law: HashSet::new(),
+            chain_control: Default::default(),
+            chain_law_lift_to_speak: None,
             announced_curves: HashSet::new(),
+            speed_control_target_mph: None,
             announced_lane_changes: HashSet::new(),
             lane_runs: None,
             announced_landmarks: HashSet::new(),
@@ -528,6 +610,7 @@ impl Trip {
             on_ramp: false,
             ramp_grade: None,
             last_moved_mi: 0.0,
+            last_frame_game_min: 0.0,
             announced_cities: HashSet::new(),
             announced_navigation: HashSet::new(),
             charged_tolls: HashSet::new(),
@@ -552,6 +635,7 @@ impl Trip {
             cb_calls_made: 0,
             heads_up_seen: HashSet::new(),
             hazard_check_mi: 5.0,
+            staged_hazard: None,
             inspection_check_mi: 10.0,
             conditions_check_mi: CONDITIONS_CHECK_MI,
             traffic_warning_mi: 1.0,
@@ -559,6 +643,8 @@ impl Trip {
             state_codes,
             world,
         };
+        // Before anything reads a limit: the zones, posts and stops do.
+        trip.town_ends = trip.place_town_ends();
         // The same order as the Python constructor: every seeded draw below
         // happens in this sequence.
         let (start_timezone, crossings) = trip.compute_timezone_crossings();
@@ -572,6 +658,9 @@ impl Trip {
         let (navigation_cues, border_booths) = trip.build_navigation_cues_and_border_booths();
         trip.navigation_cues = navigation_cues;
         trip.border_booths = border_booths;
+        trip.bond = crate::sim::bond::BondState::for_route(&trip.route, !trip.bobtail);
+        trip.bridges = trip.place_bridges();
+        trip.rivers = trip.place_rivers();
         trip.landmarks = trip.place_landmarks();
         trip.billboards = trip.place_billboards();
         trip.chain_law_areas = trip.place_chain_law_areas();
@@ -590,18 +679,22 @@ impl Trip {
         // Start the first route cell's live-weather fetch now rather than on
         // the first update tick. Opportunistic only: a route whose cities are
         // not in the world cannot resolve a location yet.
+        let service = trip.live_weather_service(0.0);
+        trip.weather.set_live_service(service);
         if let Some((weather_key, lat, lon)) = trip.weather_location() {
             trip.weather.set_city(&weather_key, lat, lon);
-            if let Some(provider) = trip.weather.provider_mut() {
-                provider.request(&weather_key, lat, lon);
+            if let Some(service) = service {
+                if let Some(provider) = trip.weather.provider_mut() {
+                    provider.request_from(service, &weather_key, lat, lon);
+                }
             }
         }
         // Each wind-rule bridge is read at its own station, so fetch those
         // now too, well before the truck reaches the gate.
         for leg_index in 0..trip.route.legs.len() {
-            if let Some((key, lat, lon)) = trip.crossing_station(leg_index) {
+            if let Some((service, key, lat, lon)) = trip.crossing_station_from(leg_index) {
                 if let Some(provider) = trip.weather.provider_mut() {
-                    provider.request(&key, lat, lon);
+                    provider.request_from(service, &key, lat, lon);
                 }
             }
         }
@@ -707,6 +800,26 @@ impl Trip {
             // back before the crossing can count, and the reminder's real
             // seconds are counted on the real clock either way.
             return Some("scale reminder");
+        }
+        if self
+            .border_reminder_hold_mi
+            .is_some_and(|booth_mi| self.position_mi < booth_mi)
+            && self.truck.speed_mph() > SCALE_BYPASS_MPH
+        {
+            // The customs booth's half-mile reminder, the same law as the
+            // scale's: at relaxed pacing the half mile went by in three real
+            // seconds, so a truck braking on "Stop at the booth" from 55 ran
+            // the booth and drew the 5,000 dollar penalty (agent drive,
+            // 2026-11-22). Under the bypass speed the truck stops at the
+            // booth anyway, so the low-speed pacing runs as usual.
+            return Some("border booth");
+        }
+        if self.booth_stop_active {
+            // All assists braking for a customs booth, all the way to the
+            // stop: under the bypass speed the compressed clock passed the
+            // last of the road faster than the servo could shed it, and the
+            // stop ended on a full application (2026-11-28).
+            return Some("customs booth stop");
         }
         None
     }
@@ -851,6 +964,8 @@ impl Trip {
         self.check_tolls();
         self.check_cities();
         self.check_roadside_callouts();
+        self.settle_bridge();
+        self.settle_rivers();
         self.events.truncate(events);
         self.toll_charges.truncate(tolls);
         let position = self.position_mi;

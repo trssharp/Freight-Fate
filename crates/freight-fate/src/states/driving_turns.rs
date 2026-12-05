@@ -141,6 +141,17 @@ impl DrivingState {
     /// the whole run: city blocks are shorter than one corner's own tail, so
     /// the next corner is regularly already in front of the truck while this
     /// one is still being taken.
+    /// On a joined relayed pickup (`corridor.then(&approach)`), keep street
+    /// corners quiet while the truck is still out on the highway corridor,
+    /// unless a corner right past the join already needs its brake point
+    /// before the street boundary is crossed.
+    fn cue_visible_on_approach(&self, cue: &NavigationCue, position: f64) -> bool {
+        let Some(start) = self.trip.facility_approach_start_mi() else {
+            return true;
+        };
+        position >= start || cue.at_mi - position <= self.turn_brake_point_mi(cue)
+    }
+
     pub fn turn_cues_in_play(&mut self) -> Vec<NavigationCue> {
         if self.turn_trip_id != self.trip_generation {
             self.reset_turn_state_for_trip();
@@ -154,6 +165,7 @@ impl DrivingState {
                 is_judged_turn(cue)
                     && !self.turn_resolved.contains(&cue.key)
                     && cue.at_mi - position >= -TURN_COMMIT_TAIL_MI
+                    && self.cue_visible_on_approach(cue, position)
             })
             .cloned()
             .collect();
@@ -202,6 +214,7 @@ impl DrivingState {
                 is_judged_turn(cue)
                     && !self.turn_resolved.contains(&cue.key)
                     && cue.at_mi - position >= -TURN_COMMIT_TAIL_MI
+                    && self.cue_visible_on_approach(cue, position)
             })
             .min_by(|a, b| a.at_mi.total_cmp(&b.at_mi))
             .cloned()
@@ -446,7 +459,7 @@ impl DrivingState {
     /// never read as a miss.
     pub fn turn_miss_suspended(&self) -> bool {
         self.hazard_deadline.is_some()
-            || self.microsleep_deadline.is_some()
+            || self.nod.demands_driver()
             || self.pull_over.is_some()
             || self.arrival_menu_open
     }
@@ -524,7 +537,7 @@ impl DrivingState {
     pub fn turn_advice_text(&self, ctx: &GameContext, cue: &NavigationCue) -> String {
         let target = ctx.settings.speed_text(self.turn_speed_mph(cue));
         let advice = format!("Advise {target}.");
-        // "Speed keeper easing." used to follow on every corner the keeper
+        // "Cruise easing." used to follow on every corner the keeper
         // slowed for. Owner, 2026-10-25: the move onto city streets said too
         // much; what the keeper does is in the settings help.
         advice
@@ -723,7 +736,10 @@ impl DrivingState {
     /// it as a teleport (player report, 2026-10-13).
     pub fn handle_missed_turn(&mut self, ctx: &mut GameContext, cue: &NavigationCue) {
         self.turn_miss_count += 1;
+        let start_hour = self.absolute_game_hour(ctx, None);
         self.trip.game_minutes += TURN_MISS_LOOP_MIN;
+        let end_hour = self.absolute_game_hour(ctx, None);
+        record_duty_interval(self, ctx, start_hour, end_hour, "driving", "", None);
         // The controllers drop but the session stays armed: on a facility
         // approach the keeper manages the corners, and it resumes on its own
         // on the new street instead of leaving the truck idling (owner

@@ -63,9 +63,9 @@ pub const RAMP_DIVERGENCE: f64 = 0.35;
 /// The crossroad is this far past a ramp's stop bar.
 pub const CROSS_SETBACK_FT: f64 = 30.0;
 const SPEED_OF_SOUND_MPH: f64 = 767.0;
-/// Doppler is felt, not measured: kept to a few percent so a fast closing
-/// speed never turns a car into a siren.
-const DOPPLER_LIMIT: f64 = 0.05;
+/// Doppler is felt, not exaggerated: kept to ten percent so fast and
+/// oncoming passes sweep naturally without turning a car into a siren.
+const DOPPLER_LIMIT: f64 = 0.10;
 /// How quickly the bed follows the road, in seconds to close most of a gap.
 const BED_SMOOTH_S: f64 = 2.0;
 /// The bed's level at the busiest road the model has.
@@ -84,18 +84,53 @@ pub struct HeardVehicle {
     pub rate: f64,
 }
 
-/// The loop for a traffic class, falling back to the car.
+/// The loop for a traffic class, falling back to the car: the first take of
+/// the class, which every crossing and test that names a class gets.
 pub fn traffic_sound_key(vehicle_class: &str) -> &'static str {
+    traffic_sound_takes(vehicle_class)[0]
+}
+
+/// Every take of a class's loop. The commonest classes have more than one,
+/// so a string of cars is a string of different cars (owner, 2026-11-04:
+/// "we only have like three or four traffic items").
+pub fn traffic_sound_takes(vehicle_class: &str) -> &'static [&'static str] {
     match vehicle_class.trim().to_lowercase().as_str() {
-        "semi" => "traffic/semi_loop",
-        "box truck" | "service vehicle" => "traffic/box_truck_loop",
-        "pickup" => "traffic/pickup_loop",
-        "motorcycle" => "traffic/motorcycle_loop",
-        "bus" => "traffic/bus_loop",
-        "tractor" => "traffic/tractor_loop",
-        "state trooper" => "traffic/trooper_loop",
-        _ => "traffic/car_loop",
+        "semi" => &[
+            "traffic/semi_loop",
+            "traffic/semi_loop_2",
+            "traffic/semi_loop_3",
+        ],
+        "tanker" => &["traffic/tanker_loop"],
+        "car hauler" => &["traffic/car_hauler_loop"],
+        "box truck" | "service vehicle" => &["traffic/box_truck_loop"],
+        "pickup" => &["traffic/pickup_loop", "traffic/pickup_loop_2"],
+        "suv" => &["traffic/suv_loop", "traffic/suv_loop_2"],
+        "minivan" => &["traffic/minivan_loop"],
+        "sports car" => &["traffic/sports_car_loop"],
+        "rv" => &["traffic/rv_loop"],
+        "motorcycle" => &["traffic/motorcycle_loop", "traffic/motorcycle_loop_2"],
+        "bus" => &["traffic/bus_loop"],
+        "tractor" => &["traffic/tractor_loop"],
+        "state trooper" => &["traffic/trooper_loop"],
+        _ => &[
+            "traffic/car_loop",
+            "traffic/car_loop_2",
+            "traffic/car_loop_3",
+        ],
     }
+}
+
+/// The take one vehicle keeps for as long as it exists, picked from its
+/// stable id so it never changes voice mid-pass.
+pub fn traffic_sound_key_for(vehicle_class: &str, vehicle_id: &str) -> &'static str {
+    let takes = traffic_sound_takes(vehicle_class);
+    // FNV-1a: stable across runs and platforms.
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in vehicle_id.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    takes[hash as usize % takes.len()]
 }
 
 /// Level for a vehicle `distance_ft` away: falling as one over the square
@@ -205,16 +240,21 @@ impl DrivingState {
             // it: the freeway falls away faster than the gentle in-traffic
             // law, as a road the cab is leaving does.
             let mut diverged = 1.0;
-            let (across, closing_mph) = if on_ramp {
+            let (across, closing_mph) = if vehicle.oncoming {
+                // Oncoming two-lane traffic passes one lane to the left of
+                // lane 0 at the combined closing speed of both vehicles.
+                let lanes = 1.0 - player_lane as f64;
+                (-lanes * LANE_WIDTH_FT, -vehicle.speed_mph - truck_mph)
+            } else if on_ramp {
                 // The odometer holds on the ramp: the mainline streams past a
                 // standing point at its own speed, off to the left and
                 // farther each foot the truck rolls down the ramp.
-                let at_gore = (vehicle.lane.max(0) as f64 + 0.5) * LANE_WIDTH_FT + RAMP_SPLIT_FT;
+                let at_gore = (vehicle.visual_lane.max(0.0) + 0.5) * LANE_WIDTH_FT + RAMP_SPLIT_FT;
                 let over = at_gore + self.traffic_ramp_rolled_ft * RAMP_DIVERGENCE;
                 diverged = (at_gore.hypot(along) / over.hypot(along)).sqrt();
                 (-over, vehicle.speed_mph)
             } else {
-                let lanes = (vehicle.lane - player_lane) as f64;
+                let lanes = vehicle.visual_lane - player_lane as f64;
                 (-lanes * LANE_WIDTH_FT, vehicle.speed_mph - truck_mph)
             };
             let distance = along.hypot(across);
@@ -232,7 +272,7 @@ impl DrivingState {
             let approach = -closing_mph * along_share;
             heard.push(HeardVehicle {
                 id: format!("main:{}", vehicle.key),
-                key: traffic_sound_key(&vehicle.vehicle_class),
+                key: traffic_sound_key_for(&vehicle.vehicle_class, &vehicle.key),
                 distance_ft: distance,
                 volume: traffic_sound_volume_within(distance, hear_ft)
                     * diverged
@@ -263,7 +303,7 @@ impl DrivingState {
                 let approach = -vehicle.speed_mph * toward * across_share;
                 heard.push(HeardVehicle {
                     id: format!("cross:{}", vehicle.id),
-                    key: traffic_sound_key(vehicle.vehicle_class),
+                    key: traffic_sound_key_for(vehicle.vehicle_class, &vehicle.id.to_string()),
                     distance_ft: distance,
                     volume: traffic_sound_volume(distance) * rolling_share(vehicle.speed_mph),
                     pan: traffic_sound_pan(across, setback),
@@ -287,6 +327,9 @@ impl DrivingState {
     /// vehicle is. Runs after the trip has stepped the bubble, so the
     /// positions are this frame's.
     pub fn update_traffic_sounds(&mut self, ctx: &mut GameContext, dt: f64) {
+        self.mirror_glance = self
+            .mirror_glance
+            .next(ff_core::sim::mirror_glance::MirrorGlanceEvent::Tick(dt));
         if self.ramp_mi.is_some() {
             self.traffic_ramp_rolled_ft += self.trip.truck.velocity_mps.abs() * dt * 3.28084;
         } else {
@@ -323,8 +366,9 @@ impl DrivingState {
             let channel = CH_TRAFFIC_SOUNDS[index];
             // start_loop dedupes on a running key, so this is also the level
             // update, and it restarts the loop if anything stopped it.
-            ctx.audio
-                .start_loop_with(channel, vehicle.key, vehicle.volume, 150);
+            let glance_gain = self.mirror_glance.audio_gain_for_pan(vehicle.pan);
+            let volume = (vehicle.volume * glance_gain).clamp(0.0, 1.0);
+            ctx.audio.start_loop_with(channel, vehicle.key, volume, 150);
             ctx.audio.set_loop_pan(channel, vehicle.pan);
             ctx.audio.set_loop_rate(channel, vehicle.rate);
             if let Some(id) = vehicle.id.strip_prefix("cross:") {

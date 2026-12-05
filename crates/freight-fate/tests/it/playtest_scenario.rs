@@ -100,6 +100,24 @@ fn test_a_scenario_creates_a_bench_career_and_sets_every_part_asked_for() {
     );
 }
 
+/// The clock lever rests a driver who waits ten hours or more, so the
+/// fatigue asked for is applied after it and is what the scenario ends
+/// with (agent playtest, 2026-11-13: 95 was announced, then the terminal
+/// said "Already rested").
+#[test]
+fn fatigue_asked_for_with_an_hour_sticks() {
+    let mut app = TestApp::new();
+    apply(&mut app.ctx, &scenario(json!({"city": "Omaha"}))).expect("a career");
+    let notes = apply(&mut app.ctx, &scenario(json!({"hour": 2.0, "fatigue": 95})))
+        .expect("the scenario applies");
+    assert_eq!(app.ctx.profile.as_ref().expect("a career").fatigue, 95.0);
+    assert_eq!(
+        notes.last().map(String::as_str),
+        Some("Fatigue 95 percent, severe."),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn test_a_move_with_a_load_in_progress_needs_clear_load() {
     let mut app = TestApp::new();
@@ -189,4 +207,128 @@ fn road_staging_keeps_the_sandbox_driver_hours_and_fatigue() {
     assert_eq!(staged.hos.duty_min, 780.0);
     assert_eq!(staged.hos.driving_min, 20.0);
     assert_eq!(staged.fatigue, 67.0);
+}
+
+#[test]
+fn road_staging_keeps_the_sandbox_driver_cash() {
+    let mut app = TestApp::new();
+    apply(
+        &mut app.ctx,
+        &scenario(json!({"city": "Buffalo", "money": 150})),
+    )
+    .unwrap();
+    let opts = RoadOptions {
+        feature: "stop".to_string(),
+        trip_seed: Some(7),
+        ..Default::default()
+    };
+    let pairs = vec![("Buffalo".to_string(), "Albany".to_string())];
+    let hit = find_feature(app.ctx.world, &pairs, "stop", &opts, Some(7))
+        .into_iter()
+        .next()
+        .expect("a stop on the test corridor");
+    let _ = build_driving(&mut app.ctx, &hit, &opts);
+    assert_eq!(app.ctx.profile.as_ref().unwrap().money(), 150.0);
+}
+
+#[test]
+fn road_staging_moves_the_career_clock_to_the_staged_hour() {
+    // A staged drive's clock was its own hour while the career clock stayed
+    // where the scenario left it, so what the drive read from the calendar
+    // could be a day off (2026-11-20). The career clock now moves to the
+    // staged hour on its own day.
+    let mut app = TestApp::new();
+    apply(
+        &mut app.ctx,
+        &scenario(json!({"city": "Buffalo", "rested": true, "hour": 6})),
+    )
+    .unwrap();
+    let career = app.ctx.profile.as_ref().unwrap().game_hours;
+    let pairs = vec![("Buffalo".to_string(), "Albany".to_string())];
+    let base = RoadOptions {
+        feature: "stop".to_string(),
+        trip_seed: Some(7),
+        ..Default::default()
+    };
+    let hit = find_feature(app.ctx.world, &pairs, "stop", &base, Some(7))
+        .into_iter()
+        .next()
+        .expect("a stop on the test corridor");
+    for hour in [2.0, 13.0, 23.0] {
+        let opts = RoadOptions {
+            feature: "stop".to_string(),
+            trip_seed: Some(7),
+            hour: Some(hour),
+            ..Default::default()
+        };
+        let (drive, _) = build_driving(&mut app.ctx, &hit, &opts);
+        let staged = drive.trip.career_hours.expect("a career clock");
+        assert_eq!(staged.rem_euclid(24.0), drive.trip.start_hour, "{hour}");
+        assert_eq!(
+            (staged / 24.0).floor(),
+            (career / 24.0).floor(),
+            "the career's own day at {hour}"
+        );
+    }
+}
+
+/// `board_load_to` puts a load for a named facility on the board: here the
+/// southbound trailer for a Laredo transfer yard, its Mexican consignee
+/// named on the board row.
+#[test]
+fn board_load_to_adds_a_southbound_yard_load_to_the_board() {
+    use ff_core::models::border_freight::southbound_consignee;
+    use freight_fate::states::city::open_freight_market;
+
+    let mut app = TestApp::new();
+    apply(
+        &mut app.ctx,
+        &scenario(json!({
+            "city": "San Antonio",
+            "level": 4,
+            "board_seed": 1,
+            "board_load_to": "SCI Cross Dock",
+        })),
+    )
+    .expect("the scenario applies");
+    let jobs = open_freight_market(&mut app.ctx);
+    let last = jobs.last().expect("a board");
+    assert_eq!(
+        last.destination_facility_id,
+        "laredo-tx-us:cross_dock:sci-cross-dock"
+    );
+    assert!(southbound_consignee(last).is_some(), "{last:?}");
+}
+
+/// `hos_cycle_min` puts a working week on the cycle ledger, so a drive can
+/// start near the 70-hour limit or out of it.
+#[test]
+fn hos_cycle_min_stages_the_working_week() {
+    let mut app = TestApp::new();
+    let notes = apply(&mut app.ctx, &scenario(json!({"hos_cycle_min": 4140})))
+        .expect("the scenario applies");
+    assert!(notes
+        .iter()
+        .any(|n| n == "HOS cycle: 4140 minutes on duty."));
+    let p = app.ctx.profile.as_ref().expect("a career");
+    assert_eq!(p.hos.cycle_used_min(), 4140.0);
+    assert_eq!(p.hos.cycle_remaining_min("realistic"), Some(60.0));
+    assert_eq!(p.hos.restart_remaining_min(), 34.0 * 60.0);
+}
+
+/// `hos_restart_off_min` stages rest already taken toward the cycle restart,
+/// on top of the week `hos_cycle_min` puts on the ledger.
+#[test]
+fn hos_restart_off_min_stages_rest_toward_the_restart() {
+    let mut app = TestApp::new();
+    let notes = apply(
+        &mut app.ctx,
+        &scenario(json!({"hos_cycle_min": 4140, "hos_restart_off_min": 1500})),
+    )
+    .expect("the scenario applies");
+    assert!(notes
+        .iter()
+        .any(|n| n == "HOS restart: 1500 minutes off in a row."));
+    let p = app.ctx.profile.as_ref().expect("a career");
+    assert_eq!(p.hos.restart_remaining_min(), 34.0 * 60.0 - 1500.0);
 }

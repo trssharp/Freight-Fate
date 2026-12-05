@@ -49,6 +49,7 @@ impl DrivingState {
         let clock = n(Action::Clock);
         let radio = n(Action::Radio);
         let favorite = n(Action::RadioFavorite);
+        let remove_favorite = n(Action::RadioRemoveFavorite);
         let radio_status = n(Action::RadioStatus);
         let now_playing = n(Action::RadioNowPlaying);
         let status = n(Action::Status);
@@ -68,9 +69,12 @@ impl DrivingState {
         let place_road = n(Action::PlaceRoad);
         let place_town = n(Action::PlaceTown);
         let place_direction = n(Action::PlaceDirection);
+        let place_county = n(Action::PlaceCounty);
         let weather = n(Action::Weather);
         let lane = n(Action::Lane);
         let lane_locator = n(Action::LaneLocator);
+        let mirror_left = n(Action::MirrorLeft);
+        let mirror_right = n(Action::MirrorRight);
         let last_announcement = n(Action::LastAnnouncement);
         let cb = n(Action::Cb);
         let copy_last = n(Action::CopyLastSpoken);
@@ -90,6 +94,7 @@ impl DrivingState {
         let window = n(Action::DriverWindow);
         let fan = n(Action::Fan);
         let climate = n(Action::Climate);
+        let wipers = n(Action::Wipers);
 
         // Each spoken sentence is one whole literal, so a catalog can
         // translate it as a unit. Sentences are joined with a space.
@@ -98,71 +103,62 @@ impl DrivingState {
         if ctx.settings.pedal_latch != "off" {
             lines.push(
                 "Tap the brake, then press again and hold half a second to latch it \
-                 hands-free; a click and a spoken confirmation mark the catch."
+                 hands-free."
                     .to_string(),
             );
+            lines.push("A click means it is latched.".to_string());
             lines.push(format!(
-                "{down} once releases it; the accelerator releases it instantly."
+                "{down} once releases it, and so does the accelerator."
             ));
             lines.push("The throttle key never latches.".to_string());
         }
-        if ctx.settings.automatic_direction_changes == "deliberate" {
-            lines.push(format!(
-                "In automatic with deliberate direction changes, stop, release \
-                 {down}, then press and hold it again to reverse."
-            ));
-            lines.push(format!(
-                "While reversing, stop with {up}, release, then press and hold \
-                 again for forward."
-            ));
-            lines.push("A quick tap just brakes.".to_string());
-        } else {
-            lines.push(format!(
-                "In automatic with simple direction changes, stop, release {down}, \
-                 then press and hold it again to reverse."
-            ));
-            lines.push(format!(
-                "While reversing, stop with {up}, release, then hold it again for forward."
-            ));
-            lines.push("A brake held through a stop just holds the truck.".to_string());
-        }
+        lines.push(format!(
+            "In automatic, stop, release {down}, then press and hold it again to reverse."
+        ));
+        lines.push(format!(
+            "While reversing, stop with {up}, release, then hold it again for forward."
+        ));
+        lines.push("A brake held through a stop keeps the truck stopped.".to_string());
         lines.push(format!(
             "Hold {emergency_brake} for the emergency brake, the hardest possible stop."
         ));
         lines.push(format!(
-            "{cruise} starts automatic speed control: adaptive cruise on open roads, \
-             the speed keeper in low-speed zones."
+            "{cruise} starts cruise. It follows traffic on open roads \
+             and holds the limit in low-speed zones."
         ));
         lines.push("Weather widens the gap.".to_string());
         lines.push(
-            "Cruise eases early for a sharp posted-limit drop, the keeper for the next \
-             turn or the next lower limit."
+            "Cruise eases early for a sharp posted-limit drop, and in low-speed zones \
+             for the next turn or the next lower limit."
                 .to_string(),
         );
-        lines.push("Braking cancels the session.".to_string());
-        lines.push("At the planned pickup it pauses and resumes once you depart.".to_string());
+        lines.push("Braking cancels it.".to_string());
+        lines.push("Cruise pauses at the planned pickup and resumes once you leave.".to_string());
         lines.push(
-            "Plus and minus, including the keypad keys, change the open-road target by \
-             five; it never holds more than five over the posted limit."
+            "Plus and minus, including the keypad keys, change the cruise speed by five."
                 .to_string(),
         );
-        lines.push("Control with plus or minus, by one.".to_string());
+        lines.push("Cruise never holds more than five over the posted limit.".to_string());
+        lines.push("Control with plus or minus changes it by one.".to_string());
         lines.push(format!("{cruise_resume} resumes the last cruise speed."));
         lines.push(format!(
-            "Parked with the brake set, {cruise} latches a high idle; plus and minus \
-             adjust it, and releasing the parking brake drops it."
+            "Parked with the parking brake set, {cruise} runs the engine at a fast idle."
         ));
+        lines.push(
+            "Plus and minus adjust the fast idle, and releasing the parking brake drops it."
+                .to_string(),
+        );
         lines.push(format!(
             "{exit} signals for the next announced route exit, by number when known, \
              or cancels that signal."
         ));
         lines.push(
             "Unless lane keeping is on full, move to the right lane, then steer right \
-             into the exit lane where it opens, just before the gore."
+             into the exit lane where it opens."
                 .to_string(),
         );
         lines.push(
-            "Keep road speed to there, then brake to the exit speed before the ramp curve."
+            "Keep road speed until the exit lane, then brake to the exit speed before the ramp curve."
                 .to_string(),
         );
         lines.push(
@@ -170,38 +166,42 @@ impl DrivingState {
                 .to_string(),
         );
         lines.push(format!(
-            "{exit} also signals a pull-over when a trooper lights you up for speeding, \
-             a scale bypass, or unsafe equipment: signal, then brake to a stop."
+            "When a trooper signals you to pull over for speeding, a scale bypass, or \
+             unsafe equipment, {exit} signals the pull-over."
         ));
+        lines.push("Then brake to a stop.".to_string());
         lines.push(
             "Ignoring the lights brings failure-to-stop warnings, then a stop that \
              cancels the load: a major offense."
                 .to_string(),
         );
         lines.push(format!("{clock} also speaks the date and season."));
-        lines.push(format!("{radio} toggles the in-cab radio."));
+        lines.push(format!("{radio} turns the radio on or off."));
         lines.push(
-            "Page Down tunes to the next station, Page Up to the previous; semicolon \
-             and apostrophe do the same."
+            "Page Down or apostrophe tunes to the next station, Page Up or semicolon to \
+             the previous one."
                 .to_string(),
         );
+        lines.push("Control with a tuning key jumps a category.".to_string());
         lines.push(
-            "Control with the tuning keys jumps a category; Shift changes the radio \
-             volume in 10 percent steps, on or off."
+            "Shift with a tuning key changes the radio volume in 10 percent steps, with \
+             the radio on or off."
                 .to_string(),
         );
         lines.push(format!(
-            "{favorite} saves or unsaves the station as a favorite."
+            "{favorite} saves the station as a favorite. {remove_favorite} removes it from favorites."
         ));
         lines.push(format!(
-            "{radio_status} speaks station, volume, and streamer-safe status; \
-             {now_playing} speaks the song when the station says."
+            "{radio_status} speaks station, favorite status, volume, and streamer-safe status."
         ));
         lines.push(format!(
+            "{now_playing} speaks the song when the station sends it."
+        ));
+        lines.push(
             "The Driver apps tablet has a Radio app to search the dial, tune by name, \
-             and keep favorites; the {status} status menu has a radio screen of \
-             receivable stations."
-        ));
+             and keep favorites."
+                .to_string(),
+        );
         lines.push(format!(
             "{engine} starts the engine, and stops it only below 5 miles per hour."
         ));
@@ -226,17 +226,17 @@ impl DrivingState {
         lines.push(format!(
             "{clock} clock, deadline, and the hours limit that comes first."
         ));
+        lines.push(format!("{hos_wheel} time at the wheel so far."));
+        lines.push(format!("{hos_break} when your 30 minute break is due."));
         lines.push(format!(
-            "{hos_wheel} time at the wheel so far, {hos_break} when your 30 minute \
-             break is due, {hos_drive} what ends this shift and where you can legally \
-             stop before it."
+            "{hos_drive} what ends this shift and where you can legally stop before it."
         ));
         lines.push(format!(
             "{route} progress, distance left, and where you are."
         ));
         lines.push(format!(
             "{place_state} the state, {place_road} the road, {place_town} the town or \
-             the nearest one, {place_direction} the direction."
+             the nearest one, {place_direction} the direction, {place_county} the county."
         ));
         lines.push("The keypad numbers work the same way.".to_string());
         lines.push(format!("{weather} weather."));
@@ -248,13 +248,17 @@ impl DrivingState {
              panned to where you sit in your lane, on lane keeping partial or off."
         ));
         lines.push(format!(
+            "{mirror_left} and {mirror_right} check the left or right mirror and blind spot, \
+             briefly focusing traffic audio on that side."
+        ));
+        lines.push(format!(
             "{last_announcement} repeats the last driving announcement."
         ));
         lines.push(format!(
             "{cb} repeats the last CB chatter, with the distance as it is now."
         ));
         lines.push(
-            "Comma repeats what was just said and keeps stepping back; Period moves \
+            "Comma repeats what was just said and keeps stepping back. Period moves \
              forward again."
                 .to_string(),
         );
@@ -269,14 +273,17 @@ impl DrivingState {
         lines.push("Control C copies the message you are on.".to_string());
         lines.push(format!("{copy_last} copies the last thing the game said."));
         lines.push(format!(
-            "{upcoming} reads the road ahead that no other key answers: the exit your \
-             signal is on for, the ramp control coming up, the next imposed limit, the \
-             next stop, and the next bend that demands slowing."
+            "{upcoming} reads what is coming up: your signaled exit, the light or stop \
+             sign at the end of the ramp, the next lower speed limit, the next stop, and \
+             the next bend you need to slow for."
         ));
+        lines.push(
+            "Bends you need to slow for are called before they arrive, for example Sharp \
+             left, half a mile, advise 35."
+                .to_string(),
+        );
         lines.push(format!(
-            "Bends that demand slowing are called before they arrive, like Sharp left, \
-             half a mile, advise 35; {safe_speed} gives one safe-speed number with the \
-             bend in it."
+            "{safe_speed} gives one safe speed that includes the bend."
         ));
         lines.push(format!(
             "The {status} status menu includes a Driver apps tablet for navigation, \
@@ -284,18 +291,19 @@ impl DrivingState {
         ));
         lines.push("Left or Right Control stops the driving event voice.".to_string());
         lines.push(format!(
-            "{left} and {right} steer unless lane keeping is on full; steer across the \
-             lane line to change lanes."
+            "{left} and {right} steer unless lane keeping is on full."
         ));
+        lines.push("Steer across the lane line to change lanes.".to_string());
         lines.push(format!("On full, tap {left} or {right}."));
         lines.push(format!(
-            "Hold {straighten} to point the truck straight down the road; where it sits \
-             in the lane stays yours to fix."
+            "Hold {straighten} to point the truck straight down the road."
         ));
+        lines.push("Your place in the lane stays yours to correct.".to_string());
         lines.push("Exits leave from the right lane.".to_string());
         lines.push(
-            "Change lanes or brake means a fixed object in your lane: take the open lane \
-             it names, or brake nearly to a stop and ease around."
+            "Change lanes or brake means something in your lane: take the open lane it \
+             names, or slow to 30 and take it. Rockfall or a stopped car needs a stop. \
+             Tire debris is driven over. Nothing brakes for it."
                 .to_string(),
         );
         lines.push(format!(
@@ -308,17 +316,19 @@ impl DrivingState {
              inspect, roadside assistance, or save where available."
         ));
         lines.push(format!(
-            "Fully stopped away from route points, {rest} opens the emergency \
-             shoulder-sleep warning instead."
+            "Fully stopped away from route points, {rest} offers emergency \
+             sleep on the shoulder."
         ));
         lines.push(format!("{horn} horn."));
         lines.push(format!(
             "{window} lowers or raises the driver window, {fan} steps the fan, \
              {climate} switches heat and air conditioning."
         ));
+        lines.push(format!("{wipers} wipers."));
+        lines.push(format!("{engine_brake} engine brake."));
         lines.push(format!(
-            "{engine_brake} engine brake; on an automatic it manages its own stage, and \
-             {jake1}, {jake2}, {jake3} take manual control."
+            "On an automatic it manages its own stage, and {jake1}, {jake2}, {jake3} take \
+             manual control."
         ));
         lines.push(format!(
             "{auto_jake} chooses whether {engine_brake} runs the automatic mode."
@@ -335,7 +345,7 @@ impl DrivingState {
             let reverse = n(Action::Reverse);
             let neutral = n(Action::Neutral);
             lines.push(format!(
-                "Hold Left Shift for clutch, then {shift_up} to shift up or {shift_down} \
+                "Hold either Shift key for the clutch, then {shift_up} to shift up or {shift_down} \
                  to shift down, {reverse} for reverse, {neutral} for neutral."
             ));
         }
@@ -350,39 +360,31 @@ impl DrivingState {
     /// `_speak_controller_help()`: controller layout help, spoken from the
     /// Back button or F1 on a pad. Buttons come from the player's own table.
     pub fn speak_controller_help(&mut self, ctx: &mut GameContext) {
-        let n = |action: Action| ctx.bindings.pad_spoken(action);
-        let c = |action: Action| capitalized(&ctx.bindings.pad_spoken(action));
+        let n = |action: Action| ctx.pad_name(action);
+        let c = |action: Action| capitalized(&ctx.pad_name(action));
         let manual = !self.trip.truck.transmission.automatic;
         // Each spoken sentence is one whole literal, so a catalog can
         // translate it as a unit. Sentences are joined with a space.
         let mut lines: Vec<String> = vec![
-            "Right trigger is the gas, left trigger the brake; the left trigger fully in \
-             is the hardest stop."
-                .to_string(),
-            "The left stick steers; with lane keeping on full, pushing it left or right changes one lane.".to_string(),
+            "Right trigger is the gas, left trigger the brake.".to_string(),
+            "The left trigger fully in is the hardest stop.".to_string(),
+            "The left stick steers.".to_string(),
+            "With lane keeping on full, pushing it left or right changes one lane.".to_string(),
         ];
         if manual {
-            let shift_up = n(Action::ShiftUp);
             let shift_down = n(Action::ShiftDown);
+            let shift_up_cap = c(Action::ShiftUp);
+            lines.push(if ctx.settings.left_bumper_layer {
+                "Hold the right bumper for the clutch.".to_string()
+            } else {
+                "Hold the left bumper for the clutch.".to_string()
+            });
             lines.push(format!(
-                "Hold the left bumper for the clutch; {shift_up} shifts up a gear, \
-                 {shift_down} shifts down."
+                "{shift_up_cap} shifts up a gear, {shift_down} shifts down."
             ));
-        } else if ctx.settings.automatic_direction_changes == "deliberate" {
-            lines.push(
-                "In automatic with deliberate direction changes, stop, let the left \
-                 trigger return to neutral, then press and hold it again to reverse."
-                    .to_string(),
-            );
-            lines.push(
-                "While reversing, stop with the right trigger, let it return to \
-                 neutral, then press and hold again for forward."
-                    .to_string(),
-            );
-            lines.push("A quick tap just brakes.".to_string());
         } else {
             lines.push(
-                "In automatic with simple direction changes, stop, let the left \
+                "In automatic, stop, let the left \
                  trigger return to neutral, then press and hold it again to reverse."
                     .to_string(),
             );
@@ -391,7 +393,7 @@ impl DrivingState {
                  again for forward."
                     .to_string(),
             );
-            lines.push("A brake held through a stop just holds the truck.".to_string());
+            lines.push("A brake held through a stop keeps the truck stopped.".to_string());
         }
         let cruise = n(Action::Cruise);
         let cruise_cap = c(Action::Cruise);
@@ -405,11 +407,11 @@ impl DrivingState {
         let horn = c(Action::Horn);
         let engine_brake = n(Action::EngineBrake);
         let engine = c(Action::Engine);
-        let fuel = n(Action::Fuel);
+        let fuel_cap = c(Action::Fuel);
         let reefer = n(Action::Reefer);
         let apu = n(Action::Apu);
-        let speed_limit = n(Action::SpeedLimit);
-        let parking_brake = n(Action::ParkingBrake);
+        let speed_limit_cap = c(Action::SpeedLimit);
+        let parking_brake_cap = c(Action::ParkingBrake);
         let rest = n(Action::Rest);
         let status = c(Action::Status);
         let tune_prev = c(Action::RadioTunePrev);
@@ -423,11 +425,11 @@ impl DrivingState {
         let radio_status = n(Action::RadioStatus);
         let now_playing = n(Action::RadioNowPlaying);
         lines.push(format!(
-            "{cruise_cap} starts automatic speed control: adaptive cruise on open roads, \
-             the speed keeper in low-speed zones."
+            "{cruise_cap} starts cruise. It follows traffic on open roads \
+             and holds the limit in low-speed zones."
         ));
         lines.push(format!(
-            "{cruise_down} or {cruise_up} change the open-road target by five."
+            "{cruise_down} or {cruise_up} change the cruise speed by five."
         ));
         lines.push(
             "It pauses through the planned pickup and resumes once the loaded truck is \
@@ -435,11 +437,11 @@ impl DrivingState {
                 .to_string(),
         );
         lines.push(format!(
-            "Parked with the brake set, {cruise} latches a high idle."
+            "Parked with the parking brake set, {cruise} runs the engine at a fast idle."
         ));
         lines.push(format!(
             "{take_exit} signals for the next announced exit, or a pull-over when a \
-             trooper lights you up."
+             trooper signals you to pull over."
         ));
         lines.push(format!(
             "{route} reads your route and current location, {weather} the weather, \
@@ -450,12 +452,19 @@ impl DrivingState {
             "{horn} sounds the horn, {engine_brake} the engine brake."
         ));
         lines.push(format!(
-            "{engine} starts or stops the engine, {reefer} the reefer, {apu} the APU, \
-             {fuel} reads fuel, {speed_limit} reads \
-             the posted speed limit here and how far over you are, {parking_brake} sets \
-             or releases the parking brake, {rest} plans a stop for fuel, a break, sleep or \
-             food while rolling; stopped at a stop, it opens its actions."
+            "{engine} starts or stops the engine, {reefer} the reefer, and {apu} the APU."
         ));
+        lines.push(format!("{fuel_cap} reads fuel."));
+        lines.push(format!(
+            "{speed_limit_cap} reads the posted speed limit and how far over you are."
+        ));
+        lines.push(format!(
+            "{parking_brake_cap} sets or releases the parking brake."
+        ));
+        lines.push(format!(
+            "While rolling, {rest} plans a stop for fuel, a break, sleep or food."
+        ));
+        lines.push("Stopped at a stop, it opens that stop's actions.".to_string());
         lines.push(
             "Away from route points while fully stopped, it opens emergency shoulder sleep."
                 .to_string(),
@@ -474,12 +483,13 @@ impl DrivingState {
             "{category_prev} or {category_next} changes the radio category."
         ));
         lines.push(format!(
-            "{radio} turns the radio on or off, {favorite} saves a favorite, \
-             {radio_status} reads radio status, and {now_playing} says what is playing."
+            "{radio} turns the radio on or off, {favorite} saves or removes a favorite, \
+             {radio_status} reads radio status including whether the station is a favorite, \
+             and {now_playing} says what is playing."
         ));
         lines.push("Start pauses and unpauses.".to_string());
         lines.push(
-            "The Back button stops the driving voice while it is speaking; when nothing \
+            "The Back button stops the driving voice while it is speaking. When nothing \
              is being said, it repeats this help."
                 .to_string(),
         );
@@ -499,23 +509,38 @@ impl DrivingState {
         // The core rule comes first; everything after it is an example.
         let mut text = String::from(
             "A flick is one step. A swipe and hold is continuous. Everything works anywhere \
-             on the screen. Swipe up and hold for gas; lift to coast. Swipe down and hold to \
-             brake. Swipe down three times as deep for the emergency brake; stopped, that \
+             on the screen. Swipe up and hold for gas. Lift to coast. Swipe down and hold to \
+             brake. Swipe down three times as deep for the emergency brake. Stopped, that \
              sets the parking brake, and gas releases it. ",
         );
-        text.push_str(if ctx.settings.lane_is_automated() {
-            "Flick left or right to change lanes; with lane keeping on full, flicks are the \
-             only lane control. "
-        } else {
-            "Flick left or right to change lanes, or swipe left or right and hold to steer. "
+        let lane_full = ctx.settings.lane_is_automated();
+        let tilt = crate::app::tilt::wanted(&ctx.settings);
+        // With tilt on, the flicks are not the only lane control any more.
+        text.push_str(match (lane_full, tilt) {
+            (true, false) => {
+                "Flick left or right to change lanes. With lane keeping on full, flicks are the \
+                 only lane control. "
+            }
+            (true, true) => "Flick left or right to change lanes. ",
+            (false, _) => {
+                "Flick left or right to change lanes, or swipe left or right and hold to steer. "
+            }
         });
+        if tilt {
+            text.push_str(if lane_full {
+                "Tilt the phone left or right to change one lane, and bring it back level \
+                 before the next. "
+            } else {
+                "Tilt the phone left or right to steer. "
+            });
+        }
         text.push_str(
             "Hold one finger still for half a second to straighten the wheel. With cruise \
-             off, flick up to resume the last speed and flick down to set the current speed. \
-             Turn two fingers right like a key to start the engine, left to stop it. Hold two \
-             fingers for the horn; turning them cancels it. While holding a pedal, a second \
-             finger's flicks and holds work the same way, and in automatic its shift flicks \
-             say the gear. ",
+             off, flick up to turn it on. Double tap to take an exit, pull over, or confirm \
+             arrival at a gate. Tap with two fingers to stop speech. Turn two fingers right \
+             to start the engine, and left to stop it once the truck has stopped. \
+             Hold two fingers for the horn. While holding a pedal, a second finger's flicks \
+             and holds work the same way. ",
         );
         for gesture in crate::bindings::touch_slots() {
             let (Some(name), Some(command)) = (
@@ -524,15 +549,36 @@ impl DrivingState {
             ) else {
                 continue;
             };
-            if command != crate::bindings::TouchCommand::Nothing {
+            use crate::bindings::{Action, TouchCommand};
+            // An automatic picks its own gears, and with lane keeping on
+            // full the flicks above are the lane control, so neither has
+            // its second-finger rows read here.
+            let skip = match command {
+                TouchCommand::Nothing => true,
+                TouchCommand::Action(Action::ShiftUp | Action::ShiftDown) => {
+                    self.trip.truck.transmission.automatic
+                }
+                TouchCommand::Action(Action::SteerLeft | Action::SteerRight) => {
+                    lane_full && crate::bindings::touch_second_finger(gesture)
+                }
+                _ => false,
+            };
+            if !skip {
                 text.push_str(&format!("{name}: {}. ", command.label()));
             }
         }
+        if !self.trip.truck.transmission.automatic {
+            text.push_str(
+                "In a manual, hold a pedal and flick up or down with a second finger to \
+                 shift. The flick works the clutch. Slowing in a tall gear takes neutral, \
+                 and a flick up from neutral takes the gear that fits your speed. ",
+            );
+        }
         text.push_str(
-            "Two-finger swipe down pauses, two-finger swipe up is this help, two-finger \
-             swipes left and right review messages, and three-finger swipes left and right \
-             tune the radio. A three-finger tap lists every driving command: swipe to one \
-             and double tap to run it. ",
+            "A two-finger flick down pauses, a two-finger flick up is this help, two-finger \
+             flicks left and right review messages, and three-finger flicks left and right \
+             tune the radio. A three-finger tap lists the driving commands in groups, Status \
+             menu first. Flick to one and double tap to run it or open its group. ",
         );
         text.push_str(&self.objective_help(ctx));
         text.push_str("Gestures can be moved in Settings, Gameplay, Controls, Touch gestures.");

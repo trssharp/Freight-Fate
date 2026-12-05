@@ -24,6 +24,7 @@
 //! Nothing here is saved while the co-driver is at the wheel: a drive that
 //! is saved, quit or resumed always resumes with the player driving.
 
+pub mod customs;
 pub mod handover;
 pub mod notes;
 pub mod overlay;
@@ -31,6 +32,7 @@ pub mod pilot;
 pub mod radio;
 pub mod readouts;
 pub mod settle;
+pub mod shift;
 pub mod shoulder;
 pub mod sleep_ahead;
 pub mod stop_work;
@@ -39,6 +41,7 @@ use serde_json::{json, Map, Value};
 
 use ff_core::models::co_driver::{self, CoDriver, PairingReason};
 use ff_core::sim::hos::{self, HosClock};
+use ff_core::sim::team_shift::{TeamShift, TeamShiftEvent};
 
 use crate::app::{GameContext, TRANSCRIPT_TARGET};
 use crate::bindings::Action;
@@ -73,6 +76,15 @@ pub struct ShiftLog {
     pub fuel_stops: Vec<String>,
     pub scales: Vec<String>,
     pub notes: Vec<String>,
+    /// The player's cycle restarted while the co-driver held the wheel:
+    /// hours were on it at the handover and the berth time cleared them.
+    pub cycle_restarted: bool,
+}
+
+/// The sentence a handback adds after the rest sentence when the berth
+/// time restarted the player's cycle.
+pub fn cycle_restarted_sentence(log: &ShiftLog) -> Option<&'static str> {
+    log.cycle_restarted.then_some("Your cycle restarted.")
 }
 
 /// The co-driver while they hold the wheel.
@@ -91,6 +103,9 @@ pub struct Wheel {
     /// handover, and any animal strike they drove on from. More than this
     /// is damage they hand back for.
     pub damage_seen: f64,
+    /// On-duty minutes on the player's cycle at the handover, to tell at
+    /// the handback whether the berth time restarted it.
+    pub cycle_used_before: f64,
 }
 
 /// The co-driver for this load.
@@ -105,6 +120,12 @@ pub struct TeamDrive {
     pub wheel: Option<Wheel>,
     /// The last wake-up summary, kept for the Driver screen.
     pub last_summary: Vec<String>,
+    /// Where the co-driver's shift stands. Moved only through
+    /// [`DrivingState::team_shift_event`].
+    pub shift: TeamShift,
+    /// Why the co-driver last handed the wheel back (the summon's reason
+    /// key), for the agent server's `status`. Not saved.
+    pub last_handback: Option<String>,
 }
 
 impl TeamDrive {
@@ -116,6 +137,8 @@ impl TeamDrive {
             co_driver_mi: 0.0,
             wheel: None,
             last_summary: Vec::new(),
+            shift: TeamShift::Bunk,
+            last_handback: None,
         }
     }
 
@@ -206,6 +229,30 @@ fn reason_from_key(key: &str) -> PairingReason {
 }
 
 impl DrivingState {
+    /// Where the co-driver's shift stands; in the bunk with no team.
+    pub fn team_shift(&self) -> TeamShift {
+        self.team
+            .as_ref()
+            .map_or(TeamShift::Bunk, |team| team.shift)
+    }
+
+    /// Move the co-driver's shift, and log the move.
+    pub fn team_shift_event(&mut self, event: TeamShiftEvent) {
+        let Some(team) = self.team.as_mut() else {
+            return;
+        };
+        let next = team.shift.next(event);
+        if next != team.shift {
+            log::info!(
+                target: TRANSCRIPT_TARGET,
+                "[co-driver] shift {} -> {} ({event:?})",
+                team.shift.key(),
+                next.key()
+            );
+        }
+        team.shift = next;
+    }
+
     /// Whether the co-driver holds the wheel right now.
     pub fn co_driver_driving(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.wheel.is_some())
@@ -232,13 +279,25 @@ impl DrivingState {
         ctx.controller.active() && !self.co_driver_driving()
     }
 
-    /// Whether a team is worth offering for the rest of this trip: the
-    /// delivery leg, and long enough that driving it alone needs a sleep.
-    pub fn team_available(&self, ctx: &GameContext) -> bool {
+    /// Whether this load has a co-driver aboard: a team load, or one the
+    /// dock offered a co-driver for. Dispatch pairs the team before the
+    /// load leaves, so nobody joins or leaves on the road, whatever the
+    /// player's hours do after (owner, 2026-11-09).
+    pub fn team_available(&self) -> bool {
         if self.phase != DRIVE_PHASE_DELIVERY || self.trip.finished {
             return false;
         }
-        if self.team.is_some() || self.job.team {
+        self.team.is_some() || self.job.team
+    }
+
+    /// Whether the loaded departure takes a co-driver along: the dock's own
+    /// test, a team load or one long enough that driving it alone needs a
+    /// sleep.
+    pub fn team_at_departure(&self, ctx: &GameContext) -> bool {
+        if self.phase != DRIVE_PHASE_DELIVERY || self.trip.finished {
+            return false;
+        }
+        if self.job.team {
             return true;
         }
         // The planner's own pace for the road ahead, curves and towns
@@ -259,15 +318,20 @@ impl DrivingState {
         }
     }
 
-    /// Pair a co-driver for this load if there is none yet.
+    /// Pair a co-driver for this load if there is none yet: at the loaded
+    /// departure, or when the dock hands them the wheel.
     pub fn ensure_team(&mut self, ctx: &mut GameContext) {
         if self.team.is_some() {
             return;
         }
         let pairing = self.team_pairing(ctx);
         let mut team = TeamDrive::new(pairing.co_driver, pairing.reason);
-        // A co-driver joining mid-load has been in the bunk, rested.
+        // They start the load rested, from the bunk.
         team.off_wheel_hos.sleep();
+        // A sandbox scenario's counters, for a drive that starts short.
+        if let Some(staged) = ctx.playtest_co_driver_hos.take() {
+            staged.apply(&mut team.off_wheel_hos);
+        }
         self.team = Some(team);
     }
 
@@ -296,6 +360,7 @@ impl DrivingState {
         }
         std::mem::swap(hos_mut_of(ctx), &mut team.off_wheel_hos);
         let player_rest_owed = !co_driver::fully_rested(&team.off_wheel_hos);
+        let cycle_used_before = team.off_wheel_hos.cycle_used_min();
         let seed = self.trip_seed + self.trip.game_minutes as i64;
         team.wheel = Some(Wheel {
             mode,
@@ -306,7 +371,10 @@ impl DrivingState {
             summon: None,
             player_rest_owed,
             damage_seen: self.trip.truck.damage_pct,
+            cycle_used_before,
         });
+        let co_driver_name = team.co_driver.name;
+        self.team_shift_event(TeamShiftEvent::HandedOver);
         ctx.settings.hand_assists_to_co_driver();
         // The co-driver drives the automatic box. Set here, not by the
         // frame, which would announce it as the player's own change.
@@ -318,30 +386,44 @@ impl DrivingState {
             // none is handed back at the wake-up summary.
             ctx.stop_event_speech();
             ctx.co_driver_fast_forward = true;
+            self.stop_radio_fringe(ctx);
+            ctx.audio.set_radio_voicing(None);
+            ctx.apply_volumes();
             ctx.audio
-                .set_volumes(&crate::audio::VolumeUpdate::default().master(0.0));
+                .play_music_loop(ff_core::music::SLEEPER_BERTH_TRACK_KEY, 600);
         }
         // Nothing the player was holding carries over to the co-driver.
         self.brake_latch = Default::default();
-        self.microsleep_deadline = None;
+        self.nod.next(NodEvent::WheelHandedOver);
         log::info!(
             target: TRANSCRIPT_TARGET,
-            "[co-driver] {} takes the wheel ({mode:?})",
-            team.co_driver.name
+            "[co-driver] {co_driver_name} takes the wheel ({mode:?})"
         );
     }
 
     /// Give the wheel back to the player. Returns the shift's log.
     pub fn take_wheel_back(&mut self, ctx: &mut GameContext) -> Option<ShiftLog> {
         let team = self.team.as_mut()?;
-        let wheel = team.wheel.take()?;
+        let mut wheel = team.wheel.take()?;
         std::mem::swap(hos_mut_of(ctx), &mut team.off_wheel_hos);
+        // Berth time is off duty, so a long enough shift restarts the
+        // player's cycle (34 hours, 36 under Canadian rules; owner ruling
+        // 2026-11-28). Said once, at the handback, when hours count.
+        wheel.log.cycle_restarted = !hos::HOS_NON_ENFORCED_MODES
+            .contains(&ctx.settings.hos_mode.as_str())
+            && hos_of(ctx).cycle_restarted_since(wheel.cycle_used_before);
+        self.team_shift_event(TeamShiftEvent::TakenBack);
         ctx.settings.take_assists_back();
         self.trip.truck.transmission.automatic = ctx.settings.automatic_transmission;
         ctx.co_driver_away = false;
         ctx.sync_cue_mute();
         if std::mem::take(&mut ctx.co_driver_fast_forward) {
+            ctx.audio.stop_music_with(400);
             ctx.apply_volumes();
+            self.apply_radio_voicing(ctx);
+            if self.radio.enabled && self.trip.truck.engine_on {
+                self.play_radio_current(ctx);
+            }
         }
         log::info!(
             target: TRANSCRIPT_TARGET,
@@ -392,34 +474,50 @@ impl DrivingState {
 }
 
 /// What the co-driver says when they need the player back.
-fn summon_line(name: &str, reason: &str) -> String {
+fn summon_line(co_driver_name: &str, reason: &str) -> String {
     match reason {
-        "gate" => format!("{name} has the truck at the receiver's gate."),
-        "shift" => format!("{name} needs you back at the wheel. Their hours are up."),
-        "rested" => format!("{name} has parked and hands you the wheel. Your 10-hour rest is in."),
+        "gate" => format!("{co_driver_name} has the truck at the receiver's gate."),
+        "hours up" => {
+            format!("{co_driver_name} has parked and hands you the wheel. Their hours are up.")
+        }
+        "hours up, yours reach" => format!(
+            "{co_driver_name} has parked and hands you the wheel. Their hours are up, and yours reach the \
+             receiver."
+        ),
+        "shoulder hours" => format!(
+            "{co_driver_name} stopped on the shoulder with no lot in reach and hands you the wheel. Their \
+             hours are up."
+        ),
+        "shoulder hours, yours reach" => format!(
+            "{co_driver_name} stopped on the shoulder with no lot in reach and hands you the wheel. Their \
+             hours are up, and yours reach the receiver."
+        ),
+        "shoulder break" => {
+            format!("{co_driver_name} stopped on the shoulder and hands you the wheel. Their break is due.")
+        }
+        "rested" => format!("{co_driver_name} has parked and hands you the wheel. Your 10-hour rest is in."),
         "slept on" => format!(
-            "{name} parked when their hours ran out, and you slept on. Your 10-hour rest is in."
+            "{co_driver_name} parked when their hours ran out, and you slept on. Your 10-hour rest is in."
         ),
         "shoulder" => format!(
-            "{name} pulled onto the shoulder when their hours ran out, with no lot in reach, and \
+            "{co_driver_name} pulled onto the shoulder when their hours ran out, with no lot in reach, and \
              you slept on there. Your 10-hour rest is in."
         ),
         "last lot" => format!(
-            "{name} has parked for the end of their shift. Their hours run out before the next place to park."
+            "{co_driver_name} has parked for the end of their shift. Their hours run out before the next place to park."
         ),
-        "damage" => format!("{name} needs you. The truck took damage."),
-        "fuel" => format!("{name} needs you. The tank is empty."),
-        "off the road" => format!("{name} needs you. The truck has left the road."),
-        "stalled" => format!("{name} needs you. The truck is stopped and will not go on."),
-        "money" => format!("{name} needs you. There is not enough money for fuel."),
-        "break" => format!("{name} needs you back at the wheel. Their break is due."),
-        "roadside" => format!("{name} needs you. A trooper has the truck stopped."),
-        "parking" => format!("{name} needs you. The lot is full."),
+        "damage" => format!("{co_driver_name} needs you. The truck took damage."),
+        "fuel" => format!("{co_driver_name} needs you. The tank is empty."),
+        "off the road" => format!("{co_driver_name} needs you. The truck has left the road."),
+        "stalled" => format!("{co_driver_name} needs you. The truck is stopped and will not go on."),
+        "money" => format!("{co_driver_name} needs you. There is not enough money for fuel."),
+        "roadside" => format!("{co_driver_name} needs you. A trooper has the truck stopped."),
+        "parking" => format!("{co_driver_name} needs you. The lot is full."),
         "chains" => format!(
-            "{name} needs you. The chain checkpoint is holding the truck, and there are no chains aboard."
+            "{co_driver_name} needs you. The chain control is holding the truck, and there are no chains aboard."
         ),
-        "screen" | "stop" => format!("{name} has the truck stopped and needs you to choose what to do."),
-        _ => format!("{name} needs you to decide this one."),
+        "screen" | "stop" => format!("{co_driver_name} has the truck stopped and needs you to choose what to do."),
+        _ => format!("{co_driver_name} needs you to decide this one."),
     }
 }
 
@@ -454,17 +552,14 @@ fn rest_short_line(
 }
 
 /// The wake-up summary after a slept-through shift.
-fn wake_summary(name: &str, log: &ShiftLog, ctx: &GameContext) -> String {
+fn wake_summary(co_driver_name: &str, log: &ShiftLog, distance_text: &str) -> String {
     let hours = log.game_minutes / 60.0;
     let slept = if hours >= 1.0 {
         format!("You slept {} hours.", ff_core::pyfmt::fmt_f(hours, 1))
     } else {
         format!("You slept {} minutes.", log.game_minutes.round())
     };
-    let mut drove = format!(
-        "{name} drove {}",
-        ctx.settings.distance_text(log.miles, false)
-    );
+    let mut drove = format!("{co_driver_name} drove {distance_text}");
     if let Some(stop) = log.fuel_stops.last() {
         drove.push_str(&format!(" and fueled at {stop}"));
     }
@@ -484,7 +579,7 @@ impl DrivingState {
         let Some(team) = self.team.as_ref() else {
             return;
         };
-        let name = team.co_driver.name;
+        let co_driver_name = team.co_driver.name;
         let mode = team.wheel.as_ref().map(|wheel| wheel.mode);
         let owed_rest = team
             .wheel
@@ -503,16 +598,26 @@ impl DrivingState {
         log::info!(target: TRANSCRIPT_TARGET, "[co-driver] summons the driver: {reason}");
         let mut lines = Vec::new();
         if mode == Some(TeamMode::SleepThrough) {
-            lines.push(wake_summary(name, &log, ctx));
+            let distance_text = ctx.settings.distance_text(log.miles, false);
+            lines.push(wake_summary(co_driver_name, &log, &distance_text));
         }
-        lines.push(summon_line(name, reason));
+        lines.push(summon_line(co_driver_name, reason));
         lines.extend(shoulder);
         let slept_min = (mode == Some(TeamMode::SleepThrough)).then_some(log.game_minutes);
-        if let Some(short) = rest_short_line(owed_rest, self.player_hos_now(ctx), slept_min, ctx) {
+        // Straight after "yours reach the receiver", a line about the rest
+        // still owed reads as an instruction to go and rest; the rest is on
+        // the Driver screen and the logbook (director, 2026-11-21).
+        let yours_reach = reason.ends_with("yours reach");
+        let short = (!yours_reach)
+            .then(|| rest_short_line(owed_rest, self.player_hos_now(ctx), slept_min, ctx))
+            .flatten();
+        if let Some(short) = short {
             lines.push(short);
         }
+        lines.extend(cycle_restarted_sentence(&log).map(str::to_string));
         if let Some(team) = self.team.as_mut() {
             team.last_summary = lines.clone();
+            team.last_handback = Some(reason.to_string());
         }
         ctx.audio.play("ui/notify");
         let text = lines.join(" ");
@@ -549,6 +654,58 @@ impl DrivingState {
         }
         if self.selected_stop_key.as_ref().is_some_and(finished) {
             self.clear_selected_stop_intent();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{summon_line, wake_summary, ShiftLog};
+    use ff_core::l10n::{Catalog, Translator};
+
+    #[test]
+    fn june_stays_verbatim_through_handbacks_and_wake_summary() {
+        let cases = [
+            (
+                "vi",
+                include_str!("../../../../lang/vi.po"),
+                "Tháng Sáu",
+                "June đã đưa xe tới cổng bên nhận hàng.",
+            ),
+            (
+                "tr",
+                include_str!("../../../../lang/tr.po"),
+                "Haziran",
+                "June tırı alıcının kapısına getirdi.",
+            ),
+        ];
+
+        for (language, po, month, expected_arrival) in cases {
+            let translator = Translator::new(Catalog::from_po(language, po).expect("parses"));
+            let arrival = summon_line("June", "gate");
+            let translated_arrival = translator.translate(&arrival);
+            assert_eq!(translated_arrival, expected_arrival, "{language}");
+            assert_eq!(translator.translate("June"), month, "{language}");
+            assert!(!translated_arrival.contains(month), "{language}");
+
+            for reason in ["hours up", "shoulder break"] {
+                let line = summon_line("June", reason);
+                let translated = translator.translate(&line);
+                assert_ne!(translated, line, "{language}: {line}");
+                assert!(translated.contains("June"), "{language}: {translated}");
+                assert!(!translated.contains(month), "{language}: {translated}");
+            }
+
+            let log = ShiftLog {
+                miles: 100.0,
+                game_minutes: 120.0,
+                ..ShiftLog::default()
+            };
+            let summary = wake_summary("June", &log, "100 miles");
+            let translated = translator.translate(&summary);
+            assert_ne!(translated, summary, "{language}: {summary}");
+            assert!(translated.contains("June"), "{language}: {translated}");
+            assert!(!translated.contains(month), "{language}: {translated}");
         }
     }
 }

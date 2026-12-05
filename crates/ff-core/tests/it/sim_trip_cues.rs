@@ -106,6 +106,53 @@ fn whittier_tunnel_gate_runs_in_the_trip_and_toll_is_one_way() {
     );
 }
 
+#[test]
+fn golden_gate_bridge_cue_respects_toll_direction() {
+    let drive = |forward: bool| {
+        let world = world();
+        let leg = world
+            .legs
+            .iter()
+            .find(|leg| leg.a == "san_francisco_ca_us" && leg.b == "santa_rosa_ca_us")
+            .expect("Golden Gate leg")
+            .as_ref()
+            .clone();
+        let cities = if forward {
+            vec!["san_francisco_ca_us".into(), "santa_rosa_ca_us".into()]
+        } else {
+            vec!["santa_rosa_ca_us".into(), "san_francisco_ca_us".into()]
+        };
+        let trip = Trip::new(
+            Route::from_legs(cities, vec![leg]),
+            TruckState::default(),
+            default_weather(),
+            TripOptions {
+                world: Some(world),
+                ..TripOptions::seeded(93)
+            },
+        );
+        trip.place_bridges()
+    };
+
+    let northbound = drive(true);
+    let northbound_bridge = northbound
+        .iter()
+        .find(|bridge| bridge.name == "Golden Gate Bridge")
+        .expect("northbound bridge span");
+    assert!(northbound_bridge
+        .line
+        .as_deref()
+        .is_some_and(|line| line.contains("Golden Gate Bridge")));
+
+    let southbound = drive(false);
+    let southbound_bridge = southbound
+        .iter()
+        .find(|bridge| bridge.name == "Golden Gate Bridge")
+        .expect("southbound bridge span");
+    assert!(southbound_bridge.line.is_none());
+    assert_eq!(northbound_bridge.name, southbound_bridge.name);
+}
+
 fn hazmat_load() -> CrossingLoad {
     CrossingLoad::standard_rig(true).with_cargo("hazardous", false, 30_000)
 }
@@ -435,7 +482,10 @@ fn class_rules_pass_allowed_classes_and_route_banned_ones_around() {
         "non-bulk paint"
     );
     let gas = refused(&packaged(HazardClass::PoisonGas)).expect("poison gas refused");
-    assert!(gas.starts_with("This load is poison gas. "), "{gas}");
+    assert_eq!(
+        gas, "This load is poison gas, which may not use the Hampton Roads Bridge-Tunnel.",
+        "only the clause that turns this load away"
+    );
     let legal = world
         .legal_route(
             "norfolk_va_us",
@@ -467,7 +517,7 @@ fn class_rules_pass_allowed_classes_and_route_banned_ones_around() {
         .refusal_spoken(&packaged(HazardClass::DangerousWhenWet))
         .expect("4.3 is banned outright");
     assert!(
-        banned.starts_with("This load is dangerous when wet. Explosives, poison gas"),
+        banned == "This load is dangerous when wet, which may not use the Chesapeake Bay Bridge-Tunnel.",
         "{banned}"
     );
     for class in [
@@ -488,6 +538,35 @@ fn class_rules_pass_allowed_classes_and_route_banned_ones_around() {
         .crossings
         .iter()
         .any(|c| c.name == "Golden Gate Bridge" && c.refusal(&blast).is_none())));
+}
+
+/// Chlorine is told why it is turned away from the Pennsylvania Turnpike
+/// tunnels, not about the bulk flammable rule that does not apply to it; a
+/// fuel tanker still hears the rule that does.
+#[test]
+fn the_tunnel_refusal_speaks_the_clause_for_the_loads_class() {
+    use ff_core::data::world_models::HazardClass;
+    let pa = world()
+        .legs
+        .iter()
+        .flat_map(|leg| leg.crossings.iter())
+        .find(|c| c.name == "Pennsylvania Turnpike tunnels")
+        .expect("the turnpike tunnels");
+    let chlorine = CrossingLoad::standard_rig(true)
+        .with_cargo("hazardous", false, 30_000)
+        .with_hazard_class(Some(HazardClass::PoisonGas));
+    assert_eq!(
+        pa.refusal_spoken(&chlorine).as_deref(),
+        Some("This load is poison gas, which may not use the Pennsylvania Turnpike tunnels.")
+    );
+    let gasoline = CrossingLoad::standard_rig(true).with_cargo("fuel_bulk", true, 50_000);
+    let fuel = pa
+        .refusal_spoken(&gasoline)
+        .expect("a fuel tanker is refused");
+    assert!(
+        fuel.contains("flammable liquids may not go through in bulk"),
+        "{fuel}"
+    );
 }
 
 fn golden_gate_trip(
@@ -925,6 +1004,53 @@ fn whittier_tunnel_schedule_keeps_alaska_time() {
     );
 }
 
+/// The tunnel's seasons follow the date the player hears, not the career's
+/// own day count: a career on day 0 (March 21) whose calendar shows July 10
+/// gets the summer 5:30 AM opening, not the winter 7:00 AM one (agent
+/// drive, 2026-11-22).
+#[test]
+fn whittier_tunnel_season_reads_the_spoken_date() {
+    let world = world();
+    let leg = world
+        .legs
+        .iter()
+        .find(|leg| leg.a == "bear_valley_ak_us" && leg.b == "whittier_ak_us")
+        .expect("Whittier tunnel leg")
+        .as_ref()
+        .clone();
+    let closed_line = |calendar_shift_h: f64| {
+        let route = Route::from_legs(
+            vec!["bear_valley_ak_us".into(), "whittier_ak_us".into()],
+            vec![leg.clone()],
+        );
+        let mut truck = TruckState::default();
+        truck.start_engine();
+        truck.velocity_mps = 25.0 * 1609.344 / 3600.0;
+        // 9 AM Eastern on career day 0 is 5 AM in Alaska.
+        let mut trip = Trip::new(
+            route,
+            truck,
+            default_weather(),
+            TripOptions {
+                world: Some(world),
+                career_hours: Some(9.0),
+                start_hour: 9.0,
+                calendar_shift_h,
+                ..TripOptions::seeded(93)
+            },
+        );
+        trip.update(1.0)
+            .into_iter()
+            .find(|e| e.data.context.as_deref() == Some("tunnel_closed"))
+            .expect("the tunnel is shut at 5 AM")
+            .text()
+            .to_string()
+    };
+    assert!(closed_line(0.0).contains("next opening is at 7:30 AM"));
+    // March 21 to July 10 is 111 days.
+    assert!(closed_line(111.0 * 24.0).contains("next opening is at 5:30 AM"));
+}
+
 #[test]
 fn test_border_booths_follow_inbound_country_crossings() {
     let world = world();
@@ -953,31 +1079,40 @@ fn test_border_booths_follow_inbound_country_crossings() {
     let cases = [
         (
             "tok_ak_us",
-            "whitehorse_yt_ca",
+            "haines_junction_yt_ca",
             Some((
                 "Beaver Creek Port of Entry",
-                107.8,
+                107.9,
                 "CA",
                 "Canada Border Services Agency",
             )),
         ),
         (
-            "whitehorse_yt_ca",
+            "haines_junction_yt_ca",
             "tok_ak_us",
             Some((
                 "Alcan Port of Entry",
-                297.5,
+                201.3,
                 "US",
                 "U.S. Customs and Border Protection",
             )),
         ),
-        ("blaine_wa_us", "surrey_bc_ca", None),
+        (
+            "blaine_wa_us",
+            "surrey_bc_ca",
+            Some((
+                "Pacific Highway Port of Entry",
+                1.4,
+                "CA",
+                "Canada Border Services Agency",
+            )),
+        ),
         (
             "surrey_bc_ca",
             "blaine_wa_us",
             Some((
-                "Blaine Pacific Highway POE",
-                12.8,
+                "Blaine Pacific Highway Port of Entry",
+                13.5,
                 "US",
                 "U.S. Customs and Border Protection",
             )),
@@ -996,47 +1131,69 @@ fn test_border_booths_follow_inbound_country_crossings() {
                 assert_eq!(booth.agency, agency);
                 assert!(!trip.navigation_cues.iter().any(|cue| {
                     cue.kind == "checkpoint"
-                        && cue.near_text.starts_with("Passing ")
-                        && cue.near_text.contains(name)
+                        && cue.near_text.starts_with(&format!("Passing {name}"))
                 }));
                 booth_count += trip.border_booths.len();
             }
             None => {
                 assert!(trip.border_booths.is_empty(), "{from} -> {toward}");
-                assert!(trip.navigation_cues.iter().any(|cue| {
-                    cue.kind == "checkpoint"
-                        && cue.near_text.starts_with("Passing ")
-                        && cue.near_text.contains("Blaine Pacific Highway POE")
-                }));
             }
         }
     }
-    assert_eq!(booth_count, 3);
+    assert_eq!(booth_count, 4);
 
+    // Each direction passes the other country's port without stopping, and
+    // no spoken name says "POE".
+    let north = direct_trip("blaine_wa_us", "surrey_bc_ca");
+    let south = direct_trip("surrey_bc_ca", "blaine_wa_us");
+    for (trip, passed) in [
+        (&north, "Passing Blaine Pacific Highway Port of Entry"),
+        (&south, "Passing Pacific Highway Port of Entry"),
+    ] {
+        assert!(
+            trip.navigation_cues
+                .iter()
+                .any(|cue| cue.kind == "checkpoint" && cue.near_text.starts_with(passed)),
+            "{passed}"
+        );
+        for cue in &trip.navigation_cues {
+            assert!(
+                !cue.near_text.contains("POE") && !cue.text.contains("POE"),
+                "{cue:?}"
+            );
+        }
+    }
+
+    // The Alaska Highway splits at Haines Junction (2026-11-22): the
+    // Whitehorse to Tok run is two legs and the Alcan booth is on the second.
     for route in [
         world
-            .route_from_cities(&["whitehorse_yt_ca", "tok_ak_us"])
-            .expect("legacy Whitehorse to Tok route"),
+            .route_from_cities(&["whitehorse_yt_ca", "haines_junction_yt_ca", "tok_ak_us"])
+            .expect("Whitehorse to Tok by Haines Junction"),
         world
             .supported_route("whitehorse_yt_ca", "tok_ak_us", None)
             .expect("supported Whitehorse to Tok route")
             .expect("supported route exists"),
     ] {
-        assert_eq!(route.legs.len(), 1);
-        assert_eq!(route.legs[0].a, "whitehorse_yt_ca");
-        assert_eq!(route.legs[0].b, "tok_ak_us");
-        assert_eq!(route.legs[0].checkpoints()[0].name, "Alcan Port of Entry");
+        assert_eq!(route.legs.len(), 2);
+        let last = &route.legs[1];
+        assert_eq!(last.a, "haines_junction_yt_ca");
+        assert_eq!(last.b, "tok_ak_us");
+        assert!(last
+            .checkpoints()
+            .iter()
+            .any(|c| c.name == "Alcan Port of Entry"));
     }
 
     let forward_leg = world
         .legs
         .iter()
-        .find(|leg| leg.a == "tok_ak_us" && leg.b == "whitehorse_yt_ca")
-        .expect("Tok to Whitehorse leg exists")
+        .find(|leg| leg.a == "tok_ak_us" && leg.b == "haines_junction_yt_ca")
+        .expect("Tok to Haines Junction leg exists")
         .as_ref()
         .clone();
     let reversed_route = Route::from_legs(
-        vec!["whitehorse_yt_ca".to_string(), "tok_ak_us".to_string()],
+        vec!["haines_junction_yt_ca".to_string(), "tok_ak_us".to_string()],
         vec![forward_leg],
     );
     let mut truck = TruckState::default();
@@ -1258,7 +1415,7 @@ fn test_gps_traffic_cue_deduplicates() {
 
     assert_eq!(
         gps_messages(&first),
-        vec!["Traffic slowing ahead in 2 miles; traffic queue ahead at 45 miles per hour."]
+        vec!["Traffic slowing in 2 miles, traffic queue ahead at 45 miles per hour."]
     );
     assert!(gps_events(&second).is_empty());
 }
@@ -1278,7 +1435,7 @@ fn test_toll_cues_and_charges_deduplicate() {
 
     assert_eq!(
         gps_messages(&advance),
-        vec!["E-ZPass toll point ahead, New Jersey Turnpike settlement. Toll 63 dollars."]
+        vec!["E-ZPass toll point, New Jersey Turnpike settlement. Toll 63 dollars."]
     );
     assert!(gps_events(&repeat).is_empty());
 
@@ -1309,11 +1466,11 @@ fn test_non_toll_route_does_not_charge_tolls() {
 fn test_zero_amount_toll_entry_marker_does_not_record_expense() {
     let mut trip = make_trip(world(), "Philadelphia", "Pittsburgh", 2);
 
-    trip.position_mi = 16.1;
+    trip.position_mi = 16.3;
     let advance = trip.update(0.0);
     assert_eq!(
         gps_messages(&advance),
-        vec!["ticket system toll point ahead, Pennsylvania Turnpike eastern ticket entry."]
+        vec!["Ticket system toll point, Pennsylvania Turnpike eastern ticket entry."]
     );
 
     trip.position_mi = 18.0;
@@ -1382,7 +1539,7 @@ fn test_traffic_context_and_warning_are_grounded_in_lead_vehicle() {
     // the call names it the way the L key does.
     assert_eq!(
         hazards[0].text(),
-        "Change lanes or brake! Brake lights right ahead. Middle lane open."
+        "Change lanes or brake! Brake lights. Middle lane open."
     );
     assert_eq!(hazards[0].data.dodgeable, Some(true));
     assert!(hazards[0].data.traffic.is_some());
@@ -1416,7 +1573,7 @@ fn test_city_events_announce_a_state_line_the_map_does_not_carry() {
 #[test]
 fn test_city_events_include_state_without_repeating_crossing() {
     let w = world();
-    let route = route_from_cities(w, &["New York", "Buffalo", "Cleveland"]);
+    let route = route_from_cities(w, &["Syracuse", "Buffalo", "Cleveland"]);
     let truck = TruckState::default();
     let weather = weather("northeast", 1);
     let mut trip = Trip::new(route.clone(), truck, weather, TripOptions::seeded(2));
@@ -1590,6 +1747,142 @@ fn test_debris_speaks_its_kind_and_the_split_keeps_the_old_rate() {
 }
 
 #[test]
+fn test_the_catalog_says_how_each_thing_in_the_lane_is_taken() {
+    // Owner, 2026-11-09: tread is driven over, a ladder is taken at 30, and
+    // only a hard object still asks for the near stop.
+    use ff_core::sim::trip_models::{
+        hazard_brake_to_mph, hazard_by_name, hazard_debris, hazard_strike_pct, DebrisClass,
+        BIG_DEBRIS_TAKE_MPH,
+    };
+    for small in ["the tire debris", "the debris"] {
+        let row = hazard_by_name(small).expect(small);
+        assert_eq!(row.debris, Some(DebrisClass::Small), "{small}");
+        assert_eq!(row.brake_to_mph, None, "{small}: nothing brakes for it");
+        assert!(row.in_lane);
+    }
+    for big in [
+        "the ladder",
+        "the lumber",
+        "the mattress",
+        "the boxes",
+        "the tarp",
+        "the tumbleweeds",
+    ] {
+        let row = hazard_by_name(big).expect(big);
+        assert_eq!(row.debris, Some(DebrisClass::Big), "{big}");
+        assert_eq!(row.brake_to_mph, Some(BIG_DEBRIS_TAKE_MPH), "{big}");
+        assert!(row.strike_pct > 0.0, "{big}");
+    }
+    assert_eq!(
+        hazard_strike_pct("a ladder fallen from a truck in the lane"),
+        8.0
+    );
+    assert_eq!(hazard_strike_pct("a mattress lying in the lane"), 4.0);
+    for hard in [
+        "the rockfall",
+        "the spun-out car",
+        "the stopped vehicle",
+        "the lane closure",
+        "the stopped traffic",
+        "the deer",
+    ] {
+        let row = hazard_by_name(hard).expect(hard);
+        assert_eq!(row.debris, None, "{hard} is not debris");
+        assert_eq!(hazard_debris(row.text), None);
+    }
+    // The near stop survives only for the hard objects in the lane.
+    assert_eq!(hazard_brake_to_mph("rockfall debris on the road"), None);
+    assert_eq!(hazard_brake_to_mph("a car spun out on the glaze"), None);
+    // Names are forgiving: case, and with or without "the".
+    assert_eq!(
+        hazard_by_name("Tire Debris").map(|h| h.name),
+        Some("the tire debris")
+    );
+    assert_eq!(
+        hazard_by_name("the ladder").map(|h| h.name),
+        Some("the ladder")
+    );
+    assert!(hazard_by_name("a unicorn").is_none());
+}
+
+#[test]
+fn test_a_staged_hazard_fires_on_the_next_rolling_update_with_its_class() {
+    // The agent server's `hazard` tool: the call, the deadline and the data
+    // are a drawn hazard's own. Small debris is a heads-up ("Tire debris.")
+    // about 8 seconds out with no braking in it; a ladder keeps
+    // the hazard call and its 30 mph take-at speed.
+    use ff_core::sim::trip_models::{DebrisClass, SMALL_DEBRIS_CALL_S};
+    let w = world();
+    let route = route_from_cities(w, &["Chicago", "Cleveland"]);
+    let truck = TruckState {
+        velocity_mps: 29.0,
+        ..Default::default()
+    };
+    let weather = weather("great_lakes", 1);
+    let mut trip = Trip::new(route.clone(), truck, weather, TripOptions::seeded(2));
+    trip.position_mi = 40.0;
+    trip.hazard_check_mi = 1e9;
+
+    assert!(trip.stage_hazard("a unicorn").is_err());
+    assert_eq!(trip.stage_hazard("tire debris"), Ok("the tire debris"));
+    let events = trip.update(1.0 / 60.0);
+    let hazard = events
+        .iter()
+        .find(|e| e.kind == TripEventKind::Hazard)
+        .expect("the staged hazard fired");
+    assert!(
+        hazard.text().starts_with("Tire debris. "),
+        "{:?}",
+        hazard.text()
+    );
+    assert!(
+        hazard.text().ends_with("lane open."),
+        "the lane answer ends the call: {:?}",
+        hazard.text()
+    );
+    assert!(!hazard.text().contains("brake"), "{:?}", hazard.text());
+    assert_eq!(hazard.message.terse, None, "terse is the same words");
+    assert_eq!(hazard.data.debris, Some(DebrisClass::Small));
+    assert_eq!(hazard.data.strike_pct, Some(2.0));
+    assert_eq!(hazard.data.brake_to_mph, None);
+    assert_eq!(hazard.data.in_lane, Some(true));
+    assert_eq!(hazard.data.name.as_deref(), Some("the tire debris"));
+    let deadline = hazard.data.deadline_s.expect("a deadline");
+    assert!(
+        (deadline - SMALL_DEBRIS_CALL_S * trip.visibility_reaction_factor()).abs() < 1e-9,
+        "{deadline}"
+    );
+    // Fired once: the next update draws nothing (the road's own check is
+    // parked far ahead).
+    assert!(trip
+        .update(1.0 / 60.0)
+        .iter()
+        .all(|e| e.kind != TripEventKind::Hazard));
+
+    assert_eq!(trip.stage_hazard("the ladder"), Ok("the ladder"));
+    let events = trip.update(1.0 / 60.0);
+    let hazard = events
+        .iter()
+        .find(|e| e.kind == TripEventKind::Hazard)
+        .expect("the staged ladder fired");
+    assert!(
+        hazard
+            .text()
+            .contains("A ladder fallen from a truck in the lane."),
+        "{:?}",
+        hazard.text()
+    );
+    assert!(
+        hazard.text().starts_with("Brake!") || hazard.text().starts_with("Change lanes or brake!"),
+        "{:?}",
+        hazard.text()
+    );
+    assert_eq!(hazard.data.debris, Some(DebrisClass::Big));
+    assert_eq!(hazard.data.brake_to_mph, Some(30.0));
+    assert_eq!(hazard.data.strike_pct, Some(8.0));
+}
+
+#[test]
 fn test_the_animal_brake_call_names_the_animal() {
     let names = [
         "the dog",
@@ -1723,7 +2016,7 @@ fn published_tolls_carry_plate_rates_and_one_way_collection() {
     assert!(east.applies_to_direction(true) && !east.applies_to_direction(false));
     let west = bay("salisbury_md_us", "baltimore_md_us");
     assert!(!west.applies_to_direction(true) && west.applies_to_direction(false));
-    let gateway = tolls("pittsburgh_pa_us", "cleveland_oh_us")
+    let gateway = tolls("cranberry_township_pa_us", "cleveland_oh_us")
         .into_iter()
         .find(|toll| toll.name.contains("Gateway"))
         .expect("Gateway toll");
@@ -1740,7 +2033,7 @@ fn published_tolls_carry_plate_rates_and_one_way_collection() {
     assert!(thruway
         .iter()
         .all(|toll| !toll.estimated && toll.plate_amount() >= toll.amount));
-    let carquinez = tolls("sacramento_ca_us", "san_francisco_ca_us")
+    let carquinez = tolls("fairfield_ca_us", "san_francisco_ca_us")
         .into_iter()
         .find(|toll| toll.name == "Carquinez Bridge toll")
         .expect("Carquinez toll");
@@ -1773,7 +2066,7 @@ fn published_tolls_carry_plate_rates_and_one_way_collection() {
             "{from}: collected into New York only"
         );
     }
-    for from in ["los_angeles_ca_us", "sacramento_ca_us", "stockton_ca_us"] {
+    for from in ["los_angeles_ca_us", "fairfield_ca_us", "stockton_ca_us"] {
         let bay = named(
             from,
             "san_francisco_ca_us",
@@ -1906,4 +2199,37 @@ fn test_a_zone_exit_rise_waits_for_the_limit_window() {
         "{:?}",
         trip.events.iter().map(|e| e.text()).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn test_a_highway_change_gets_one_keep_right_call_and_no_continue_on() {
+    // Owner drive into Grand Rapids, 2026-11-05: the split was called twice
+    // and a "Continue on" for the same road followed a second later.
+    let mut seen = 0;
+    for (a, b) in [
+        ("Chicago", "Grand Rapids"),
+        ("Chicago", "Denver"),
+        ("Chicago", "Indianapolis"),
+    ] {
+        let trip = make_trip(world(), a, b, 2);
+        let cues = trip.build_navigation_cues();
+        let maneuvers: Vec<&NavigationCue> =
+            cues.iter().filter(|cue| cue.kind == "maneuver").collect();
+        seen += maneuvers.len();
+        for cue in maneuvers {
+            let leg = cue.key.trim_start_matches("maneuver:");
+            assert!(
+                !cues.iter().any(|c| c.key == format!("continue:{leg}")),
+                "{a} -> {b}: {} also has a Continue on",
+                cue.near_text
+            );
+            assert!(
+                cue.near_text.starts_with("Keep right for "),
+                "{}",
+                cue.near_text
+            );
+            assert!(!cue.text.contains("toward"), "{}", cue.text);
+        }
+    }
+    assert!(seen > 0, "none of these routes changes highway");
 }

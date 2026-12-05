@@ -34,6 +34,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub mod signing;
+
 use super::plist::{self, Plist};
 use crate::cli::{Args, Spec};
 use crate::util::{self, Result};
@@ -41,10 +43,7 @@ use crate::util::{self, Result};
 pub const BUNDLE_ID: &str = "net.orinks.freightfate";
 const APP_NAME: &str = "FreightFate";
 const DISPLAY_NAME: &str = "Freight Fate";
-/// SDL2's UIKit backend and Prism's VoiceOver backend both run on iOS 12,
-/// but GameController's extended-gamepad profile names and CoreHaptics need
-/// 14; nothing older is worth carrying.
-const MINIMUM_IOS: &str = "14.0";
+const MINIMUM_IOS: &str = "15.0";
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -120,7 +119,7 @@ fn info_plist(version: &str, target: Target, build_number: Option<&str>) -> Plis
         ),
         ("UILaunchScreen", Plist::Dict(Vec::new())),
         // iOS 27 will not launch an app built against its SDK without a
-        // scene lifecycle; `FFSceneDelegate` (in `ff_touch.m`) puts SDL2's
+        // scene lifecycle; `FFSceneDelegate` (in `ff_window.m`) puts SDL2's
         // windows on the scene.
         (
             "UIApplicationSceneManifest",
@@ -260,6 +259,9 @@ fn cargo_build(target: Target, release: bool) -> Result<PathBuf> {
         .args(["--features", "visuals", "--target", target.triple]);
     if release {
         cmd.arg("--release");
+        super::seal::configure(&mut cmd)?;
+    } else {
+        cmd.env_remove("HEARKEN_SEAL_KEY");
     }
     cmd.current_dir(&root)
         .env("IPHONEOS_DEPLOYMENT_TARGET", MINIMUM_IOS);
@@ -320,7 +322,7 @@ fn stage_app(
     let assets = repo.join(super::SOURCE_ASSETS);
     let package = app.join("freight_fate");
     super::packs::require_real_pack(&assets.join("sounds.pak"))?;
-    util::copy_file(&assets.join("sounds.pak"), &package.join("sounds.pak"))?;
+    super::packs::stage_effects_pack(&assets, &package.join("sounds.pak"))?;
     if music {
         super::packs::ensure_music_pack(None)?;
         util::copy_file(&assets.join("music.pak"), &package.join("music.pak"))?;
@@ -518,6 +520,14 @@ mod tests {
         assert!(xml.contains("<string>ExtendedGamepad</string>"));
         assert!(xml.contains("<string>iPhoneOS</string>"));
         assert!(xml.contains("<string>FFSceneDelegate</string>"));
+    }
+
+    #[test]
+    fn info_plist_requires_ios_15() {
+        for target in [DEVICE, SIMULATOR] {
+            let info = info_plist("1.9.0", target, None);
+            assert_eq!(info.get("MinimumOSVersion"), Some(&Plist::string("15.0")));
+        }
     }
 
     fn mode(argv: &[&str]) -> Result<Signing> {

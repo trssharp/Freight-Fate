@@ -11,7 +11,6 @@ use crate::data::world_constants::{lookup, LOCATION_TYPE_LABELS};
 use crate::data::world_models::CrossingLoad;
 use crate::models::border_freight::load_card_line;
 use crate::models::career::JobView;
-use crate::models::market::market_condition;
 use crate::models::save_migration::json_f64;
 use crate::models::start_options::pay_plan_for_key;
 use crate::models::trailers::{required_program_text, trailer_keys_for_cargo};
@@ -19,25 +18,43 @@ use crate::pyfmt::{fmt_f, fmt_grouped, py_str_float, round_py_n};
 use crate::speech_text::{the_city, typed_name};
 
 mod board;
+pub mod cross_border;
+#[cfg(test)]
+mod cross_border_tests;
 mod deadline;
+pub mod ferry_lane;
 pub mod hazmat;
 pub mod hos_stops;
+#[cfg(test)]
+mod own_authority_board_tests;
 pub mod relay;
 #[cfg(test)]
 mod team_tests;
 #[cfg(test)]
 mod tests;
+mod urgency;
+#[cfg(test)]
+mod urgency_tests;
 
-pub use board::{reachable_cities, turn_angle_deg, Candidate, JobBoard, OfferOptions};
+pub use board::{
+    reachable_cities, reachable_cities_for, reachable_cities_with, turn_angle_deg, Candidate,
+    JobBoard, OfferOptions,
+};
 pub use deadline::{
     curve_ceilings, departure_deadline_hours, dispatch_deadline_hours, fair_active_deadline,
     minimum_pay_for_level, plan_hos, remaining_route_hos_plan, required_hours, route_drive_hours,
     route_drive_hours_over, route_planning_limit, route_required_hours, segment_hours,
-    team_deadline_hours, team_required_hours, CurveBand, HosPlan, ACTIVE_TRIP_FAIRNESS_SLACK,
-    DEADLINE_AVG_MPH, DEADLINE_DISPATCH_MIN_SLACK_H, DEADLINE_DISPATCH_SLACK_RANGE,
-    DEADLINE_MIN_SEGMENT_MPH, DEADLINE_PLANNING_SPEED_FACTOR, DEADLINE_SAMPLE_MI,
-    DISPATCH_FLAT_MINIMUM_BY_LEVEL, HOOKUP_FEE, LONG_HAUL_MINIMUM_RATE_BY_LEVEL,
-    SHORT_HAUL_FULL_PREMIUM_MI, SHORT_HAUL_RATE_BY_LEVEL, SHORT_HAUL_TAPER_END_RATE_BY_LEVEL,
+    start_counts, team_deadline_hours, team_required_hours, CurveBand, HosPlan,
+    ACTIVE_TRIP_FAIRNESS_SLACK, DEADLINE_AVG_MPH, DEADLINE_DISPATCH_MIN_SLACK_H,
+    DEADLINE_DISPATCH_SLACK_RANGE, DEADLINE_MIN_SEGMENT_MPH, DEADLINE_PLANNING_SPEED_FACTOR,
+    DEADLINE_SAMPLE_MI, DISPATCH_FLAT_MINIMUM_BY_LEVEL, HOOKUP_FEE,
+    LONG_HAUL_MINIMUM_RATE_BY_LEVEL, SHORT_HAUL_FULL_PREMIUM_MI, SHORT_HAUL_RATE_BY_LEVEL,
+    SHORT_HAUL_TAPER_END_RATE_BY_LEVEL,
+};
+
+pub use urgency::{
+    LoadUrgency, FLEXIBLE_LOAD_PAY_MULT, FLEXIBLE_LOAD_SHARE, FLEXIBLE_LOAD_SLACK_RANGE,
+    HOT_LOAD_PAY_MULT, HOT_LOAD_SHARE, HOT_LOAD_SLACK, STANDARD_LOAD_SLACK_RANGE,
 };
 
 mod catalog;
@@ -126,6 +143,11 @@ pub struct Job {
     pub destination: String,
     /// shortest-route miles, used for pay and deadline
     pub distance_mi: f64,
+    /// The miles of the road dispatch sent the truck, when longer than
+    /// the posted `distance_mi`; 0 when it is the posted road. Paid and
+    /// credited at settlement. `distance_mi` stays the posted figure, which
+    /// the shipper's yard and dock draws are seeded from.
+    pub dispatched_mi: f64,
     pub pay: f64,
     pub deadline_game_h: f64,
     /// market multiplier already applied to pay
@@ -163,6 +185,11 @@ pub struct Job {
     /// The placarded material, for placarded cargo; None for an old save
     /// whose packaged load never named one.
     pub hazmat: Option<&'static hazmat::HazmatCommodity>,
+    /// How fast the shipper needs it: a hot load pays more on a tight
+    /// deadline, a flexible delivery less on a wide one.
+    pub urgency: LoadUrgency,
+    /// A load that rides a ferry: its crossing, fare and passage.
+    pub ferry: Option<ferry_lane::FerryLoad>,
 }
 
 /// Seasonal weight restriction recorded when a job is dispatched.
@@ -177,12 +204,31 @@ pub struct SeasonalWeightLimit {
 pub struct DescribeOptions<'a> {
     pub index: Option<usize>,
     pub total: Option<usize>,
-    /// `"Pays"` when empty.
-    pub pay_label: &'a str,
     pub trailer_note: &'a str,
     pub display_pay: Option<f64>,
-    pub market_preview: &'a str,
+    /// After "Pays N dollars, ": what the driver keeps, such as
+    /// "about 247 to you".
+    pub pay_preview: &'a str,
     pub distance_text: &'a str,
+    /// The empty drive to a pickup in another city, such as "40 miles".
+    pub empty_first: &'a str,
+    /// Any closing sentences, such as a weight warning.
+    pub extra: &'a str,
+    /// Say the load's weight in metric tonnes, for a player whose readouts
+    /// are in kilometers; US tons otherwise.
+    pub metric: bool,
+}
+
+/// "Buffalo to Jamestown, New York", naming the state once when both
+/// cities share it.
+/// The origin as a route names it: the city alone when the destination is
+/// in the same state, which the destination then says.
+pub fn route_origin<'a>(origin: &'a str, destination: &str) -> &'a str {
+    let state = |place: &str| place.rsplit_once(", ").map(|(_, s)| s.to_string());
+    match (origin.rsplit_once(", "), state(destination)) {
+        (Some((city, from_state)), Some(to_state)) if from_state == to_state => city,
+        _ => origin,
+    }
 }
 
 impl Job {
@@ -218,6 +264,7 @@ impl Job {
             origin_location: origin_location.to_string(),
             destination: destination.to_string(),
             distance_mi,
+            dispatched_mi: 0.0,
             pay,
             deadline_game_h,
             market_mult: 1.0,
@@ -236,7 +283,46 @@ impl Job {
             seasonal_weight_limit: None,
             team: false,
             hazmat: hazmat::default_commodity(cargo.key),
+            urgency: LoadUrgency::Standard,
+            ferry: None,
         }
+    }
+
+    /// Dispatch sent the truck a longer road than the board posted, for
+    /// construction or weather the board could not see. The carrier pays
+    /// the miles it sends: pay scales with them, the deadline gains the
+    /// extra driving time, and the settlement credits the miles driven.
+    /// True when anything changed. A shorter road keeps the posted pay.
+    pub fn rerate_for_dispatched_miles(&mut self, miles: f64, extra_drive_h: f64) -> bool {
+        let miles = round_py_n(miles, 1);
+        if self.bobtail || self.distance_mi <= 0.0 || miles <= self.credited_mi() + 0.5 {
+            return false;
+        }
+        self.pay = round_py_n(self.pay * miles / self.credited_mi(), 2);
+        self.deadline_game_h = round_py_n(self.deadline_game_h + extra_drive_h.max(0.0), 1);
+        self.dispatched_mi = miles;
+        true
+    }
+
+    /// The miles paid and credited: the road dispatch sent, else the posted.
+    pub fn credited_mi(&self) -> f64 {
+        if self.dispatched_mi > 0.0 {
+            self.dispatched_mi
+        } else {
+            self.distance_mi
+        }
+    }
+
+    /// "29 head of fed cattle" for a live cattle load; None for any other.
+    pub fn cattle_head_text(&self) -> Option<String> {
+        if self.cargo.key != crate::sim::livestock::LIVESTOCK_CARGO_KEY {
+            return None;
+        }
+        let kind = crate::sim::livestock::CattleKind::for_origin(&self.origin_type);
+        Some(crate::sim::livestock::head_text(
+            kind.head_for_tons(self.weight_tons),
+            kind,
+        ))
     }
 
     pub fn spoken_origin(&self) -> &str {
@@ -269,6 +355,8 @@ impl Job {
         })
     }
 
+    /// The board line: only what decides whether to take the load. The
+    /// facilities, equipment and market are on the job details screen.
     pub fn describe(&self, opts: &DescribeOptions<'_>) -> String {
         let prefix = match opts.index {
             Some(index) => format!(
@@ -279,35 +367,34 @@ impl Job {
             ),
             None => String::new(),
         };
-        let condition = market_condition(self.market_mult);
-        let market = if condition != "steady" {
-            format!(" Market {condition}.")
-        } else {
-            String::new()
-        };
-        let preview = if opts.market_preview.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", opts.market_preview)
-        };
         let endorsement = if self.cargo.credentials.is_empty() {
             String::new()
         } else {
             format!(" Requires {}.", credentials_clause(self.cargo.credentials))
         };
-        // Whole sentences, so a catalog has each one with its words: the
-        // load, the pay and the deadline are each a line of their own.
+        // Whole sentences, so a catalog has each one with its words.
         let tons = fmt_f(self.weight_tons, 0);
+        let tonnes = fmt_f(self.weight_tons * 0.90718474, 0);
         let cargo = self.spoken_cargo_label();
-        let pickup = self.origin_offer_text();
+        let destination = self.spoken_destination();
+        let origin = route_origin(self.spoken_origin(), destination);
         // A load for a border transfer yard names its Mexican consignee;
         // the yard in the US city is still where the trailer is delivered.
-        let load = match load_card_line(self, self.spoken_destination()) {
-            Some(card) => format!("{tons} tons of {cargo} from {pickup} {card}."),
-            None => {
-                let dropoff = self.destination_offer_text();
-                format!("{tons} tons of {cargo} from {pickup} to {dropoff}.")
+        let load = match load_card_line(self, destination) {
+            Some(card) if opts.metric => {
+                format!("{tonnes} tonnes of {cargo} from {origin} {card}.")
             }
+            None if opts.metric => {
+                format!("{tonnes} tonnes of {cargo} from {origin} to {destination}.")
+            }
+            Some(card) => format!("{tons} tons of {cargo} from {origin} {card}."),
+            None => format!("{tons} tons of {cargo} from {origin} to {destination}."),
+        };
+        // Live cattle: how many head. The 28-hour limit is on the load's
+        // details, in the status and in Check the cattle.
+        let cattle = match self.cattle_head_text() {
+            Some(head) => format!(" {head}."),
+            None => String::new(),
         };
         let trailer = if opts.trailer_note.is_empty() {
             String::new()
@@ -321,13 +408,17 @@ impl Job {
             ),
             None => String::new(),
         };
+        let empty_first = if opts.empty_first.is_empty() {
+            String::new()
+        } else {
+            let miles = opts.empty_first;
+            format!(" {miles} empty to the pickup first.")
+        };
         let pay = fmt_grouped(opts.display_pay.unwrap_or(self.pay), 0);
-        let pay_text = match opts.pay_label {
-            "" | "Pays" => format!("Pays {pay} dollars."),
-            "Carrier gross" => format!("Carrier gross {pay} dollars."),
-            "Direct gross" => format!("Direct gross {pay} dollars."),
-            "Gross revenue" => format!("Gross revenue {pay} dollars."),
-            other => format!("{other} {pay} dollars."),
+        let pay_text = if opts.pay_preview.is_empty() {
+            format!("Pays {pay} dollars.")
+        } else {
+            format!("Pays {pay} dollars, {}.", opts.pay_preview)
         };
         let distance = if opts.distance_text.is_empty() {
             format!("{} miles", fmt_f(self.distance_mi, 0))
@@ -335,18 +426,29 @@ impl Job {
             opts.distance_text.to_string()
         };
         let hours = fmt_f(self.deadline_game_h, 0);
-        let deadline = if self.team {
-            format!(
-                "Deadline {hours} hours. Team load: you and a co-driver take turns at the wheel."
-            )
-        } else if self.deadline_covers_rest {
-            format!("Deadline {hours} hours, includes a 10-hour rest.")
+        let terms = if self.deadline_covers_rest && !self.team {
+            format!("{distance}, deadline {hours} hours with a 10-hour rest.")
         } else {
-            format!("Deadline {hours} hours.")
+            format!("{distance}, deadline {hours} hours.")
         };
-        let equipment = self.cargo.equipment_text();
+        let team = if self.team {
+            "Team load: you and a co-driver take turns at the wheel."
+        } else {
+            ""
+        };
+        // The urgency sits between the deadline and the team sentence.
+        let deadline = [terms.as_str(), self.urgency.board_sentence(), team]
+            .into_iter()
+            .filter(|sentence| !sentence.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let extra = if opts.extra.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", opts.extra)
+        };
         format!(
-            "{prefix}{load} {distance}. {pay_text} {deadline} Equipment: {equipment}.{trailer}{seasonal_weight}{preview}{market}{endorsement}"
+            "{prefix}{load}{cattle} {deadline}{empty_first} {pay_text}{trailer}{seasonal_weight}{endorsement}{extra}"
         )
     }
 
@@ -357,6 +459,17 @@ impl Job {
             self.spoken_origin(),
             &self.origin_locality,
         )
+    }
+
+    /// The pickup's own name, for a line spoken in its city: "Buffalo
+    /// Grocery Distribution Center", or the metro market when it has none.
+    pub fn origin_short_name(&self) -> String {
+        let name = self.origin_location.trim();
+        if self.origin_type == "metro_market" || is_legacy_facility_name(self.spoken_origin(), name)
+        {
+            return self.origin_offer_text();
+        }
+        name.to_string()
     }
 
     pub fn origin_offer_text(&self) -> String {
@@ -445,7 +558,10 @@ impl Job {
     /// window earns the full flat bonus, with no extra reward for racing in
     /// far ahead of the appointment. `on_time_bonus` defaults to 0.15.
     pub fn payout(&self, hours_taken: f64, damage_pct: f64, on_time_bonus: f64) -> f64 {
-        let mut pay = self.pay;
+        // A ferry fare in the pay passes through to the ship: no bonus,
+        // late cut or damage cut applies to it.
+        let fare = self.ferry_fare_usd();
+        let mut pay = (self.pay - fare).max(0.0);
         if hours_taken <= self.deadline_game_h {
             pay *= 1.0 + on_time_bonus;
         } else {
@@ -457,7 +573,7 @@ impl Job {
         } else {
             pay *= (1.0 - damage_pct / 200.0).max(0.7);
         }
-        round_py_n(pay, 2)
+        round_py_n(pay + fare, 2)
     }
 
     /// `job.payout(hours_taken, damage_pct)` with the default on-time bonus.
@@ -556,11 +672,20 @@ pub fn job_payload(job: &Job) -> Map<String, Value> {
             })
         }),
         "team": job.team,
+        "urgency": job.urgency.key(),
     });
     match value {
         Value::Object(mut map) => {
             if let Some(material) = job.hazmat {
                 map.insert("hazmat".into(), json!(material.key));
+            }
+            if job.dispatched_mi > 0.0 {
+                map.insert("dispatched_mi".into(), json!(job.dispatched_mi));
+            }
+            if let Some(ferry) = &job.ferry {
+                if let Ok(value) = serde_json::to_value(ferry) {
+                    map.insert("ferry".into(), value);
+                }
             }
             map
         }
@@ -622,6 +747,7 @@ pub fn job_from_payload(data: &Map<String, Value>) -> Option<Job> {
         number("deadline_game_h")?,
     );
     job.market_mult = json_f64(data.get("market_mult"), 1.0);
+    job.dispatched_mi = json_f64(data.get("dispatched_mi"), 0.0).max(0.0);
     job.origin_type = str_or(data, "origin_type", "metro_market");
     job.destination_location = destination_location;
     job.destination_type = str_or(data, "destination_type", "metro_market");
@@ -654,6 +780,10 @@ pub fn job_from_payload(data: &Map<String, Value>) -> Option<Job> {
     {
         job.hazmat = Some(material);
     }
+    job.urgency = LoadUrgency::from_key(data.get("urgency").and_then(Value::as_str).unwrap_or(""));
+    job.ferry = data
+        .get("ferry")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     Some(job)
 }
 
@@ -757,7 +887,7 @@ pub const MIN_JOB_DISTANCE_MI: f64 = 25.0;
 // The dispatch board itself grows with seniority: proven drivers get shown
 // more freight per visit. These are career-ladder unlocks, spoken at the
 // matching level-up.
-pub const BOARD_OFFER_LEVELS: &[(i64, usize)] = &[(6, 6), (10, 7), (12, 8)];
+pub const BOARD_OFFER_LEVELS: &[(i64, usize)] = &[(6, 6), (10, 7), (12, 8), (31, 9)];
 pub const BASE_BOARD_OFFERS: usize = 5;
 
 // Specialized company drivers (level 11+) see endorsement freight weighted
@@ -780,6 +910,40 @@ pub const HELD_CREDENTIAL_FACILITY_BONUS: f64 = 1.5;
 pub const THIN_OUTBOUND_ORIGIN_WEIGHT: f64 = 0.25;
 pub const PREMIUM_LANE_LEVEL: i64 = 12;
 pub const PREMIUM_LANE_LONG_HAUL_BIAS: f64 = 0.5;
+
+/// The draw weight of a destination in the United States (Alaska included)
+/// on a board whose carrier is based in Canada and whose origin is in
+/// Canada. Every other destination, and every US-based carrier, keeps 1.
+/// It is a draw weight, not a lane rule: the lane table in `cross_border`
+/// still decides what may be hauled.
+///
+/// Derived. Target p = 0.192: the 2018 transborder share of long-distance
+/// (25 km or more) for-hire shipments in Statistics Canada table
+/// 23-10-0219-01, "Trucking Commodity Origin and Destination Survey,
+/// shipments by shipment type" (10.0 M transborder of 52.0 M long-distance;
+/// local shipments are all domestic, so long-distance = all minus local).
+/// The survey counts for-hire carriers based in Canada; 2018 is its last
+/// year. w is the value, found by bisection and rounded to two decimals,
+/// at which the reference fleet's US share of loads is p, capped at 1.
+/// Measured 2026-11-25: 34.5% with no weight, 19.15% at w = 0.29. The
+/// fleet is 532 pairs at 3 levels, 1,596 cells of 20 boards of 8 loads; the
+/// 4 cells whose boards post no load carry no share, so the mean is over
+/// 1,592. Pooled, 41.4% of the fleet's loaded miles are on transborder
+/// loads, beside the survey's 38.7% of tonne-kilometres (not fitted).
+///
+/// The reference fleet is assumed, not surveyed: every pair of a Canadian
+/// carrier and a city where it hires and the home rule passes (the careers
+/// the picker offers), each pair once, at levels 1, 8 and 20 in equal
+/// parts, with every certificate granted by that level held. The locals and
+/// Mattawa River are in it at zero, as the survey counts carriers that never
+/// cross. Geography and the run band spread the share across boards: a
+/// long-haul national stays well above p and a regional falls below it.
+///
+/// `canadian_border_share::the_reference_fleet_sits_in_the_survey_range`
+/// recomputes the fleet share and fails outside 19.0 to 21.5%, the table's
+/// 2014 to 2018 range; the ignored `calibrate_the_canadian_border_weight`
+/// in the same file reproduces w.
+pub const CANADIAN_BORDER_WEIGHT: f64 = 0.29;
 
 /// Canonical from:to lane for dispatch-variety memory.
 pub fn lane_key(world: &World, job: &Job) -> String {

@@ -12,9 +12,10 @@
 //! `<label>` is the project version ([`project_version`]), or `--tag`
 //! (used for developer snapshots).
 //!
-//! The pipeline is `cargo build --release -p freight-fate
-//! --no-default-features --features visuals` (no agent server in a player
-//! build, and the visual display named, since it is one of the defaults),
+//! The pipeline is one `cargo build --release` of the game
+//! (`--no-default-features --features freight-fate/visuals`: no agent
+//! server in a player build, and the visual display named, since it is one
+//! of the defaults) together with ff-core's `ff-bake` and `ff-pack-names`,
 //! then `ff-bake` to turn the JSON data tree into `world.ffdata`, then a
 //! `FreightFate/` folder with the executable renamed to `FreightFate`. On
 //! macOS it creates `FreightFate.app` with the executable under
@@ -25,13 +26,16 @@
 //! is notarized and stapled before it is archived; without them it is
 //! ad-hoc signed for local use.
 
+pub mod android;
 pub mod appimage;
 mod archive;
 pub mod ios;
-pub mod ios_signing;
 mod macos;
-mod packs;
+pub(crate) mod packs;
 pub mod plist;
+pub mod seal;
+pub mod station_packs;
+pub mod updates;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -77,11 +81,13 @@ const RUST_BAKED_SOURCE_FILES: &[&str] = &[
     "city_services.json",
     "facility_approaches.json",
     "facility_endpoints.json",
+    "ferries.json",
     "local_approaches.json",
     "local_geometry.json",
     "radio_catalog.json",
     "radio_community.json",
     "radio_imported.json",
+    "radio_imported_canada.json",
     "street_limits.json",
     "world_data/index.json",
     "world_data/geo.json",
@@ -89,6 +95,8 @@ const RUST_BAKED_SOURCE_FILES: &[&str] = &[
     "world_data/ca/cities.json",
     "world_data/us/gameplay/curves.jsonl",
     "world_data/us/gameplay/curve_artifacts.jsonl",
+    "world_data/ca/gameplay/curves.jsonl",
+    "world_data/ca/gameplay/curve_artifacts.jsonl",
 ];
 /// Loose runtime data files still shipped as files, because the container
 /// does not cover them. Empty today -- everything the game loads is baked --
@@ -101,12 +109,10 @@ const LICENSED_SOUND_TREE: &str = "sounds-licensed";
 /// Build-only leftovers in the Cargo profile directory that carry a native
 /// suffix on some platforms but are not runtime libraries.
 const CARGO_NON_RUNTIME_SUFFIXES: &[&str] = &["pdb", "d", "rlib", "lib", "exp"];
-/// The packs an update skips: most of the download, and they rarely change
-/// between builds. The in-game updater fetches the rest of a zip release by
-/// byte range and keeps the player's own packs when their size and CRC-32
-/// match the zip's index; build_info.json records both.
-pub const UPDATE_SKIPPED_PACKS: &[&str] =
-    &["freight_fate/music.pak", "freight_fate/channel3000.pak"];
+/// The big pack every release carries. It rarely changes between builds,
+/// so the in-game updater usually keeps the player's own (it compares every
+/// file against the release's signed file index; see `release/updates.rs`).
+pub const UPDATE_SKIPPED_PACKS: &[&str] = &["freight_fate/music.pak"];
 
 /// Where the checkout keeps its build output.
 pub fn dist_dir() -> PathBuf {
@@ -124,26 +130,46 @@ pub fn staged_dir() -> PathBuf {
 }
 
 /// The version a developer snapshot reports: `[workspace.metadata.release]
-/// package-version` in the root Cargo.toml (`1.9.5.dev0`). It carries the
+/// package-version` in the root Cargo.toml (`2.0.0.dev0`). It carries the
 /// `.devN` the crate version cannot, so a snapshot never calls itself the
 /// stable release.
 pub fn project_version() -> Result<String> {
+    release_metadata("package-version")?
+        .ok_or_else(|| "Cargo.toml has no [workspace.metadata.release] package-version".into())
+}
+
+/// A string under `table` in the root Cargo.toml, or `None` when it has none.
+fn root_manifest_value(table: &str, key: &str) -> Result<Option<String>> {
     let manifest = util::read_text(&util::repo_root().join("Cargo.toml"))?;
     let mut in_table = false;
     for line in manifest.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_table = line == "[workspace.metadata.release]";
+            in_table = line == table;
             continue;
         }
         if in_table {
-            if let Some(value) = line.strip_prefix("package-version") {
-                let value = value.trim_start().trim_start_matches('=').trim();
-                return Ok(value.trim_matches('"').to_string());
+            if let Some(value) = line.strip_prefix(key) {
+                let value = value.trim_start();
+                if let Some(value) = value.strip_prefix('=') {
+                    let value = value.split('#').next().unwrap_or("").trim();
+                    return Ok(Some(value.trim_matches('"').to_string()));
+                }
             }
         }
     }
-    Err("Cargo.toml has no [workspace.metadata.release] package-version".into())
+    Ok(None)
+}
+
+/// A value under `[workspace.metadata.release]` in the root Cargo.toml.
+pub fn release_metadata(key: &str) -> Result<Option<String>> {
+    root_manifest_value("[workspace.metadata.release]", key)
+}
+
+/// The workspace's Cargo version (`[workspace.package] version`).
+pub fn crate_version() -> Result<String> {
+    root_manifest_value("[workspace.package]", "version")?
+        .ok_or_else(|| "Cargo.toml has no [workspace.package] version".into())
 }
 
 /// `version`: print the project version, or with `--release-line` the
@@ -211,7 +237,7 @@ pub fn cargo_exe_name(platform: &str) -> String {
 
 /// True for public 1.8 nightlies and Career 1.9 tester prereleases.
 pub fn is_snapshot_label(label: &str) -> bool {
-    if label.starts_with("nightly-") {
+    if label.starts_with("nightly-") || label.starts_with("alpha-") || label.starts_with("beta-") {
         return true;
     }
     label
@@ -235,23 +261,6 @@ fn build_commit() -> String {
     util::git(&util::repo_root(), &["rev-parse", "HEAD"]).unwrap_or_default()
 }
 
-fn file_crc32(path: &Path) -> Result<u32> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut hasher = crc32fast::Hasher::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finalize())
-}
-
 /// Record what this build is, for the in-game updater.
 ///
 /// `package_version` is what the game reports as its own version, and what
@@ -270,10 +279,7 @@ pub fn stamp_build_info(root: &Path, label: &str) -> Result<()> {
             format!("v{}", label.strip_prefix('v').unwrap_or(label))
         }),
     );
-    info.insert(
-        "channel",
-        Value::from(if snapshot { "dev" } else { "stable" }),
-    );
+    info.insert("channel", Value::from(updates::channel_of(label)));
     info.insert(
         "built_at",
         Value::from(chrono::Utc::now().format("%Y-%m-%d").to_string()),
@@ -283,21 +289,6 @@ pub fn stamp_build_info(root: &Path, label: &str) -> Result<()> {
         Value::from(label_package_version(label)?),
     );
     info.insert("commit", Value::from(build_commit()));
-    let mut packs = Vec::new();
-    for relative in UPDATE_SKIPPED_PACKS {
-        let path = root.join(relative);
-        if path.is_file() {
-            let size = path.metadata().map_err(|e| e.to_string())?.len();
-            let mut record = Object::new();
-            record.insert("path", Value::from(*relative));
-            record.insert("size", Value::from(size));
-            record.insert("crc32", Value::from(file_crc32(&path)? as u64));
-            packs.push(Value::Object(record));
-        }
-    }
-    if !packs.is_empty() {
-        info.insert("packs", Value::Array(packs));
-    }
     util::write_text(
         &root.join("build_info.json"),
         &pyjson::dumps(&Value::Object(info), &pyjson::Options::indent(2)),
@@ -333,11 +324,17 @@ fn stage_release_docs(root: &Path) -> Result<()> {
     // not part of the game: a player never reads it.
 }
 
+/// The packs copied from `assets/` into a build beside `sounds.pak`. No
+/// radio station pack is one of them, Channel 3000's included: the game
+/// downloads those.
+const STAGED_PACKS: [&str; 1] = ["music.pak"];
+
 /// Stage the approved packs and keep the credits readable.
 fn stage_sound_pack(root: &Path) -> Result<()> {
     let assets = util::repo_root().join(SOURCE_ASSETS);
     let package = root.join("freight_fate");
-    for pack in ["sounds.pak", "music.pak", "channel3000.pak"] {
+    packs::stage_effects_pack(&assets, &package.join("sounds.pak"))?;
+    for pack in STAGED_PACKS {
         util::copy_file(&assets.join(pack), &package.join(pack))?;
     }
     let credits = assets.join("sounds").join("CREDITS.md");
@@ -350,25 +347,57 @@ fn stage_sound_pack(root: &Path) -> Result<()> {
     util::copy_file(&credits, &root.join("SOUND_CREDITS.md"))
 }
 
-fn cargo_build_command(target_dir: Option<&Path>) -> Command {
+fn cargo_build_command(target_dir: Option<&Path>, label: &str) -> Result<Command> {
     let mut cmd = Command::new("cargo");
+    // What the in-game updater knows this build as: its public update key,
+    // version and channel, baked into hearken-update.
+    for (name, value) in updates::bake_vars(label, &crate_version()?)? {
+        cmd.env(name, value);
+    }
+    seal::configure(&mut cmd)?;
     // No default features: the agent server is dev tooling, and a player has
     // no use for an agent at the wheel. The visual display is a default too,
     // so it is named back in.
+    //
+    // ff-bake and ff-pack-names come out of the same invocation. Built on
+    // their own (`cargo run -p ff-core`), Cargo resolves ff-core's
+    // dependencies with fewer features and without the update and seal
+    // variables above, and so compiled hearken-seal, ff-core and a dozen
+    // dependencies a second time. In one invocation the game's own units
+    // are unchanged (same features, same profile) and the two tools only add
+    // their own link.
     cmd.args([
         "build",
         "--release",
         "-p",
         RUST_PACKAGE,
+        "-p",
+        "ff-core",
         "--no-default-features",
         "--features",
-        "visuals",
+        "freight-fate/visuals",
+        "--bin",
+        RUST_BIN_STEM,
+        "--bin",
+        BAKE_BIN,
+        "--bin",
+        PACK_NAMES_BIN,
     ]);
     if let Some(dir) = target_dir {
         cmd.arg("--target-dir").arg(dir);
     }
     cmd.current_dir(util::repo_root());
-    cmd
+    Ok(cmd)
+}
+
+/// ff-core's world baker, built beside the game by [`cargo_build_command`].
+const BAKE_BIN: &str = "ff-bake";
+/// ff-core's pack lister, built beside the game; see `packs::verify_sound_packs`.
+const PACK_NAMES_BIN: &str = "ff-pack-names";
+
+/// A program the release build left in `profile_dir`.
+fn release_tool(profile_dir: &Path, name: &str) -> PathBuf {
+    profile_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn cargo_profile_dir(target_dir: Option<&Path>) -> PathBuf {
@@ -382,6 +411,21 @@ fn cargo_profile_dir(target_dir: Option<&Path>) -> PathBuf {
 /// staging, so a data tree that fails to load fails the build here rather
 /// than in front of a player.
 pub fn bake_world_data(target_dir: Option<&Path>, out: Option<&Path>) -> Result<PathBuf> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "--release", "-p", "ff-core", "--bin", BAKE_BIN]);
+    if let Some(dir) = target_dir {
+        cmd.arg("--target-dir").arg(dir);
+    }
+    cmd.arg("--");
+    run_bake(cmd, out)
+}
+
+/// [`bake_world_data`] with an `ff-bake` that is already built.
+fn bake_world_data_with(baker: &Path, out: Option<&Path>) -> Result<PathBuf> {
+    run_bake(Command::new(baker), out)
+}
+
+fn run_bake(mut cmd: Command, out: Option<&Path>) -> Result<PathBuf> {
     let repo = util::repo_root();
     let source = repo.join("data");
     if !source.join("world_data").is_dir() {
@@ -396,13 +440,7 @@ pub fn bake_world_data(target_dir: Option<&Path>, out: Option<&Path>) -> Result<
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut cmd = Command::new("cargo");
-    cmd.args(["run", "--release", "-p", "ff-core", "--bin", "ff-bake"]);
-    if let Some(dir) = target_dir {
-        cmd.arg("--target-dir").arg(dir);
-    }
-    cmd.arg("--")
-        .arg("--data-dir")
+    cmd.arg("--data-dir")
         .arg(&source)
         .arg("--out")
         .arg(&destination)
@@ -523,7 +561,7 @@ fn stage_rust_build(
 ) -> Result<PathBuf> {
     let repo = util::repo_root();
     let assets = repo.join(SOURCE_ASSETS);
-    for pack in ["sounds.pak", "music.pak", "channel3000.pak"] {
+    for pack in ["sounds.pak", "music.pak"] {
         require_real_pack(&assets.join(pack))?;
     }
     let plan = plan_rust_layout(profile_dir, &repo, platform, baked_data)?;
@@ -715,8 +753,29 @@ pub fn verify_no_shipped_secrets(build: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A build must carry no radio station pack: the game downloads each into
+/// the player's data folder, where the player can add or remove it.
+fn refuse_shipped_station_packs(resource_root: &Path) -> Result<()> {
+    for dir in [
+        resource_root.to_path_buf(),
+        resource_root.join("freight_fate"),
+    ] {
+        for pin in station_packs::STATION_PACKS {
+            if dir.join(pin.file).exists() {
+                return Err(format!(
+                    "The build carries {} in {}; station packs are downloads and must \
+                     not ship",
+                    pin.file,
+                    dir.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Prove the staged folder holds what the binary loads.
-fn verify_rust_payload(build: &Path, platform: &str) -> Result<()> {
+fn verify_rust_payload(build: &Path, platform: &str, pack_lister: &Path) -> Result<()> {
     let executable_root = runtime_root(build);
     let root = if is_app(build) {
         build.join("Contents").join("Resources")
@@ -736,7 +795,6 @@ fn verify_rust_payload(build: &Path, platform: &str) -> Result<()> {
         root.join("SOUND_CREDITS.md"),
         root.join("freight_fate").join("sounds.pak"),
         root.join("freight_fate").join("music.pak"),
-        root.join("freight_fate").join("channel3000.pak"),
         root.join("freight_fate")
             .join(LOOSE_SOUND_TREE)
             .join("CREDITS.md"),
@@ -814,7 +872,8 @@ fn verify_rust_payload(build: &Path, platform: &str) -> Result<()> {
     }
     // macOS and Linux: SDL2, Prism and the audio engine are compiled into the
     // executable; staging refuses a dynamic SDL2 link.
-    packs::verify_sound_packs(build)?;
+    packs::verify_sound_packs(build, pack_lister)?;
+    refuse_shipped_station_packs(&root)?;
     verify_no_shipped_secrets(build)?;
     if platform != "win32" && !is_executable(&exe) {
         return Err(format!(
@@ -896,12 +955,14 @@ fn build_rust(
     if macos_non_launch_verify && platform != "darwin" {
         return Err("macOS non-launch verification requires macOS".into());
     }
-    // Restore the verified music and Channel 3000 packs before Cargo runs.
+    // Restore the verified music pack before Cargo runs.
     packs::ensure_music_pack(None)?;
-    packs::ensure_channel3000_pack(None)?;
-    util::run(&mut cargo_build_command(target_dir))?;
+    // The station packs are not shipped: the game downloads them. A build
+    // fails while one is not published with its pinned size.
+    station_packs::require_published()?;
+    util::run(&mut cargo_build_command(target_dir, label)?)?;
     let profile_dir = cargo_profile_dir(target_dir);
-    let baked = bake_world_data(target_dir, None)?;
+    let baked = bake_world_data_with(&release_tool(&profile_dir, BAKE_BIN), None)?;
     let build = stage_rust_build(&profile_dir, &staged_dir(), &baked, platform, label)?;
     let resource_root = if is_app(&build) {
         build.join("Contents").join("Resources")
@@ -910,7 +971,11 @@ fn build_rust(
     };
     stamp_build_info(&resource_root, label)?;
     stage_release_docs(&resource_root)?;
-    verify_rust_payload(&build, platform)?;
+    verify_rust_payload(
+        &build,
+        platform,
+        &release_tool(&profile_dir, PACK_NAMES_BIN),
+    )?;
     strip_user_data(&build);
     if run_smoke {
         smoke_check(&build, platform)?;

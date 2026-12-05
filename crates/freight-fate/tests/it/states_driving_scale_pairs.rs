@@ -55,7 +55,7 @@ fn ten_times_rig() -> Rig {
 fn notices_for(rig: &Rig, name: &str) -> usize {
     rig.transcript()
         .iter()
-        .filter(|line| line.contains("Open weigh station ahead") && line.contains(name))
+        .filter(|line| line.contains("Open weigh station in") && line.contains(name))
         .count()
 }
 
@@ -67,7 +67,12 @@ fn drive_past(rig: &mut Rig, scale_mi: f64, past_mi: f64, reminder: &str) -> Opt
     let mut reminded_at: Option<usize> = None;
     let mut lead = None;
     for frame in 0..20_000 {
-        rig.drive.trip.truck.velocity_mps = mph_to_mps(61.0);
+        // 61 on the highway, at the limit through a town (Memphis's 35
+        // downtown): a truck held over a town limit fills the channel with
+        // speeding lines no driver would be hearing.
+        let here = rig.drive.trip.position_mi;
+        let (limit, _) = rig.drive.trip.speed_limit_at(here);
+        rig.drive.trip.truck.velocity_mps = mph_to_mps(61.0_f64.min(limit.max(45.0)));
         let before = rig.drive.trip.position_mi;
         rig.step(1, DT, None);
         if reminded_at.is_none() && rig.said(reminder) > 0 {
@@ -377,7 +382,7 @@ fn st_louis_to_little_rock_at_ten_times_names_the_west_memphis_scale_and_gives_r
         "{:?}",
         rig.transcript()
     );
-    assert_eq!(rig.said("Open weigh station ahead"), 1);
+    assert_eq!(rig.said("Open weigh station in"), 1);
     assert_eq!(rig.said(reminder), 1, "{:?}", rig.transcript());
     let lead = lead.unwrap_or_else(|| panic!("no reminder: {:?}", rig.transcript()));
     assert!(lead >= SCALE_REMINDER_REAL_LEAD_S, "{lead} real s");

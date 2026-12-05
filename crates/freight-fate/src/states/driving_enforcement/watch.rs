@@ -68,10 +68,16 @@ impl DrivingState {
         // A truck already cited in this chain law area carries the ticket:
         // a patrol further up the same control does not write it again
         // (the checkpoint's own rule, `update_chain_law`).
-        // A truck braking into the chain-up area to chain up is complying.
-        let chain_level = match self.trip.chain_law_area_at(position) {
+        // A truck braking into the chain-up area to chain up is complying,
+        // and one that rolled onto the grade before the law posted is not
+        // held to it there, nor to a level raised after it rolled in
+        // (`ChainAreaEntry`).
+        let chain_level = match self.observe_chain_area() {
             Some(area)
                 if !self.chain_up_pending()
+                    && self
+                        .chain_area_entry
+                        .under_law(area, self.trip.chain_law_level())
                     && !self.trip.rig_compliant_at(position)
                     && !self
                         .chain_law_cited
@@ -258,7 +264,6 @@ impl DrivingState {
         self.update_scale_bed(ctx);
         if self.ramp_mi.is_none() {
             self.update_marked_unit_passes(ctx, previous_mi);
-            self.update_tableaus(ctx, previous_mi);
         }
         let mut id = std::mem::take(&mut self.post_id_scratch);
         let mut audible: Vec<String> = Vec::new();
@@ -552,12 +557,24 @@ impl DrivingState {
                  They are pulling you in for a walk-around inspection.",
                 observation.detail
             );
-            let lights_message = format!(
-                "Lights and siren behind you. A trooper on this {reason} saw {} and wants a look \
-                 at the truck. Signal with {} and stop on the shoulder.",
-                observation.detail,
-                ctx.control_hint("take_exit")
-            );
+            let detail = &observation.detail;
+            let lights_message = if self.driving_hints(ctx) && ctx.touch_hints() {
+                format!(
+                    "Lights and siren behind you. A trooper on this {reason} saw {detail} and \
+                     wants a look at the truck. Double tap to signal, then stop on the shoulder."
+                )
+            } else if self.driving_hints(ctx) {
+                format!(
+                    "Lights and siren behind you. A trooper on this {reason} saw {detail} and \
+                     wants a look at the truck. Signal with {} and stop on the shoulder.",
+                    ctx.control_hint("take_exit")
+                )
+            } else {
+                format!(
+                    "Lights and siren behind you. A trooper on this {reason} saw {detail} and \
+                     wants a look at the truck. Signal and stop on the shoulder."
+                )
+            };
             self.begin_enforcement_pull_over(
                 ctx,
                 "roadside_walkaround",
@@ -571,12 +588,24 @@ impl DrivingState {
             return;
         }
         let (summary, fine, return_message) = self.observed_stop_terms(observation);
-        let lights_message = format!(
-            "Lights and siren behind you. A trooper on this {reason} saw {}. Signal with {} and \
-             stop on the shoulder.",
-            observation.what,
-            ctx.control_hint("take_exit")
-        );
+        let what = &observation.what;
+        let lights_message = if self.driving_hints(ctx) && ctx.touch_hints() {
+            format!(
+                "Lights and siren behind you. A trooper on this {reason} saw {what}. Double tap \
+                 to signal, then stop on the shoulder."
+            )
+        } else if self.driving_hints(ctx) {
+            format!(
+                "Lights and siren behind you. A trooper on this {reason} saw {what}. Signal with \
+                 {} and stop on the shoulder.",
+                ctx.control_hint("take_exit")
+            )
+        } else {
+            format!(
+                "Lights and siren behind you. A trooper on this {reason} saw {what}. Signal and \
+                 stop on the shoulder."
+            )
+        };
         self.begin_enforcement_pull_over(
             ctx,
             "observed",

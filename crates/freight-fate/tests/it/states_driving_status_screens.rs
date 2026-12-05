@@ -27,6 +27,7 @@ use freight_fate::states::base::{Key, Menu, State};
 use freight_fate::states::driving_menu_states::{
     DriveRef, DriverAppScreenState, DriverAppsState, DrivingStatusScreenState, DrivingStatusState,
 };
+use freight_fate::states::driving_radio_app::RadioStationListState;
 
 const MPH_PER_MPS: f64 = 2.23694;
 
@@ -83,6 +84,37 @@ fn last_main(harness: &PlaytestHarness) -> String {
     harness.app.main_lines().last().cloned().unwrap_or_default()
 }
 
+#[test]
+fn test_local_stations_list_channel_3000_with_the_freight_fate_stations() {
+    // Owner, 2026-11-17: the Tab radio screen read the first 16 receivable
+    // stations, and the Freight Fate group alone is 20, so Channel 3000
+    // never made it. The Radio app's Local stations list took that list over.
+    let mut harness = a_drive("Radio Screen");
+    harness.app.ctx.settings.radio_streamer_safe = false;
+    harness.with_drive(|drive, _| drive.set_channel3000_on_dial(true));
+    let mut list = RadioStationListState::new(drive_ref(&harness), "local");
+    let listed: Vec<String> = list
+        .build_items(&mut harness.app.ctx)
+        .iter()
+        .map(|item| item.text(&list, &harness.app.ctx))
+        .collect();
+    assert!(
+        listed.iter().any(|l| l.starts_with("Channel 3000,")),
+        "{listed:#?}"
+    );
+    for call_sign in ["WHWX", "WNAH", "WSOZ"] {
+        assert!(
+            listed.iter().any(|l| l.contains(call_sign)),
+            "{call_sign} missing: {listed:#?}"
+        );
+    }
+    // The streams in range everywhere stay on Stations in range.
+    assert!(
+        !listed.iter().any(|l| l.contains("Web radio")),
+        "{listed:#?}"
+    );
+}
+
 // -- the air help and the status screens -------------------------------------------------
 
 #[test]
@@ -131,18 +163,6 @@ fn test_air_brake_help_and_status_are_spoken() {
     assert!(
         driver_lines.iter().any(|l| l.starts_with("Hours:")),
         "{driver_lines:#?}"
-    );
-
-    let radio_lines = screen_lines(&mut harness, "radio");
-    assert!(
-        radio_lines.iter().any(|l| l.starts_with("Radio on.")),
-        "{radio_lines:#?}"
-    );
-    assert!(
-        radio_lines
-            .iter()
-            .any(|l| l.starts_with("Receivable stations:")),
-        "{radio_lines:#?}"
     );
 
     let map_lines = screen_lines(&mut harness, "map");
@@ -387,7 +407,11 @@ fn test_route_and_driver_traffic_name_box_truck_with_cruise_set() {
 #[test]
 fn test_metric_status_lines_do_not_mix_mph_and_miles() {
     let mut harness = PlaytestHarness::new();
-    harness.app.ctx.settings.imperial_units = false;
+    harness
+        .app
+        .ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Metric);
     harness.start_delivery(StartDelivery::named("Metric Status"));
     harness.with_drive(|drive, _| {
         drive.tutorial = None;
@@ -471,17 +495,13 @@ fn test_the_speed_readout_says_what_the_keeper_is_holding_not_just_what_is_set()
     harness.with_drive(|drive, ctx| drive.speak_speed(ctx));
     let said = last_main(&harness);
     assert!(
-        said.contains(
-            "Speed keeper holding 15 miles per hour for the corner, set 25 miles per hour"
-        ),
+        said.contains("Cruise holding 15 for the corner, set 25."),
         "{said}"
     );
-    assert!(!said.contains("holding 25 miles per hour,"), "{said}");
+    assert!(!said.contains("holding 25,"), "{said}");
     let status = harness.with_drive(|d, ctx| d.status_lines(ctx)).join("\n");
     assert!(
-        status.contains(
-            "Speed control: speed keeper holding 15 miles per hour for the corner, set 25"
-        ),
+        status.contains("Cruise holding 15 miles per hour for the corner, set 25"),
         "{status}"
     );
 
@@ -490,10 +510,7 @@ fn test_the_speed_readout_says_what_the_keeper_is_holding_not_just_what_is_set()
     harness.clear_speech();
     harness.with_drive(|drive, ctx| drive.speak_speed(ctx));
     let said = last_main(&harness);
-    assert!(
-        said.contains("Speed keeper holding 25 miles per hour"),
-        "{said}"
-    );
+    assert!(said.contains("Cruise holding 25."), "{said}");
     assert!(!said.contains("set 25"), "{said}");
 
     // The eased point already behind the truck is no longer what it holds.
@@ -504,17 +521,14 @@ fn test_the_speed_readout_says_what_the_keeper_is_holding_not_just_what_is_set()
     harness.clear_speech();
     harness.with_drive(|drive, ctx| drive.speak_speed(ctx));
     let said = last_main(&harness);
-    assert!(
-        said.contains("Speed keeper holding 25 miles per hour"),
-        "{said}"
-    );
+    assert!(said.contains("Cruise holding 25."), "{said}");
     assert!(!said.contains("for the corner"), "{said}");
 }
 
 #[test]
 fn test_the_speed_readout_names_the_slow_car_setting_the_keepers_number() {
     // Agent drive, I-35, 2026-09-11: a car doing 51 held the truck at 51
-    // through twenty miles of a 58 zone, and Space answered "speed keeper
+    // through twenty miles of a 58 zone, and Space answered "cruise
     // holding 58" every time -- the SET number, with nothing naming the car.
     // The loop publishes what it held and why, as cruise does.
     let mut harness = a_drive("Keeper Follows");
@@ -552,10 +566,10 @@ fn test_the_speed_readout_names_the_slow_car_setting_the_keepers_number() {
     harness.with_drive(|drive, ctx| drive.speak_speed(ctx));
     let said = last_main(&harness);
     assert!(
-        said.contains("Speed keeper holding 51 miles per hour for the traffic ahead, set 58"),
+        said.contains("Cruise holding 51 for the traffic, set 58"),
         "{said}"
     );
-    assert!(!said.contains("holding 58 miles per hour,"), "{said}");
+    assert!(!said.contains("holding 58,"), "{said}");
 
     // The car gone: one number again, and no stale reason.
     harness.with_drive(|drive, ctx| {
@@ -565,9 +579,56 @@ fn test_the_speed_readout_names_the_slow_car_setting_the_keepers_number() {
     harness.clear_speech();
     harness.with_drive(|drive, ctx| drive.speak_speed(ctx));
     let said = last_main(&harness);
-    assert!(
-        said.contains("Speed keeper holding 58 miles per hour"),
-        "{said}"
-    );
-    assert!(!said.contains("for the traffic ahead"), "{said}");
+    assert!(said.contains("Cruise holding 58."), "{said}");
+    assert!(!said.contains("for the traffic"), "{said}");
+}
+
+#[test]
+fn test_status_and_driver_screens_show_windshield_only_when_not_clear() {
+    use ff_core::sim::cab::{Glass, GlassIssue};
+
+    let mut harness = a_drive("fargo_minneapolis");
+    for screen in ["status", "driver"] {
+        let lines = screen_lines(&mut harness, screen);
+        assert!(
+            lines.iter().any(|l| l == "Windshield: frosted"),
+            "{screen} should name cold-start frosted windshield in Fargo: {lines:#?}"
+        );
+    }
+
+    harness.with_drive(|d, _| d.cab.set_windshield_glass(Glass::Clear));
+    for screen in ["status", "driver"] {
+        let lines = screen_lines(&mut harness, screen);
+        assert!(
+            !lines.iter().any(|l| l.contains("Windshield")),
+            "{screen} should omit clear windshield: {lines:#?}"
+        );
+    }
+
+    harness.with_drive(|d, _| d.cab.set_windshield_glass(Glass::Hazy));
+    for screen in ["status", "driver"] {
+        let lines = screen_lines(&mut harness, screen);
+        assert!(
+            lines.iter().any(|l| l == "Windshield: hazy"),
+            "{screen} missing hazy line: {lines:#?}"
+        );
+    }
+
+    harness.with_drive(|d, _| d.cab.set_windshield_glass(Glass::Blocked));
+    for screen in ["status", "driver"] {
+        let lines = screen_lines(&mut harness, screen);
+        assert!(
+            lines.iter().any(|l| l == "Windshield: blocked"),
+            "{screen} missing blocked line: {lines:#?}"
+        );
+    }
+
+    harness.with_drive(|d, _| d.cab.set_windshield_issue(GlassIssue::Fogging));
+    for screen in ["status", "driver"] {
+        let lines = screen_lines(&mut harness, screen);
+        assert!(
+            lines.iter().any(|l| l == "Windshield: fogged"),
+            "{screen} missing fogged line: {lines:#?}"
+        );
+    }
 }

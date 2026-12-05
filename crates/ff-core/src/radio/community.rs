@@ -133,10 +133,16 @@ pub fn new_community_stations(
     dial: &[RadioStation],
     community: Vec<RadioStation>,
 ) -> Vec<RadioStation> {
+    // Nothing to filter: skip indexing the whole dial, which every drive
+    // with no community list (most of them) paid for nothing.
+    if community.is_empty() {
+        return Vec::new();
+    }
     let mut ids: HashSet<String> = dial.iter().map(|s| s.id.clone()).collect();
     let mut streams: HashSet<String> = dial.iter().map(station_identity).collect();
     let mut call_signs: HashSet<String> = dial
         .iter()
+        .filter(|s| super::reserves_call_sign(s))
         .map(|s| call_sign_base(&s.call_sign))
         .filter(|base| !base.is_empty())
         .collect();
@@ -174,6 +180,29 @@ mod tests {
 
     fn list(rows: Vec<Value>) -> String {
         json!({ "schema": 1, "stations": rows }).to_string()
+    }
+
+    #[test]
+    fn a_real_wstk_is_kept_beside_the_sticky() {
+        let sticky = crate::radio::default_radio_catalog()
+            .iter()
+            .find(|s| s.id == crate::radio_rap::RAP_STATION_ID)
+            .cloned()
+            .expect("The Sticky is in the catalog");
+        let mut real = row("community-wstk", "WSTK 104.5", "https://s.example/wstk");
+        real["source_type"] = json!("imported");
+        real["call_sign"] = json!("WSTK-FM");
+        let mut repeat = row("community-krts", "KRTS again", "https://s.example/krts");
+        repeat["call_sign"] = json!("KRTS");
+        let curated = crate::radio::default_radio_catalog()
+            .iter()
+            .find(|s| call_sign_base(&s.call_sign) == "KRTS")
+            .cloned()
+            .expect("KRTS is curated");
+        let rows = parse_community_stations(&list(vec![real, repeat])).unwrap();
+        let kept = new_community_stations(&[sticky, curated], rows);
+        let ids: Vec<&str> = kept.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["community-wstk"]);
     }
 
     #[test]

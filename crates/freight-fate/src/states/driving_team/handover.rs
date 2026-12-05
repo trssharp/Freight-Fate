@@ -11,7 +11,7 @@ use crate::states::driving::DrivingState;
 use crate::states::driving_core::profile_of;
 use crate::states::driving_pause_states::PauseMenuState;
 
-use super::pilot::{StopPurpose, REACH_MPH};
+use super::pilot::StopPurpose;
 use super::TeamMode;
 
 impl DrivingState {
@@ -39,7 +39,7 @@ impl DrivingState {
             && !self.co_driver_driving()
             && self.pull_over.is_none()
             && self.hazard_deadline.is_none()
-            && self.team_available(ctx)
+            && self.team_available()
     }
 }
 
@@ -62,92 +62,162 @@ pub fn job_pairing(ctx: &GameContext, job: &Job) -> Pairing {
 }
 
 /// The terms, as the handover rows' help reads them.
-pub fn terms_text(ctx: &GameContext, name: &str) -> String {
-    let owner = is_owner_operator(&profile_of(ctx).business_status);
-    let pay = if owner {
-        format!(
-            "You pay {name} {} percent of the settlement for the miles they drive.",
-            (co_driver::OWNER_CO_DRIVER_PAY_SHARE * 100.0).round()
-        )
-    } else {
-        format!("Miles {name} drives pay you half.")
-    };
+pub fn terms_text(ctx: &GameContext, co_driver_name: &str) -> String {
     format!(
-        "{pay} Those miles earn you half the experience. While {name} drives, you are logged in the \
-         sleeper berth."
+        "{} {}",
+        back_text(ctx, co_driver_name),
+        pay_text(ctx, co_driver_name)
     )
 }
 
-/// When the co-driver's hours run out before the player's 10-hour rest is
-/// in: how much driving they have. Before it, a player learned that only
-/// after handing over (player report, 2026-10-20).
-fn short_shift_text(ctx: &GameContext, d: &DrivingState, name: &str) -> Option<String> {
+/// The pay and the logbook while the co-driver drives.
+fn pay_text(ctx: &GameContext, co_driver_name: &str) -> String {
+    let owner = is_owner_operator(&profile_of(ctx).business_status);
+    let pay = if owner {
+        format!(
+            "You pay {co_driver_name} {} percent of the settlement for the miles they drive.",
+            (co_driver::OWNER_CO_DRIVER_PAY_SHARE * 100.0).round()
+        )
+    } else {
+        format!("Miles {co_driver_name} drives pay you half.")
+    };
+    format!(
+        "{pay} Those miles earn you half the experience. While {co_driver_name} drives, you are logged in \
+         the sleeper berth."
+    )
+}
+
+/// The minutes the co-driver can drive for the player when their own hours
+/// would end the hand-over: they run out before the receiver, and, with the
+/// player's rest owed, before that rest is in. None otherwise, and with
+/// hours off.
+fn hours_end_handover(ctx: &GameContext, d: &DrivingState) -> Option<f64> {
     let mode = &ctx.settings.hos_mode;
-    let player = &profile_of(ctx).hos;
     let fresh = HosClock::new();
     let co = d.team.as_ref().map_or(&fresh, |team| &team.off_wheel_hos);
     // A co-driver short of their own rest gets it in the sleeper while the
     // player drives; handed the wheel now, what counts is what they have.
-    let hours_left = co_driver::shift_left_min(co, mode)? - co_driver::CO_DRIVER_SUMMON_LEAD_MIN;
-    let rest_left = co_driver::rest_left_min(player);
-    if rest_left <= hours_left {
+    let usable = co_driver::usable_min(co, mode)?;
+    if usable >= drive_min_left(ctx, d) {
         return None;
     }
-    let left = hos::duration_text(hours_left.max(0.0) / 60.0);
+    let player = &profile_of(ctx).hos;
+    if !co_driver::fully_rested(player) && co_driver::rest_left_min(player) <= usable {
+        return None;
+    }
+    Some(usable)
+}
+
+/// The planner's driving minutes from the truck to the receiver.
+fn drive_min_left(ctx: &GameContext, d: &DrivingState) -> f64 {
+    ff_core::models::jobs::route_drive_hours(
+        Some(&d.trip.route),
+        d.trip.position_mi,
+        Some(ctx.world),
+    ) * 60.0
+}
+
+/// When the co-driver's hours run out before the player's 10-hour rest is
+/// in: how much driving they have, and where the shift ends. Before it, a
+/// player learned that only after handing over (player report,
+/// 2026-10-20), and a tester handed over to a co-driver with 85 minutes
+/// left that only this help mentioned (tester report, 2026-11-19).
+///
+/// The flag is true when the text says the hand-back itself, awake with the
+/// player's own hours reaching the receiver, so the help leaves out the
+/// usual "once you have had your 10-hour rest", which would be untrue.
+fn short_shift_text(
+    ctx: &GameContext,
+    d: &DrivingState,
+    co_driver_name: &str,
+) -> Option<(String, bool)> {
+    let mode = &ctx.settings.hos_mode;
+    let player = &profile_of(ctx).hos;
+    let usable = hours_end_handover(ctx, d)?;
+    if co_driver::fully_rested(player) {
+        return None;
+    }
+    let left = hos::duration_text(usable / 60.0);
     // Where their hours reach a lot, they park there; where they do not,
-    // the rest is slept on the shoulder (see `shoulder`).
+    // they stop on the shoulder (see `shoulder`).
     let here = d.trip.position_mi;
-    let reach = hours_left.max(0.0) / 60.0 * REACH_MPH;
+    let reach = usable / 60.0 * d.co_driver_pace_mph();
     let lot_in_reach = d
         .co_driver_stops(StopPurpose::ShiftEnd, here)
         .iter()
         .any(|stop| stop.at_mi <= here + reach);
-    Some(if lot_in_reach {
+    // The player's own logbook as it will stand when the co-driver's shift
+    // ends: that much more time in the sleeper, that much less trip.
+    let mut at_end = player.clone();
+    at_end.sleeper(usable);
+    let trip_after = (drive_min_left(ctx, d) - usable).max(0.0);
+    if co_driver::player_finishes(&at_end, mode, trip_after) {
+        let text = if lot_in_reach {
+            format!(
+                "{co_driver_name} has {left} of driving left, then parks and hands you the wheel. Your own \
+                 hours reach the receiver from there."
+            )
+        } else {
+            format!(
+                "{co_driver_name} has {left} of driving left and no truck lot in reach, so they stop on the \
+                 shoulder and hand you the wheel. Your own hours reach the receiver from there."
+            )
+        };
+        return Some((text, true));
+    }
+    let text = if lot_in_reach {
         format!(
-            "{name} has {left} of driving left, short of your 10-hour rest, so they park and you \
+            "{co_driver_name} has {left} of driving left, short of your 10-hour rest, so they park and you \
              finish it there."
         )
     } else {
         format!(
-            "{name} has {left} of driving left, short of your 10-hour rest, and no truck lot in \
+            "{co_driver_name} has {left} of driving left, short of your 10-hour rest, and no truck lot in \
              reach, so they stop on the shoulder and you finish it there. Shoulder rest is poor \
              and risks a ticket or minor damage."
         )
-    })
+    };
+    Some((text, false))
 }
 
 /// The introduction to team driving, said once per career the first time a
 /// co-driver is offered: at the shipper's dock (`at_dock`) or in the pause
 /// menu. Before it, the rows turned up with nothing to say why (owner
 /// report, 2026-10-19).
-pub fn intro_text(ctx: &GameContext, name: &str, at_dock: bool) -> String {
+pub fn intro_text(co_driver_name: &str, at_dock: bool) -> String {
     let take = if at_dock {
         format!(
-            "{name} can drive from here, or take over later from the pause menu, while you rest \
+            "{co_driver_name} can drive from here, or take over later from the pause menu, while you rest \
              in the sleeper."
         )
     } else {
-        format!("{name} can take the wheel from this menu while you rest in the sleeper.")
+        format!("{co_driver_name} can take the wheel from this menu while you rest in the sleeper.")
     };
+    // When they hand back is on the rows' help with the pay terms, so the
+    // load line stays short (owner, 2026-11-04).
+    format!("This load is long enough to share with a co-driver. {take}")
+}
+
+/// When the co-driver hands the wheel back.
+fn back_text(ctx: &GameContext, co_driver_name: &str) -> String {
     let mode = &ctx.settings.hos_mode;
-    let back = if !co_driver::enforced(mode) {
-        format!("{name} drives to the receiver's gate unless something needs you.")
+    if !co_driver::enforced(mode) {
+        format!("{co_driver_name} drives to the receiver's gate unless something needs you.")
     } else if co_driver::fully_rested(&profile_of(ctx).hos) {
-        format!("{name} drives until their own hours run out.")
+        format!("{co_driver_name} drives until their own hours run out.")
     } else {
-        format!("{name} hands the wheel back once you have had your 10-hour rest.")
-    };
-    format!("This load is long enough to share with a co-driver. {take} {back}")
+        format!("{co_driver_name} hands the wheel back once you have had your 10-hour rest.")
+    }
 }
 
 /// The introduction, if this career has not heard it yet. The caller
 /// marks it heard (`mark_intro_heard`) once it is actually spoken.
-pub fn new_intro(ctx: &GameContext, name: &str, at_dock: bool) -> Option<String> {
+pub fn new_intro(ctx: &GameContext, co_driver_name: &str, at_dock: bool) -> Option<String> {
     let profile = ctx.profile.as_ref()?;
     if co_driver::introduced(&profile.achievement_stats) {
         return None;
     }
-    Some(intro_text(ctx, name, at_dock))
+    Some(intro_text(co_driver_name, at_dock))
 }
 
 /// Record that this career has heard the introduction.
@@ -159,8 +229,8 @@ pub fn mark_intro_heard(ctx: &mut GameContext) {
 
 /// The introduction, if this career has not heard it yet, marked heard:
 /// for a caller that speaks it straight away.
-pub fn take_intro(ctx: &mut GameContext, name: &str, at_dock: bool) -> Option<String> {
-    let intro = new_intro(ctx, name, at_dock)?;
+pub fn take_intro(ctx: &mut GameContext, co_driver_name: &str, at_dock: bool) -> Option<String> {
+    let intro = new_intro(ctx, co_driver_name, at_dock)?;
     mark_intro_heard(ctx);
     Some(intro)
 }
@@ -173,10 +243,17 @@ impl PauseMenuState {
         d: &DrivingState,
     ) -> Vec<MenuItem<PauseMenuState>> {
         if d.co_driver_driving() {
-            let help = match d.co_driver_clock_clause(ctx) {
+            let mut help = match d.co_driver_clock_clause(ctx) {
                 Some(status) => format!("{status} Wakes you and gives you the wheel."),
                 None => "Wakes you and gives you the wheel.".to_string(),
             };
+            // Driving zeroes the unbroken rest, so a rest cut short is lost
+            // (issue 520).
+            if d.player_rest_left_min(ctx)
+                .is_some_and(|left| left > 0.0 && left < ff_core::sim::hos::SLEEP_MIN)
+            {
+                help.push_str(" Your 10-hour rest starts over.");
+            }
             return vec![MenuItem::new("Take the wheel back", |s: &mut Self, ctx| {
                 s.take_the_wheel_back(ctx)
             })
@@ -186,30 +263,43 @@ impl PauseMenuState {
             return Vec::new();
         }
         let pairing = d.team_pairing(ctx);
-        let name = pairing.co_driver.name;
+        let co_driver_name = pairing.co_driver.name;
         // Kept until the menu's entry speaks it; a refresh that builds
         // these rows does not use it up.
-        self.team_intro = new_intro(ctx, name, false);
+        self.team_intro = new_intro(ctx, co_driver_name, false);
         let carrier = ff_core::models::career::carrier_name_of(profile_of(ctx));
         let who = co_driver::pairing_line(&pairing, &carrier);
-        let terms = match short_shift_text(ctx, d, name) {
-            Some(short) => format!("{short} {}", terms_text(ctx, name)),
-            None => terms_text(ctx, name),
+        let terms = match short_shift_text(ctx, d, co_driver_name) {
+            Some((short, true)) => format!("{short} {}", pay_text(ctx, co_driver_name)),
+            Some((short, false)) => format!("{short} {}", terms_text(ctx, co_driver_name)),
+            None => terms_text(ctx, co_driver_name),
+        };
+        // When their hours end the hand-over, the rows say for how long.
+        let (ride, sleep) = match hours_end_handover(ctx, d) {
+            Some(usable) => {
+                let time = hos::duration_text(usable / 60.0);
+                (
+                    format!("Hand the wheel to {co_driver_name} for {time} and ride along"),
+                    format!("Hand the wheel to {co_driver_name} for {time} and sleep"),
+                )
+            }
+            None => (
+                format!("Hand the wheel to {co_driver_name} and ride along"),
+                format!("Hand the wheel to {co_driver_name} and sleep"),
+            ),
         };
         vec![
-            MenuItem::new(
-                format!("Hand the wheel to {name} and ride along"),
-                |s: &mut Self, ctx| s.hand_over(ctx, TeamMode::RideAlong),
-            )
+            MenuItem::new(ride, |s: &mut Self, ctx| {
+                s.hand_over(ctx, TeamMode::RideAlong)
+            })
             .help(format!(
                 "{who} You rest in the sleeper and hear the road. {terms}"
             )),
-            MenuItem::new(
-                format!("Hand the wheel to {name} and sleep"),
-                |s: &mut Self, ctx| s.hand_over(ctx, TeamMode::SleepThrough),
-            )
+            MenuItem::new(sleep, |s: &mut Self, ctx| {
+                s.hand_over(ctx, TeamMode::SleepThrough)
+            })
             .help(format!(
-                "{who} You wake when {name} needs you, with a summary of the drive. {terms}"
+                "{who} You wake when {co_driver_name} needs you, with a summary of the drive. {terms}"
             )),
         ]
     }
@@ -229,10 +319,18 @@ impl PauseMenuState {
     }
 
     fn take_the_wheel_back(&mut self, ctx: &mut GameContext) {
-        self.drive().with(ctx, |d, ctx| d.take_wheel_back(ctx));
+        let restarted = self
+            .drive()
+            .with(ctx, |d, ctx| d.take_wheel_back(ctx))
+            .flatten()
+            .and_then(|log| super::cycle_restarted_sentence(&log));
         ctx.audio.play("ui/unpause");
         ctx.resume_event_speech();
         ctx.pop_state();
-        ctx.say_with("You have the wheel.", Say::queued().review(false));
+        let line = std::iter::once("You have the wheel.")
+            .chain(restarted)
+            .collect::<Vec<_>>()
+            .join(" ");
+        ctx.say_with(line, Say::queued().review(false));
     }
 }

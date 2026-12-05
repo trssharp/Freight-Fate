@@ -23,12 +23,43 @@ use freight_fate::states::main_menu::{
 };
 use freight_fate::states::save_notice::{
     driving_record_notice, DrivingRecordNoticeState, LegacyCareerNoticeState,
-    SaveMigrationNoticeState, SaveModifiedNoticeState, TurnpikeProgramNoticeState,
-    SAVE_MIGRATION_NOTICE, TURNPIKE_PROGRAM_NOTICE,
+    NewerCareerNoticeState, SaveMigrationNoticeState, SaveModifiedNoticeState,
+    TurnpikeProgramNoticeState, SAVE_MIGRATION_NOTICE, TURNPIKE_PROGRAM_NOTICE,
 };
 use freight_fate::updater;
 
 // -- tests/test_main_menu_save_scan.py ------------------------------------------
+
+#[test]
+fn test_startup_copies_1_9_careers_before_the_menu_and_isolates_cloud_bookkeeping() {
+    use ff_core::models::profile::{data_dir, encode_save_bytes, find_save_path};
+    use freight_fate::app::testing::{DataDirGuard, TempDir};
+    use freight_fate::app::App;
+    use freight_fate::speech::CaptureSpeech;
+
+    set_headless_env();
+    let dir = TempDir::new("ff-copy-startup");
+    let _guard = DataDirGuard::pin(dir.path().join("data"));
+    let mut original = Profile::named("Carry On");
+    original.created_line = "1.9".into();
+    let source = data_dir().join("profiles");
+    std::fs::create_dir_all(&source).unwrap();
+    let path = source.join("Carry On.ffsave");
+    let before = encode_save_bytes(&original.to_dict());
+    std::fs::write(&path, &before).unwrap();
+    std::fs::write(data_dir().join("cloud_saves.json"), b"1.9 ledger").unwrap();
+    let mut app = App::new_headless(Box::new(CaptureSpeech::new()));
+    app.push_state(MainMenuState::new());
+    let copied = find_save_path("Carry On").unwrap();
+    assert!(copied.starts_with(data_dir().join("2.0/profiles")));
+    assert_eq!(main_menu::loadable_saves().len(), 1);
+    assert_eq!(Profile::load(&copied).unwrap().created_line, "2.0");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(
+        std::fs::read(data_dir().join("cloud_saves.json")).unwrap(),
+        b"1.9 ledger"
+    );
+}
 
 #[test]
 fn test_main_menu_enter_scans_saves_once() {
@@ -97,9 +128,10 @@ fn the_main_menu_welcomes_and_walks_a_new_career_to_the_home_city() {
     assert!(current_label::<HomeCityState>(&app).starts_with("Chicago"));
     key(&mut app, Key::Return); // default city: Chicago
     assert!(is::<CareerStartState>(&app));
-    assert!(current_label::<CareerStartState>(&app).starts_with("Northstar"));
+    // Locals come first, nearest terminal first: Chicago's own local.
+    assert!(current_label::<CareerStartState>(&app).starts_with("Des Plaines River Cartage"));
     app.clear_speech();
-    // Default start: Northstar. The career exists, the welcome was spoken,
+    // The first row starts a career. The career exists, the welcome was spoken,
     // and the whole new-career chain is gone from the stack: main menu, then
     // the city placeholder.
     key(&mut app, Key::Return);
@@ -191,6 +223,82 @@ fn test_a_second_close_request_is_obeyed_without_argument() {
 }
 
 // -- tests/test_legacy_career_gate.py (the career menus) ----------------------------
+
+fn write_newer_save(name: &str) -> std::path::PathBuf {
+    let path = Profile::named(name).save().unwrap();
+    let mut data = read_save(&path);
+    data.insert("created_line".into(), serde_json::json!("2.1"));
+    write_packed(&path, &data);
+    path
+}
+
+#[test]
+fn test_newer_career_stays_listed_and_notice_leaves_it_untouched() {
+    let mut app = TestApp::new();
+    let path = write_newer_save("Future Driver");
+    let before = std::fs::read(&path).unwrap();
+    app.push_state(MainMenuState::new());
+    assert!(labels::<MainMenuState>(&app)
+        .iter()
+        .any(|label| label == "Choose career"));
+    assert!(app
+        .main_lines()
+        .iter()
+        .any(|line| line.contains("need a newer version")));
+    assert!(main_menu::last_invalid_saves().is_empty());
+    app.push_state(LoadDriverState::new());
+    assert_eq!(
+        labels::<LoadDriverState>(&app)[0],
+        "Future Driver: career from Freight Fate 2.1"
+    );
+    app.clear_speech();
+    key(&mut app, Key::Return);
+    assert!(is::<NewerCareerNoticeState>(&app));
+    assert!(app.main_lines().iter().any(|text| text.contains(
+        "Future Driver was made in Freight Fate 2.1. This version cannot continue it. Nothing was lost: the save is untouched and still works in Freight Fate 2.1."
+    )));
+    assert_eq!(
+        labels::<NewerCareerNoticeState>(&app),
+        vec!["Start a new career", "Back to the career list"]
+    );
+    key(&mut app, Key::Escape);
+    assert!(is::<LoadDriverState>(&app));
+    key(&mut app, Key::Return);
+    key(&mut app, Key::Return);
+    assert!(is::<NameEntryState>(&app));
+    assert!(app.ctx.profile.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    app.push_state(ManageCareersState::new());
+    assert_eq!(
+        labels::<ManageCareersState>(&app)[0],
+        "Future Driver: career from Freight Fate 2.1"
+    );
+    key(&mut app, Key::Return);
+    assert!(is::<NewerCareerNoticeState>(&app));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn test_new_career_will_not_overwrite_a_same_named_newer_save() {
+    let mut app = TestApp::new();
+    let path = write_newer_save("Future Driver");
+    let before = std::fs::read(&path).unwrap();
+    let picker = CareerStartState::new(&app.ctx, "Future Driver", DEFAULT_CITY);
+    app.push_state(picker);
+    app.clear_speech();
+    key(&mut app, Key::Return);
+    assert!(app
+        .main_lines()
+        .iter()
+        .any(|text| text.contains("different driver name")));
+    assert!(app
+        .main_lines()
+        .iter()
+        .any(|text| text.contains("Freight Fate 2.1")));
+    assert!(app.ctx.profile.is_none());
+    assert!(is::<CareerStartState>(&app));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
 
 #[test]
 fn test_legacy_career_stays_listed_and_opens_the_notice() {
@@ -597,7 +705,7 @@ fn continue_latest_career_welcomes_the_driver_back() {
     let mut app = TestApp::new();
     Profile::named_in("Road Star", "Denver").save().unwrap();
     app.push_state(MainMenuState::new());
-    assert!(labels::<MainMenuState>(&app)[0].starts_with("Continue latest career: Road Star"));
+    assert!(labels::<MainMenuState>(&app)[0].starts_with("Continue Road Star: level"));
     app.clear_speech();
     key(&mut app, Key::Return);
     assert_eq!(app.ctx.profile.as_ref().unwrap().name, "Road Star");
@@ -613,6 +721,31 @@ fn continue_latest_career_welcomes_the_driver_back() {
         "{lines:?}"
     );
     assert!(is::<CityMenuState>(&app));
+}
+
+#[test]
+fn escape_from_the_terminal_brings_the_main_menu_bed_back() {
+    // Continue, then Escape at the terminal: the terminal's exit runs after
+    // its key handler returns, which is after the new main menu started its
+    // bed. That late exit used to stop the menu's bed, leaving it silent.
+    let mut app = TestApp::new();
+    let audio = app.record_audio();
+    Profile::named_in("Road Star", "Denver").save().unwrap();
+    app.push_state(MainMenuState::new());
+    let menu_bed = audio.borrow().ambient.clone();
+    assert!(
+        menu_bed
+            .as_deref()
+            .is_some_and(|key| key.starts_with("ambient/menu_")),
+        "{menu_bed:?}"
+    );
+    key(&mut app, Key::Return);
+    assert!(is::<CityMenuState>(&app));
+    assert_eq!(audio.borrow().ambient.as_deref(), Some("poi/facility_gate"));
+    key(&mut app, Key::Escape);
+    assert!(is::<MainMenuState>(&app));
+    assert_eq!(audio.borrow().ambient, menu_bed);
+    assert_eq!(app.ctx.ambient_bed().key(), menu_bed.as_deref());
 }
 
 // -- the run that has no sound ----------------------------------------------
@@ -733,8 +866,12 @@ fn test_home_picker_offers_only_cities_where_a_carrier_hires() {
     let app = TestApp::new();
     let picker = HomeTerminalState::new(&app.ctx, "Picker");
     let offered = picker.offered_cities();
-    for blocked in ["whitehorse_yt_ca", "surrey_bc_ca"] {
+    // Watson Lake ships nothing a new driver can load, so it is closed.
+    for blocked in ["watson_lake_yt_ca", "fort_st_john_bc_ca"] {
         assert!(!offered.iter().any(|c| c == blocked), "{blocked} offered");
+    }
+    for open in ["whitehorse_yt_ca", "surrey_bc_ca", "toronto_on_ca"] {
+        assert!(offered.iter().any(|c| c == open), "{open} not offered");
     }
     // Alaska opens with the Alaska regional and the Anchorage local.
     for open in [
@@ -746,12 +883,15 @@ fn test_home_picker_offers_only_cities_where_a_carrier_hires() {
         assert!(offered.iter().any(|c| c == open), "{open} missing");
     }
     // A city picker handed a blocked city still leaves it out.
-    let region = app.ctx.world.cities["whitehorse_yt_ca"].region.clone();
+    let region = app.ctx.world.cities["watson_lake_yt_ca"].region.clone();
     let cities = HomeCityState::new(
         &app.ctx,
         "Picker",
         &region,
-        &["whitehorse_yt_ca".to_string(), "surrey_bc_ca".to_string()],
+        &[
+            "watson_lake_yt_ca".to_string(),
+            "fort_st_john_bc_ca".to_string(),
+        ],
     );
     assert!(cities.cities().is_empty());
 }
@@ -783,7 +923,7 @@ fn test_milwaukee_pick_with_northstar_starts_at_the_chicago_terminal() {
         .expect("the briefing was spoken");
     assert!(
         briefing.contains(
-            "Orientation and truck assignment are at Northstar Freight Lines Chicago terminal"
+            "Orientation and your truck are at Northstar Freight Lines Chicago terminal."
         ),
         "{briefing}"
     );
@@ -840,8 +980,11 @@ fn test_owner_operator_briefing_names_the_lease_terminal() {
         .iter()
         .find(|line| line.contains("First-day briefing"))
         .expect("the briefing was spoken");
-    assert!(briefing.contains("Lease orientation is at "), "{briefing}");
-    assert!(briefing.contains(" terminal in the "), "{briefing}");
+    assert!(
+        briefing.contains("Lease orientation and your truck are at "),
+        "{briefing}"
+    );
+    assert!(briefing.contains(" terminal. "), "{briefing}");
 }
 
 #[test]
@@ -853,7 +996,7 @@ fn test_every_offered_home_city_has_a_carrier_that_hires_there() {
         let picker = CareerStartState::new(&app.ctx, "Coverage", city);
         assert!(!picker.option_keys().is_empty(), "{city} has no carrier");
         let st = app.ctx.world.cities[city].state_code.to_ascii_uppercase();
-        assert!(!matches!(st.as_str(), "BC" | "YT" | "HI"), "{city}");
+        assert_ne!(st, "HI", "{city}");
     }
 }
 
@@ -893,11 +1036,11 @@ fn test_a_hire_away_from_the_terminal_hears_the_carrier_covered_travel() {
         "Northstar Freight Lines",
     );
     assert!(
-        briefing.contains("The carrier covered your travel from Milwaukee"),
+        briefing.contains("The carrier paid your travel from Milwaukee"),
         "{briefing}"
     );
     assert!(
-        briefing.contains("and a hotel for orientation."),
+        briefing.contains("from Milwaukee and a hotel."),
         "{briefing}"
     );
     let profile = app.ctx.profile.clone().expect("a career");
@@ -914,7 +1057,7 @@ fn test_a_hire_in_the_terminal_city_hears_no_travel_line() {
         "chicago_il_us",
         "Northstar Freight Lines",
     );
-    assert!(!briefing.contains("covered your travel"), "{briefing}");
+    assert!(!briefing.contains("paid your travel"), "{briefing}");
     assert_eq!(app.ctx.profile.as_ref().unwrap().home_city, "chicago_il_us");
 }
 
@@ -927,19 +1070,21 @@ fn test_an_owner_operator_hears_no_travel_line() {
         "milwaukee_wi_us",
         "Owner-operator start",
     );
-    assert!(briefing.contains("Lease orientation is at "), "{briefing}");
-    assert!(!briefing.contains("covered your travel"), "{briefing}");
+    assert!(
+        briefing.contains("Lease orientation and your truck are at "),
+        "{briefing}"
+    );
+    assert!(!briefing.contains("paid your travel"), "{briefing}");
 }
 
 #[test]
 fn test_carrier_counts_name_distinct_carriers_not_start_rows() {
-    // Milwaukee: Northstar, Great Lakes Training, Summit Value, Loonwater
-    // Regional (Green Bay) and Olentangy Valley Freight (Indianapolis
-    // reaches it); the owner-operator start leases to Northstar, so it is
-    // not a sixth. Wichita: the three nationals, Prairie Link and Verdigris
-    // Transport.
+    // Milwaukee: the six nationals and five regionals whose radius reaches
+    // it; the owner-operator start leases to Northstar, so it is not
+    // another carrier. Wichita: the six nationals, Prairie Link and
+    // Verdigris Transport.
     let mut app = TestApp::new();
-    for (city, carriers, rows) in [("milwaukee_wi_us", 5, 6), ("wichita_ks_us", 5, 6)] {
+    for (city, carriers, rows) in [("milwaukee_wi_us", 11, 12), ("wichita_ks_us", 8, 9)] {
         let picker = CareerStartState::new(&app.ctx, "Counter", city);
         assert_eq!(picker.carrier_count(&app.ctx), carriers, "{city}");
         assert_eq!(picker.option_keys().len(), rows, "{city}");
@@ -950,7 +1095,7 @@ fn test_carrier_counts_name_distinct_carriers_not_start_rows() {
     assert!(
         app.main_lines()
             .iter()
-            .any(|l| l.starts_with("Career start. 5 carriers hire in Milwaukee")),
+            .any(|l| l.starts_with("Career start. 11 carriers hire in Milwaukee")),
         "{:?}",
         app.main_lines()
     );
@@ -960,5 +1105,38 @@ fn test_carrier_counts_name_distinct_carriers_not_start_rows() {
     let help = with_state::<HomeCityState, _>(&app, |s, ctx| {
         freight_fate::states::base::Menu::current_help(s, ctx)
     });
-    assert!(help.contains("5 carriers hire here."), "{help}");
+    assert!(help.contains("8 carriers hire here."), "{help}");
+}
+
+#[test]
+fn test_a_canadian_home_has_its_province_row_and_kilometer_start_rows() {
+    let mut app = TestApp::new();
+    let picker = HomeTerminalState::new(&app.ctx, "Province Rows");
+    app.push_state(picker);
+    let regions = labels::<HomeTerminalState>(&app);
+    for row in [
+        "Alberta",
+        "Atlantic provinces",
+        "British Columbia",
+        "Ontario",
+        "Quebec",
+        "Saskatchewan and Manitoba",
+        "Yukon and Northwest Territories",
+    ] {
+        assert!(
+            regions.iter().any(|r| r.starts_with(row)),
+            "{row}: {regions:?}"
+        );
+    }
+    // With Units on Automatic the start rows speak the home city's units.
+    let start = CareerStartState::new(&app.ctx, "Province Rows", "toronto_on_ca");
+    app.push_state(start);
+    let rows = labels::<CareerStartState>(&app);
+    assert!(rows.iter().any(|r| r.contains("kilometers")), "{rows:?}");
+    assert!(!rows.iter().any(|r| r.contains(" miles")), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.starts_with("Port Lands Cartage")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|r| r.contains("Longspur")), "{rows:?}");
 }

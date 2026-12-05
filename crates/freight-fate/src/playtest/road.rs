@@ -43,7 +43,11 @@ use crate::states::driving_core::DRIVE_PHASE_DELIVERY;
 
 use super::MPH_PER_MPS;
 
+pub mod border;
 pub mod destination;
+pub mod pavement;
+pub mod river;
+pub mod state_line;
 
 /// `--routes random` is a bounded, seeded sample from the world. Departure
 /// discovery uses this by default; `--routes all` remains available for an
@@ -59,7 +63,7 @@ pub const RANDOM_SAMPLE: usize = 6;
 /// launched later. It does not choose a facility or corridor.
 const DEPARTURE_TRIP_SEED: i64 = 0;
 
-pub const FEATURES: [&str; 12] = [
+pub const FEATURES: [&str; 19] = [
     "downgrade",
     "upgrade",
     "zone",
@@ -72,6 +76,13 @@ pub const FEATURES: [&str; 12] = [
     "chain-law",
     "destination",
     "departure",
+    "river",
+    "bridge",
+    "jointed",
+    "border",
+    "state-line",
+    "grooved",
+    "grating",
 ];
 const SCAN_STEP_MI: f64 = 0.1;
 /// How far before the feature the SEARCH looks back to report a posted
@@ -143,6 +154,16 @@ impl Hit {
     }
 }
 
+/// Where a staged cattle load starts: any machine left None keeps the
+/// state the departure gave it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CattleStage {
+    pub footing: Option<ff_core::sim::livestock::Footing>,
+    pub exemption: Option<ff_core::sim::livestock::Exemption>,
+    pub heat: Option<ff_core::sim::livestock::Heat>,
+    pub hours_aboard: Option<f64>,
+}
+
 /// The options `tools/playtest_road.py` took on the command line.
 pub struct RoadOptions {
     pub origin: Option<String>,
@@ -172,6 +193,9 @@ pub struct RoadOptions {
     /// The hazardous material that load is, by `HAZMAT_COMMODITIES` key,
     /// instead of the default (gasoline for bulk fuel, none otherwise).
     pub departure_hazmat: Option<String>,
+    /// A cattle load's machines staged on the new drive, when the cargo is
+    /// live cattle.
+    pub cattle: Option<CattleStage>,
     pub level: Option<i64>,
     pub descent: Option<String>,
     pub assists: Option<String>,
@@ -190,6 +214,12 @@ pub struct RoadOptions {
     /// road. The world's own seeded posts stay; this one is added so a
     /// live check can meet a unit on purpose instead of by lottery.
     pub unit: Option<(String, f64)>,
+    /// The receiver's city for a load booked across the water from the
+    /// staged drive's end, which must be a ferry port (`start_at`'s
+    /// `ferry_to`). The drive is then the road to the terminal.
+    pub ferry_to: Option<String>,
+    /// With `ferry_to`: book the sailing whose check-in has just closed.
+    pub ferry_late: bool,
 }
 
 impl Default for RoadOptions {
@@ -218,6 +248,7 @@ impl Default for RoadOptions {
             cargo_type: "general".to_string(),
             departure_cargo: None,
             departure_hazmat: None,
+            cattle: None,
             level: None,
             descent: None,
             assists: None,
@@ -231,6 +262,8 @@ impl Default for RoadOptions {
             hour: None,
             log: None,
             unit: None,
+            ferry_to: None,
+            ferry_late: false,
             sandbox: true,
         }
     }
@@ -582,6 +615,21 @@ pub fn find_feature(
                 &mut trip,
                 origin,
                 destination,
+            )),
+            "river" => hits.extend(self::river::river_hits(&mut trip, origin, destination)),
+            "bridge" => hits.extend(self::pavement::bridge_hits(&mut trip, origin, destination)),
+            "jointed" => hits.extend(self::pavement::jointed_hits(&mut trip, origin, destination)),
+            "border" => hits.extend(self::border::border_hits(&mut trip, origin, destination)),
+            "state-line" => hits.extend(self::state_line::state_line_hits(
+                &mut trip,
+                origin,
+                destination,
+            )),
+            "grooved" | "grating" => hits.extend(self::pavement::surface_hits(
+                &mut trip,
+                origin,
+                destination,
+                feature == "grating",
             )),
             _ => {}
         }
@@ -1195,6 +1243,12 @@ fn feature_lead_mi(trip: &Trip, hit: &Hit, opts: &RoadOptions) -> f64 {
     }
 }
 
+/// The career clock for a drive staged at `start_hour` on the career's day
+/// at `career_hours`.
+pub fn staged_career_hours(career_hours: f64, start_hour: f64) -> f64 {
+    (career_hours / 24.0).floor() * 24.0 + start_hour
+}
+
 /// A `DrivingState` already rolling at the feature, set up as asked.
 pub fn build_driving(ctx: &mut GameContext, hit: &Hit, opts: &RoadOptions) -> (DrivingState, f64) {
     let departure = hit.origin_location.is_some();
@@ -1272,8 +1326,39 @@ pub fn build_driving(ctx: &mut GameContext, hit: &Hit, opts: &RoadOptions) -> (D
         profile.driving_record = previous.driving_record.clone();
         profile.out_of_service_events = previous.out_of_service_events;
         profile.career.reputation = previous.career.reputation;
+        // And the career record itself (experience, deliveries, miles), so a
+        // staged level-up or mile mark lands on the delivery it is staged
+        // for. A level passed to start_at still wins.
+        if opts.level.is_none() {
+            profile.career = previous.career.clone();
+        }
         profile.hos = previous.hos.clone();
         profile.fatigue = previous.fatigue;
+        // And the cash a scenario put in hand: a staged drive reset it to
+        // the bench career's 5,000, so a stop that should refuse a motel
+        // room sold one (agent drive, 2026-11-28).
+        profile.set_money(previous.money());
+        // And the date a scenario put on the calendar: dated rules (spring
+        // weight limits, the Whittier tunnel's seasons) read it.
+        profile.calendar_offset_days = previous.calendar_offset_days;
+        profile.calendar_offset_hours = previous.calendar_offset_hours;
+        profile.live_calendar = previous.live_calendar;
+        // And where the scenario put the career on the ownership ladder, with
+        // what it owns, so a staged owner-operator delivery settles as one.
+        profile.set_business_stage(previous.business_stage());
+        profile.owned_trucks = previous.owned_trucks.clone();
+        profile.owned_trailers = previous.owned_trailers.clone();
+        profile.trailer_programs = previous.trailer_programs.clone();
+        profile.buy_in_paid = previous.buy_in_paid;
+        profile.border_authority = previous.border_authority;
+        profile.carrier_key = previous.carrier_key.clone();
+        profile.carrier_name = previous.carrier_name.clone();
+        // And a staged 1.9 carry-over: where the driver lives and the choice
+        // still owed, so the delivery's terminal visit hears it.
+        profile.carryover = previous.carryover;
+        profile.home_city = previous.home_city.clone();
+        profile.home_terminal_city = previous.home_terminal_city.clone();
+        profile.achievement_stats = previous.achievement_stats.clone();
         // A slip-seating driver's yard spares are drawn from the career's
         // own name, so this bench career's pool is not the scenario's: the
         // record the scenario set would sit under keys this drive never
@@ -1359,6 +1444,9 @@ pub fn build_driving(ctx: &mut GameContext, hit: &Hit, opts: &RoadOptions) -> (D
     if let Some(key) = opts.departure_hazmat.as_deref() {
         job.hazmat = ff_core::models::jobs::hazmat::hazmat_commodity(key);
     }
+    // A scenario that staged the co-driver's own hours wants them aboard:
+    // the load goes out as a team load, and they join with those hours.
+    job.team = ctx.playtest_co_driver_hos.is_some();
     job.origin_spoken = ctx.world.spoken_city(&origin_key, None);
     job.destination_spoken = ctx.world.spoken_city(&destination_key, None);
     if !departure {
@@ -1378,13 +1466,40 @@ pub fn build_driving(ctx: &mut GameContext, hit: &Hit, opts: &RoadOptions) -> (D
         DRIVE_PHASE_DELIVERY,
         Some(opts.hour.unwrap_or(9.0)),
     );
+    // A team load leaves with its co-driver aboard, in the bunk.
+    if driving.job.team {
+        driving.ensure_team(ctx);
+    }
+    // The career clock moved to the staged hour on its own day, so what the
+    // drive reads from the calendar follows the hour it was staged at. Left
+    // as it was, the two clocks disagreed by up to a day.
+    if let Some(career) = driving.trip.career_hours {
+        driving.trip.career_hours = Some(staged_career_hours(career, driving.trip.start_hour));
+    }
+    // The simulated sky's own clock too: its temperature follows the hour
+    // of day, so a drive staged at 2 PM read the morning's temperature.
+    if let Some(clock) = driving.trip.weather.game_hours {
+        driving.trip.weather.game_hours = Some(staged_career_hours(clock, driving.trip.start_hour));
+    }
 
+    if let (Some(stage), Some(load)) = (&opts.cattle, driving.trip.truck.livestock.as_mut()) {
+        load.stage(
+            None,
+            stage.footing,
+            stage.exemption,
+            stage.heat,
+            stage.hours_aboard,
+        );
+    }
     let lead_mi = opts
         .lead
         .unwrap_or_else(|| feature_lead_mi(&driving.trip, hit, opts));
     let total = driving.trip.total_miles();
     let start_mi = (hit.at_mi - lead_mi).clamp(0.0, (total - 1.0).max(0.0));
     driving.trip.position_mi = start_mi;
+    // The load's papers as the booths behind the start left them: staged
+    // past the booth into Canada, a load to Alaska is in bond.
+    driving.trip.bond = driving.trip.bond_at(start_mi);
     // The road behind the start is driven, not passed on the first frame:
     // unset, the jump from mile 0 spoke every state line and toll on the way
     // and played a trooper pass for every post (agent drives, 2026-09-23).
@@ -1427,6 +1542,7 @@ pub fn build_driving(ctx: &mut GameContext, hit: &Hit, opts: &RoadOptions) -> (D
     let gears = driving.truck().transmission.num_gears();
     driving.truck_mut().start_engine();
     driving.truck_mut().set_air_ready(false);
+    driving.reset_cab_for_outside(ctx);
     if departure {
         // Do not teleport past the facility: `update_frame` starts this
         // loaded delivery on its real departure chain. The owner accelerates
@@ -1509,8 +1625,7 @@ pub fn print_setup(ctx: &mut GameContext, hit: &Hit, start_mi: f64, opts: &RoadO
             "cruise"
         },
         if hit.origin_location.is_some() {
-            "armed: speed keeper takes the streets and ramp, then adaptive cruise resumes"
-                .to_string()
+            "armed: cruise takes the streets and ramp, then cruise resumes".to_string()
         } else if opts.cruise > 0.0 {
             format!("set {:.0} mph", opts.cruise)
         } else {
@@ -1528,15 +1643,12 @@ pub fn print_setup(ctx: &mut GameContext, hit: &Hit, start_mi: f64, opts: &RoadO
     );
     println!("    driving speech  : {}", s.driving_speech);
     println!(
-        "    units           : {}",
-        if s.imperial_units {
-            "miles"
-        } else {
-            "kilometers"
-        }
+        "    units           : {} ({})",
+        s.units,
+        if s.imperial() { "miles" } else { "kilometers" }
     );
     println!(
-        "    speed keeper    : {}",
+        "    cruise    : {}",
         if s.speed_keeper { "on" } else { "off" }
     );
     println!("    descent control : {}", s.descent_speed_control);
@@ -1564,7 +1676,7 @@ pub fn print_setup(ctx: &mut GameContext, hit: &Hit, start_mi: f64, opts: &RoadO
             .as_deref()
             .unwrap_or("the selected facility");
         println!(
-            "  departure         : loaded at {facility}; accelerate until automatic speed control takes over, then listen for the speed keeper to hand off to adaptive cruise on the acceleration lane before you merge"
+            "  departure         : loaded at {facility}; accelerate until cruise takes over, then listen for the cruise to hand off to cruise on the acceleration lane before you merge"
         );
     }
 }

@@ -38,7 +38,7 @@ use freight_fate::states::driving_pause_states::{
     AbandonJobConfirmationState, PauseMenuState, ASSIGNED_REPOSITION_ABANDON_REPUTATION_PENALTY,
 };
 use freight_fate::states::main_menu::{
-    ConfirmQuitState, MainMenuState, TouchPracticeOfferState, TouchPracticeState,
+    ConfirmQuitState, InputPracticeState, MainMenuState, TouchPracticeOfferState,
 };
 use serde_json::{json, Map, Value};
 
@@ -103,8 +103,7 @@ fn test_terminal_garage_price_names_canadian_dollars_only_in_canada() {
     assert_eq!(
         whitehorse,
         format!(
-            "Garage: fuel {} per gallon, {} Canadian dollars a litre",
-            fmt_f(price, 2),
+            "Garage: fuel {} Canadian dollars a liter",
             fmt_f(cad_per_litre(price), 2)
         )
     );
@@ -125,22 +124,32 @@ fn test_terminal_garage_price_names_canadian_dollars_only_in_canada() {
 fn test_new_hire_board_offers_single_assignment_with_decline() {
     let mut app = TestApp::new();
     new_hire(&mut app, "New Hire");
-    profile_mut(&mut app).career.deliveries = 12; // past training stages
+    {
+        let p = profile_mut(&mut app);
+        p.career.deliveries = 12; // past training stages
+        p.career.reputation = 86.0; // standing is fine: dispatch plans for pay
+    }
 
-    push_board(&mut app, vec![job(180.0), job(70.0)]);
+    // Both loads run the same Chicago to Milwaukee road, so the same hours;
+    // the one that pays the driver more for them is the assignment.
+    push_board(
+        &mut app,
+        vec![job_with(180.0, 900.0, 8.0), job_with(70.0, 1800.0, 8.0)],
+    );
 
     assert!(with_state::<JobBoardState, _>(&app, |b, _| b.assigned_mode()));
     let labels = labels::<JobBoardState>(&app);
-    assert!(labels[0].starts_with("Accept assigned dispatch:"));
-    assert!(labels[0].contains("70 miles")); // the recommended (shortest) load
+    assert!(labels[0].starts_with("Assigned load:"));
+    assert!(labels[0].contains("70 miles"), "{labels:?}");
     assert!(labels[1].starts_with("Decline and request another load:"));
     assert!(labels[1].contains(&format!("{NEW_HIRE_DECLINE_BUDGET} declines left")));
     assert_eq!(labels.last().unwrap(), "Back to terminal");
     let said = app.main_lines().last().cloned().unwrap();
     assert!(said.starts_with("Dispatch board. "));
-    assert!(said.contains(&format!(
-        "{NEW_HIRE_DECLINE_BUDGET} declines left before your next promotion."
-    )));
+    assert!(
+        said.starts_with("Dispatch board. Assigned load: "),
+        "{said}"
+    );
     // How long assignment lasts is on the review row's help.
     select::<JobBoardState>(&mut app, "Review the rest of today's board");
     key(&mut app, Key::F1);
@@ -168,10 +177,7 @@ fn the_load_straight_back_where_the_truck_came_from_is_not_the_assignment() {
 
     assert!(with_state::<JobBoardState, _>(&app, |b, _| b.assigned_mode()));
     let labels = labels::<JobBoardState>(&app);
-    assert!(
-        labels[0].starts_with("Accept assigned dispatch:"),
-        "{labels:?}"
-    );
+    assert!(labels[0].starts_with("Assigned load:"), "{labels:?}");
     assert!(labels[0].contains("180 miles"), "{labels:?}");
     // The return is still on the board, behind the onward load.
     let order: Vec<f64> = with_state::<JobBoardState, _>(&app, |b, _| {
@@ -210,10 +216,18 @@ fn the_cursor_skips_the_straight_return_when_the_driver_picks() {
 fn test_declining_assignment_costs_reputation_and_draws_next_load() {
     let mut app = TestApp::new();
     new_hire(&mut app, "Decliner");
-    profile_mut(&mut app).career.deliveries = 12;
+    {
+        let p = profile_mut(&mut app);
+        p.career.deliveries = 12;
+        p.career.reputation = 86.0;
+    }
     let reputation_before = profile(&app).career.reputation;
 
-    push_board(&mut app, vec![job(180.0), job(70.0)]);
+    // Same road and hours; the 70-mile load pays more, so it is offered first.
+    push_board(
+        &mut app,
+        vec![job_with(180.0, 900.0, 8.0), job_with(70.0, 1800.0, 8.0)],
+    );
     select::<JobBoardState>(&mut app, "Decline");
 
     assert_eq!(profile(&app).career.dispatch_declines_used, 1);
@@ -223,7 +237,7 @@ fn test_declining_assignment_costs_reputation_and_draws_next_load() {
     assert!(said.contains("service record"));
     assert!(said.contains("180 miles")); // the next candidate was drawn
     let labels = labels::<JobBoardState>(&app);
-    assert!(labels[0].starts_with("Accept assigned dispatch:"));
+    assert!(labels[0].starts_with("Assigned load:"));
     assert!(labels[0].contains("180 miles"));
 }
 
@@ -240,7 +254,7 @@ fn test_exhausted_decline_budget_locks_board_to_accept_only() {
     push_board(&mut app, vec![job(180.0), job(70.0)]);
 
     let labels = labels::<JobBoardState>(&app);
-    assert!(labels[0].starts_with("Accept assigned dispatch:"));
+    assert!(labels[0].starts_with("Assigned load:"));
     assert!(!labels.iter().any(|l| l.starts_with("Decline")));
 }
 
@@ -252,7 +266,7 @@ fn test_single_candidate_assignment_offers_no_decline() {
     push_board(&mut app, vec![job(70.0)]);
 
     let labels = labels::<JobBoardState>(&app);
-    assert!(labels[0].starts_with("Accept assigned dispatch:"));
+    assert!(labels[0].starts_with("Assigned load:"));
     assert!(!labels.iter().any(|l| l.starts_with("Decline")));
 }
 
@@ -445,13 +459,13 @@ fn touch_practice_offer_practice_and_skip_leave_the_driver_in_the_right_state() 
     assert!(is::<TouchPracticeOfferState>(&app));
 
     app.dispatch_gesture(freight_fate::touch::Gesture::DoubleTap);
-    assert!(is::<TouchPracticeState>(&app));
+    assert!(is::<InputPracticeState>(&app));
 
     app.pop_state();
     assert!(is::<DrivingState>(&app));
     app.push_state(TouchPracticeOfferState::new());
 
-    app.dispatch_gesture(freight_fate::touch::Gesture::SwipeDown);
+    app.dispatch_gesture(freight_fate::touch::Gesture::SwipeRight);
     app.dispatch_gesture(freight_fate::touch::Gesture::DoubleTap);
     assert!(is::<DrivingState>(&app));
 }
@@ -507,6 +521,30 @@ fn test_owner_operator_departure_keeps_route_choice() {
 }
 
 #[test]
+fn a_three_finger_tap_on_the_route_picker_reads_the_weather() {
+    let mut app = TestApp::new();
+    new_hire(&mut app, "Touch Router");
+    {
+        let p = profile_mut(&mut app);
+        p.business_status = LEASED_OWNER_OPERATOR.to_string();
+        p.owned_trucks = vec!["rig".to_string()];
+    }
+    let pickup = loaded_pickup(&app, job(92.0));
+    app.push_state(pickup);
+    key(&mut app, Key::Return); // depart
+    assert!(is::<RouteSelectState>(&app));
+    // Each reading draws its own weather, so compare what kind of line it is.
+    app.clear_speech();
+    app.dispatch_gesture(freight_fate::touch::Gesture::ThreeFingerTap);
+    let lines = app.main_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("Forecast along the route."),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn test_declined_load_stays_declined_when_the_board_is_reopened() {
     let mut app = TestApp::new();
     new_hire(&mut app, "Board Returner");
@@ -542,6 +580,50 @@ fn test_declined_load_stays_declined_when_the_board_is_reopened() {
     );
 }
 
+/// The board is saved in the order dispatch posted it, and the declined
+/// list holds board rows: after a save and a reload the same rows come back
+/// in the same order, and the refused load is still the one refused.
+#[test]
+fn a_declined_load_still_names_the_same_load_after_a_save_restore() {
+    let mut app = TestApp::new();
+    new_hire(&mut app, "Board Restorer");
+    app.ctx.dispatch_board_seed = Some(41);
+    open_freight_market(&mut app.ctx);
+    let posted: Vec<String> = with_state::<JobBoardState, _>(&app, |b, _| {
+        b.jobs.iter().map(Job::describe_plain).collect()
+    });
+    let has_decline = labels::<JobBoardState>(&app)
+        .iter()
+        .any(|l| l.starts_with("Decline"));
+    if !has_decline {
+        return; // single-candidate board this seed: nothing to decline
+    }
+    let refused = with_state::<JobBoardState, _>(&app, |b, _| b.assigned_queue()[0]);
+    select::<JobBoardState>(&mut app, "Decline");
+    key(&mut app, Key::Escape);
+
+    let saved = profile(&app).to_dict();
+    app.ctx.profile = Some(Profile::from_dict(&saved));
+    open_freight_market(&mut app.ctx);
+
+    let restored: Vec<String> = with_state::<JobBoardState, _>(&app, |b, _| {
+        b.jobs.iter().map(Job::describe_plain).collect()
+    });
+    assert_eq!(restored, posted, "the saved board keeps its posted order");
+    let declined: Vec<usize> = profile(&app).dispatch_board_cache.as_ref().unwrap()["declined"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(declined, vec![refused]);
+    let offered = with_state::<JobBoardState, _>(&app, |b, _| b.assigned_queue()[0]);
+    assert_ne!(
+        offered, refused,
+        "the refused load is not offered again first"
+    );
+}
+
 #[test]
 fn test_assigned_board_help_describes_accept_and_decline() {
     let mut app = TestApp::new();
@@ -551,7 +633,7 @@ fn test_assigned_board_help_describes_accept_and_decline() {
 
     let help = with_state::<JobBoardState, _>(&app, |b, _| b.intro_help().to_string());
     assert!(help.contains("Assigned load"));
-    assert!(help.contains("Decline costs dispatch trust"));
+    assert!(help.contains("Declining costs reputation"));
     // the browsable class-level help is untouched for senior boards
     assert!(JOB_BOARD_INTRO_HELP.contains("Tab is the market"));
 }
@@ -563,9 +645,16 @@ fn test_assignment_board_offers_a_review_of_the_locked_pool() {
     // speaks the other postings as flavor, never automatically.
     let mut app = TestApp::new();
     new_hire(&mut app, "New Hire");
-    profile_mut(&mut app).career.deliveries = 12;
+    {
+        let p = profile_mut(&mut app);
+        p.career.deliveries = 12;
+        p.career.reputation = 86.0;
+    }
 
-    push_board(&mut app, vec![job(180.0), job(70.0)]);
+    push_board(
+        &mut app,
+        vec![job_with(180.0, 900.0, 8.0), job_with(70.0, 1800.0, 8.0)],
+    );
     assert!(with_state::<JobBoardState, _>(&app, |b, _| b.assigned_mode()));
     activate::<JobBoardState>(&mut app, "Review the rest of today's board");
     let said = app.main_lines().last().cloned().unwrap();
@@ -645,7 +734,7 @@ fn test_f1_on_dispatch_job_opens_structured_detail_view() {
     // so a player who does not know the geography can ask for it here.
     assert!(joined.contains("in Buffalo, New York"));
     assert!(joined.contains("Distance:"));
-    assert!(joined.contains("Carrier gross:"));
+    assert!(joined.contains("Pay for the load:"));
     assert!(joined.contains("Dollars per mile:"));
     assert!(!joined.contains("Route details happen after pickup"));
     assert_eq!(rows[rows.len() - 2], "Accept this dispatch");
@@ -682,16 +771,7 @@ fn test_team_load_details_plan_the_co_driver_instead_of_sleeps() {
     let mut app = TestApp::new();
     career(&mut app, "Team Detail", "Buffalo");
     profile_mut(&mut app).career.xp = *LEVEL_XP.last().unwrap();
-    let mut job = JobBoard::seeded(app.ctx.world, 7)
-        .offers(
-            "Buffalo",
-            &["refrigerated", "heavy_haul", "high_value"],
-            OfferOptions::level(5),
-        )
-        .into_iter()
-        .max_by(|a, b| a.distance_mi.total_cmp(&b.distance_mi))
-        .expect("an offer");
-    assert!(job.distance_mi > 700.0, "{} miles", job.distance_mi);
+    let mut job = long_buffalo_offer(&app);
     job.team = true;
     push_board(&mut app, vec![job]);
     key(&mut app, Key::F1);
@@ -718,6 +798,87 @@ fn test_job_details_leave_hours_out_with_hours_of_service_off() {
         "{rows:?}"
     );
     assert!(rows.iter().any(|r| r.starts_with("Fuel: ")), "{rows:?}");
+}
+
+/// A Buffalo offer of more than 700 miles: the longest on the first board
+/// seed that posts one. Which seed does depends on the map, and a new
+/// corridor can shorten the longest offer on any one board.
+fn long_buffalo_offer(app: &TestApp) -> Job {
+    (7..64)
+        .filter_map(|seed| {
+            JobBoard::seeded(app.ctx.world, seed)
+                .offers(
+                    "Buffalo",
+                    &["refrigerated", "heavy_haul", "high_value"],
+                    OfferOptions::level(5),
+                )
+                .into_iter()
+                .max_by(|a, b| a.distance_mi.total_cmp(&b.distance_mi))
+        })
+        .find(|job| job.distance_mi > 700.0)
+        .expect("a Buffalo offer over 700 miles")
+}
+
+/// The longest Buffalo offer, alone on the board, read at local hour
+/// `hour` (Buffalo keeps Eastern time, the reference clock).
+fn longest_job_details_at(app: &mut TestApp, hour: f64) -> Vec<String> {
+    career(app, "Night Detail", "Buffalo");
+    profile_mut(app).career.xp = *LEVEL_XP.last().unwrap();
+    profile_mut(app).game_hours = 48.0 + hour;
+    let job = long_buffalo_offer(app);
+    push_board(app, vec![job]);
+    key(app, Key::F1);
+    labels::<JobDetailState>(app)
+}
+
+#[test]
+fn test_job_details_say_how_much_of_the_run_falls_at_night() {
+    let mut app = TestApp::new();
+    let rows = longest_job_details_at(&mut app, 20.0);
+    let trip = rows
+        .iter()
+        .position(|r| r.starts_with("Trip hours: about "))
+        .expect("a trip line");
+    let night = &rows[trip + 1];
+    assert!(
+        night.starts_with("About ") && night.ends_with(" hours of night driving."),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn test_job_details_say_nothing_of_night_on_a_daytime_run() {
+    let mut app = TestApp::new();
+    career(&mut app, "Day Detail", "Buffalo");
+    profile_mut(&mut app).game_hours = 48.0 + 6.0;
+    let job = JobBoard::seeded(app.ctx.world, 7)
+        .offers("Buffalo", &[] as &[&str], OfferOptions::level(1))
+        .into_iter()
+        .min_by(|a, b| a.distance_mi.total_cmp(&b.distance_mi))
+        .expect("an offer");
+    assert!(job.distance_mi < 500.0, "{} miles", job.distance_mi);
+    push_board(&mut app, vec![job]);
+    key(&mut app, Key::F1);
+    let rows = labels::<JobDetailState>(&app);
+    assert!(
+        rows.iter().any(|r| r.starts_with("Trip hours: about ")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("night driving")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn test_job_details_keep_the_night_line_with_hours_of_service_off() {
+    let mut app = TestApp::new();
+    app.ctx.settings.hos_mode = "off".to_string();
+    let rows = longest_job_details_at(&mut app, 20.0);
+    assert!(
+        rows.iter().any(|r| r.ends_with(" hours of night driving.")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -1049,9 +1210,9 @@ fn test_company_driver_bulk_job_uses_carrier_trailer_support() {
 
     // New company hires get the load as a dispatch assignment.
     let row = labels::<JobBoardState>(&app)[0].clone();
-    assert!(row.starts_with("Accept assigned dispatch:"));
+    assert!(row.starts_with("Assigned load:"));
     assert!(!row.contains("Carrier trailer provided"));
-    assert!(row.contains("Your pay about"));
+    assert!(row.contains(" to you."), "{row}");
     assert!(!row.contains("Locked job"));
 }
 
@@ -1069,9 +1230,8 @@ fn test_owner_operator_hears_missing_trailer_gate_and_preview() {
     let row = labels::<JobBoardState>(&app)[0].clone();
     assert!(row.starts_with("Locked job 1 of 1"));
     assert!(row.contains("Needs Bulk trailer program"));
-    assert!(row.contains("Gross revenue"));
-    assert!(row.contains("Take-home about"));
-    assert!(row.contains("dollars costs"));
+    assert!(row.contains("Pays "));
+    assert!(row.contains(" after costs."), "{row}");
 }
 
 #[test]
@@ -1089,7 +1249,7 @@ fn test_own_authority_owned_trailer_row_shows_direct_market_fit() {
     let row = labels::<JobBoardState>(&app)[0].clone();
     assert!(row.starts_with("Job 1 of 1"));
     assert!(row.contains("Owned trailer: Bulk"));
-    assert!(row.contains("Direct gross"));
+    assert!(row.contains("Pays "));
     assert!(!row.contains("owned-trailer reserve"));
     assert!(!row.contains("Locked job"));
 }
@@ -1118,7 +1278,16 @@ fn find_relay(
         }
         app.ctx.profile = Some(p.clone());
         let key = dispatch_cache_key(&p);
-        if let Some(job) = relay_load_for_board(&app.ctx, &key, local) {
+        // A town with no load anywhere near gets the carrier's reposition
+        // instead; this search wants a relayed load.
+        if let Some(job) = relay_load_for_board(
+            &app.ctx,
+            &key,
+            local,
+            (0.0, ff_core::sim::ferry::FerryClock::CAREER),
+        )
+        .filter(|j| !j.bobtail)
+        {
             return Some((p, job));
         }
     }
@@ -1150,6 +1319,69 @@ fn test_a_thin_board_relays_a_load_for_a_company_driver_never_an_owner_operator(
     assert!(find_relay(&mut app, true, 60, &[]).is_none());
 }
 
+/// Whitehorse receives freight but ships none, and no relay town is in a
+/// new driver's range, so the board holds the carrier's reposition.
+#[test]
+fn a_board_with_no_load_in_watson_lake_sends_the_truck_on_empty() {
+    // Watson Lake ships nothing; Whitehorse ships since 2026-11-25.
+    let mut app = TestApp::new();
+    career(&mut app, "Yukon Driver", "Watson Lake");
+    {
+        let p = profile_mut(&mut app);
+        p.carrier_key = "northstar".to_string();
+        p.career.deliveries = 1;
+        p.achievements.push("first_day".to_string());
+    }
+    open_freight_market(&mut app.ctx);
+    let rows = labels::<JobBoardState>(&app);
+    // A level-1 driver's board is dispatch's assignment.
+    assert!(
+        rows[0].starts_with("Assigned load: Reposition, empty, to "),
+        "{rows:?}"
+    );
+    let job = with_state::<JobBoardState, _>(&app, |b, _| b.jobs[0].clone());
+    assert!(job.bobtail && job.assigned && job.pay > 0.0, "{job:?}");
+}
+
+/// The reposition's accept line reads its distance in whole numbers, as the
+/// board row does: "177.0 kilometers" had a decimal the row did not.
+#[test]
+fn a_reposition_accept_line_reads_whole_kilometers_like_the_board() {
+    let mut app = TestApp::new();
+    career(&mut app, "Yukon Driver", "Watson Lake");
+    {
+        let p = profile_mut(&mut app);
+        p.carrier_key = "northstar".to_string();
+        p.career.deliveries = 1;
+        p.achievements.push("first_day".to_string());
+    }
+    app.ctx.settings.units = "metric".to_string();
+    open_freight_market(&mut app.ctx);
+    let row = labels::<JobBoardState>(&app)[0].clone();
+    assert!(
+        row.starts_with("Assigned load: Reposition, empty, to "),
+        "{row}"
+    );
+    app.clear_speech();
+    activate::<JobBoardState>(&mut app, "Reposition");
+    app.ctx.run_deferred();
+    let said = app.main_lines().join("\n");
+    let accept = said
+        .lines()
+        .find(|line| line.starts_with("Reposition to "))
+        .unwrap_or_else(|| panic!("no accept line: {said}"));
+    let distance = row
+        .split(", ")
+        .map(|part| part.split('.').next().unwrap_or(part))
+        .find(|part| part.ends_with(" kilometers"))
+        .unwrap_or_else(|| panic!("the row's distance: {row}"));
+    assert!(
+        accept.contains(&format!(", {distance} on ")),
+        "{accept} / {row}"
+    );
+    assert!(!accept.contains(".0 kilometers"), "{accept}");
+}
+
 #[test]
 fn test_a_new_hires_first_dispatch_is_never_a_relay() {
     // Before the first delivery dispatch never relays, even off an empty
@@ -1164,7 +1396,13 @@ fn test_a_new_hires_first_dispatch_is_never_a_relay() {
         let key = dispatch_cache_key(&p);
         app.ctx.profile = Some(p);
         assert!(
-            relay_load_for_board(&app.ctx, &key, &[]).is_none(),
+            relay_load_for_board(
+                &app.ctx,
+                &key,
+                &[],
+                (0.0, ff_core::sim::ferry::FerryClock::CAREER)
+            )
+            .is_none(),
             "seed {i}: a first dispatch relayed a load"
         );
     }
@@ -1823,7 +2061,7 @@ fn test_dispatch_board_speaks_objective_and_marks_recommended_job() {
 
     push_board(
         &mut app,
-        vec![job_with(180.0, 1200.0, 8.0), job_with(70.0, 700.0, 8.0)],
+        vec![job_with(180.0, 700.0, 8.0), job_with(70.0, 1400.0, 8.0)],
     );
 
     let entry = entry_announcement(&app);
@@ -1834,7 +2072,11 @@ fn test_dispatch_board_speaks_objective_and_marks_recommended_job() {
         .iter()
         .find(|row| row.starts_with("Recommended dispatch"))
         .expect("a recommended row");
-    assert!(recommended.starts_with("Recommended dispatch, senior company lane: Job 2 of 2:"));
+    // Same road, same hours: the second pays the driver more for them.
+    assert!(
+        recommended.starts_with("Recommended dispatch, best pay for the hours: Job 2 of 2:"),
+        "{rows:?}"
+    );
     assert!(!rows[0].starts_with("Recommended dispatch"));
 }
 
@@ -1925,22 +2167,24 @@ fn test_dispatch_board_recommendation_label_is_spoken_and_visible() {
 
     push_board(
         &mut app,
-        vec![job_with(45.0, 900.0, 1.0), job_with(120.0, 900.0, 12.0)],
+        vec![job_with(45.0, 1800.0, 8.0), job_with(120.0, 900.0, 8.0)],
     );
 
     let entry = entry_announcement(&app);
     assert!(!entry.contains("Career objective:"));
     assert!(!entry.contains("First-day objective"));
-    assert!(!entry.contains("Recommended dispatch: senior company lane"));
-    assert!(entry.contains("Recommended dispatch, senior company lane: Job 1 of 2:"));
+    assert!(
+        entry.contains("Recommended dispatch, best pay for the hours: Job 1 of 2:"),
+        "{entry}"
+    );
     assert!(!entry.contains("Recommended dispatch is Recommended dispatch"));
     assert_eq!(index::<JobBoardState>(&app), 0);
     assert!(current_text::<JobBoardState>(&app)
-        .starts_with("Recommended dispatch, senior company lane: Job 1 of 2:"));
+        .starts_with("Recommended dispatch, best pay for the hours: Job 1 of 2:"));
     let rows = labels::<JobBoardState>(&app);
     let recommended: Vec<&String> = rows
         .iter()
-        .filter(|row| row.starts_with("Recommended dispatch, senior company lane:"))
+        .filter(|row| row.starts_with("Recommended dispatch"))
         .collect();
     assert_eq!(recommended, vec![&rows[0]]);
 }
@@ -2108,7 +2352,7 @@ fn test_company_driver_board_labels_carrier_gross() {
     assert!(with_state::<JobBoardState, _>(&app, |b, _| !b
         .jobs
         .is_empty()));
-    assert!(labels::<JobBoardState>(&app)[0].contains("Carrier gross"));
+    assert!(labels::<JobBoardState>(&app)[0].contains("Pays "));
 }
 
 #[test]
@@ -2133,7 +2377,7 @@ fn test_owner_operator_job_board_labels_missing_trailer_program() {
     push_board(&mut app, vec![job]);
 
     assert!(labels::<JobBoardState>(&app)[0].contains("Needs Reefer trailer program"));
-    assert!(labels::<JobBoardState>(&app)[0].contains("Gross revenue"));
+    assert!(labels::<JobBoardState>(&app)[0].contains("Pays "));
     key(&mut app, Key::Return);
     assert!(profile(&app).active_trip.is_none());
 }
@@ -2188,7 +2432,7 @@ fn test_own_authority_job_board_labels_owned_trailer_and_program_charge() {
     }
     push_board(&mut app, vec![job()]);
     let row = labels::<JobBoardState>(&app)[0].clone();
-    assert!(row.contains("Direct gross"));
+    assert!(row.contains("Pays "));
     assert!(row.contains("Owned trailer: Reefer"));
     assert!(!row.contains("owned-trailer reserve"));
     app.pop_state();
@@ -2246,7 +2490,7 @@ fn test_direct_freight_board_pays_more_and_uses_direct_label() {
     }
     push_board(&mut app, vec![direct[0].clone()]);
     let row = labels::<JobBoardState>(&app)[0].clone();
-    assert!(row.contains("Direct gross"));
+    assert!(row.contains("Pays "));
     assert!(row.contains("Trailer program:"));
 }
 
@@ -2329,7 +2573,8 @@ fn test_hub_parks_at_the_carrier_terminal_in_the_home_terminal_city() {
     assert_eq!(profile(&app).home_terminal_city, "chicago_il_us");
     let line = hub_entry(&mut app);
     assert!(
-        line.starts_with("Northstar Freight Lines Chicago terminal in Chicago."),
+        // The name already says Chicago, so the city is not said again.
+        line.starts_with("Northstar Freight Lines Chicago terminal. "),
         "{line}"
     );
     assert_eq!(
@@ -2352,7 +2597,8 @@ fn test_hub_parks_at_the_delivered_facility_away_from_home() {
     profile_mut(&mut app).parked_facility = facility.clone();
     let line = hub_entry(&mut app);
     assert!(
-        line.starts_with(&format!("{facility} in Milwaukee.")),
+        line.starts_with(&format!("{facility}. "))
+            || line.starts_with(&format!("{facility} in Milwaukee.")),
         "{line}"
     );
     assert!(!line.contains("Chicago"), "{line}");
@@ -2499,14 +2745,14 @@ fn test_a_disqualified_owner_operator_cannot_bobtail() {
     }
     hub_entry(&mut app);
     app.clear_speech();
-    select::<CityMenuState>(&mut app, "Bobtail to a nearby city");
+    select::<CityMenuState>(&mut app, "Drive to a nearby city without a trailer");
     assert!(is::<CityMenuState>(&app), "the bobtail menu opened");
     let expected = enforcement::suspension_drive_refusal_line(profile(&app));
     let ends = enforcement::clears_text(profile(&app));
     assert_eq!(
         expected,
         format!(
-            "You cannot drive, not even bobtail, while your CDL is disqualified. The \
+            "You cannot drive, not even without a trailer, while your CDL is disqualified. The \
              disqualification ends {ends}. Wait out the CDL disqualification is on the \
              terminal menu."
         )
@@ -2804,7 +3050,7 @@ fn test_a_suspended_or_lifetime_driver_hears_the_matching_bobtail_refusal() {
     assert_eq!(
         line,
         format!(
-            "You cannot drive, not even bobtail, while your CDL is suspended. The suspension \
+            "You cannot drive, not even without a trailer, while your CDL is suspended. The suspension \
              ends {ends}. Wait out the CDL suspension is on the terminal menu."
         )
     );
@@ -2818,7 +3064,7 @@ fn test_a_suspended_or_lifetime_driver_hears_the_matching_bobtail_refusal() {
     let line = enforcement::suspension_drive_refusal_line(profile(&app));
     assert_eq!(
         line,
-        "You cannot drive with a lifetime CDL disqualification, not even bobtail."
+        "You cannot drive with a lifetime CDL disqualification, not even without a trailer."
     );
     assert!(
         !line.contains("empty") && !line.contains("clears"),

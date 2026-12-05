@@ -61,12 +61,15 @@ pub const REGION_CLIMATE: [(&str, (f64, f64, f64)); 16] = [
 /// `REGION_CLIMATE["heartland"]`.
 pub const DEFAULT_CLIMATE: (f64, f64, f64) = (11.0, 14.0, 7.0);
 
-/// `REGION_CLIMATE.get(region, DEFAULT_CLIMATE)`.
+/// `REGION_CLIMATE.get(region, DEFAULT_CLIMATE)`, with the Alaska and
+/// Canada rows of [`crate::data::climate`] (derived from station normals)
+/// after the lower-48 ones.
 pub fn region_climate(region: &str) -> (f64, f64, f64) {
     REGION_CLIMATE
         .iter()
         .find(|(name, _)| *name == region)
         .map(|(_, climate)| *climate)
+        .or_else(|| crate::data::climate::northern_climate(region))
         .unwrap_or(DEFAULT_CLIMATE)
 }
 
@@ -164,11 +167,16 @@ pub fn weekday_name(game_hours: f64) -> &'static str {
 /// keeps the day of the year but not the year, so `weekday_name` read it on
 /// 2001's weekdays, three days off 2026's (seasonal audit, 2026-10-01).
 pub fn real_weekday_name(live_hours: f64, now: Option<NaiveDateTime>) -> &'static str {
+    WEEKDAY_NAMES[real_date(live_hours, now).weekday().num_days_from_monday() as usize]
+}
+
+/// The real date for a point on the live calendar clock, counted from the
+/// real moment `now` (the local clock when `None`).
+pub fn real_date(live_hours: f64, now: Option<NaiveDateTime>) -> NaiveDate {
     let now = now.unwrap_or_else(|| Local::now().naive_local());
     let now_hours = real_clock_game_hours(Some(now));
     let days = ((now_hours.rem_euclid(24.0) + (live_hours - now_hours)) / 24.0).floor() as i64;
-    let date = now.date() + chrono::Duration::days(days);
-    WEEKDAY_NAMES[date.weekday().num_days_from_monday() as usize]
+    now.date() + chrono::Duration::days(days)
 }
 
 /// Saturday or Sunday: commuter rush hours do not form.
@@ -755,29 +763,8 @@ mod tests {
         assert!(temperature_text("florida", hours, false).ends_with("Celsius"));
     }
 
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- needs App, models::profile and states::city"]
-    fn test_terminal_sleep_uses_independent_calendar_with_live_weather() {
-        // TODO(port): CityMenuState._time_weather / _sleep readout regression.
-    }
-
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- needs App, models::profile and states::city"]
-    fn test_terminal_does_not_present_modeled_temperature_while_live_weather_loads() {
-        // TODO(port): CityMenuState "Time and weather" menu transcript.
-    }
-
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- needs App, models::profile and states::city"]
-    fn test_terminal_weather_source_ignores_the_online_services_master() {
-        // TODO(port): CityMenuState._time_weather with online_services off.
-    }
-
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- needs App, models::profile and states::city"]
-    fn test_terminal_reports_old_fresh_observation_as_live_without_updating() {
-        // TODO(port): CityMenuState "Time and weather" with a fresh-old provider.
-    }
+    // The terminal's Time and weather cases from test_season.py need the
+    // game's states; they live in the game crate's tests/it/states_readouts.rs.
 
     /// A date badge must fire on the date the player was told it is.
     ///

@@ -16,6 +16,8 @@
 use freight_fate::app::testing::TestApp;
 use freight_fate::states::base::{InputEvent, Key, Menu};
 use freight_fate::states::main_menu::{MainMenuState, NameEntryState};
+use freight_fate::states::text_entry::TOUCH_FIELD_HELP;
+use freight_fate::touch::Gesture;
 
 fn key_event(key: Key) -> InputEvent {
     InputEvent::key(key)
@@ -74,6 +76,54 @@ fn cursor(app: &TestApp) -> usize {
 
 fn spoken(app: &TestApp) -> Vec<String> {
     app.main_lines()
+}
+
+#[test]
+fn visible_name_help_follows_touch_and_hardware_keys() {
+    let mut app = TestApp::new();
+    app.dispatch_gesture(Gesture::KeyboardDisconnected);
+    app.push_state(NameEntryState::new());
+    assert!(app.main_lines().join(" ").contains(TOUCH_FIELD_HELP));
+    assert_eq!(app.visible_lines().last().unwrap(), TOUCH_FIELD_HELP);
+
+    app.dispatch_gesture(Gesture::KeyboardConnected);
+    app.handle_event(&key_event(Key::Left));
+    assert!(app.visible_lines().last().unwrap().contains("Control V"));
+
+    app.dispatch_gesture(Gesture::Tap);
+    assert_eq!(app.visible_lines().last().unwrap(), TOUCH_FIELD_HELP);
+    app.shutdown();
+}
+
+#[test]
+fn adjustable_actions_no_longer_move_the_field_cursor() {
+    let mut app = TestApp::new();
+    open_name_entry(&mut app);
+    type_text(&mut app, "Jo");
+    app.clear_speech();
+
+    app.dispatch_gesture(Gesture::Decrement);
+    assert_eq!(cursor(&app), 2);
+    app.dispatch_gesture(Gesture::Increment);
+    assert_eq!(cursor(&app), 2);
+    assert!(spoken(&app).is_empty());
+    app.shutdown();
+}
+
+#[test]
+fn accessibility_escape_cancels_name_entry() {
+    let mut app = TestApp::new();
+    open_name_entry(&mut app);
+    type_text(&mut app, "Jo");
+    app.clear_speech();
+
+    app.dispatch_gesture(Gesture::Escape);
+
+    assert!(app.state().unwrap().borrow().as_any().is::<MainMenuState>());
+    assert!(spoken(&app)
+        .iter()
+        .any(|line| line.starts_with("New career.")));
+    app.shutdown();
 }
 
 #[test]
@@ -312,4 +362,53 @@ fn the_field_caps_at_max_len() {
         freight_fate::states::text_entry::MAX_LEN
     );
     app.shutdown();
+}
+
+#[test]
+fn help_in_the_name_field_reads_its_opening_line_again() {
+    let mut app = TestApp::new();
+    app.dispatch_gesture(Gesture::KeyboardDisconnected);
+    open_name_entry(&mut app);
+    app.clear_speech();
+    app.dispatch_gesture(Gesture::TwoFingerSwipeUp);
+    assert_eq!(
+        app.main_lines(),
+        vec![format!(
+            "New career. Type your driver name. {TOUCH_FIELD_HELP}"
+        )]
+    );
+    // Flick up and down stay silent.
+    app.clear_speech();
+    app.dispatch_gesture(Gesture::SwipeUp);
+    app.dispatch_gesture(Gesture::SwipeDown);
+    assert!(app.main_lines().is_empty(), "{:?}", app.main_lines());
+    assert_eq!(name(&app), "");
+}
+
+#[test]
+fn an_empty_name_starts_the_career_as_driver() {
+    let mut app = TestApp::new();
+    open_name_entry(&mut app);
+    app.dispatch_to_state(&key_event(Key::Return));
+    let start = app.state().unwrap();
+    let start = start.borrow();
+    let start = start
+        .as_any()
+        .downcast_ref::<freight_fate::states::main_menu::HomeTerminalState>()
+        .expect("Home region opens");
+    assert_eq!(start.driver_name, "Driver");
+}
+
+#[test]
+fn help_in_the_name_field_keeps_what_is_typed() {
+    let mut app = TestApp::new();
+    open_name_entry(&mut app);
+    type_text(&mut app, "Jo");
+    app.dispatch_to_state(&key_event(Key::F1));
+    assert_eq!(name(&app), "Jo");
+    app.dispatch_gesture(Gesture::KeyboardDisconnected);
+    app.clear_speech();
+    app.dispatch_gesture(Gesture::TwoFingerSwipeUp);
+    assert!(!app.main_lines().is_empty());
+    assert_eq!(name(&app), "Jo");
 }

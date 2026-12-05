@@ -51,10 +51,12 @@ fn is_alaska_carrier(world: &World, c: &Carrier) -> bool {
 fn test_catalog_counts_by_tier() {
     let catalog = carrier_catalog();
     let count = |tier: &str| catalog.values().filter(|c| c.tier == tier).count();
-    assert_eq!(catalog.len(), 24);
-    assert_eq!(count("national"), 3);
-    assert_eq!(count("regional"), 18);
-    assert_eq!(count("local"), 3);
+    // 56 US carriers, and 13 Canadian ones since 2026-11-25 (2 nationals,
+    // 8 regionals, 3 locals).
+    assert_eq!(catalog.len(), 69);
+    assert_eq!(count("national"), 8);
+    assert_eq!(count("regional"), 40);
+    assert_eq!(count("local"), 21);
     let world = world();
     let alaska: Vec<&str> = catalog
         .values()
@@ -68,7 +70,16 @@ fn test_catalog_counts_by_tier() {
 fn test_every_lower_48_city_is_hired_into() {
     let world = world();
     let cities = lower_48_cities(world);
-    assert_eq!(cities.len(), 626, "the lower-48 map city count moved");
+    // 626 before Plattsburgh, New York and St. Johnsbury, Vermont joined with
+    // the Quebec crossings; 630 with Carneys Point and Cape May, New Jersey;
+    // 634 with Sebring, Port Canaveral, Crystal River and Gainesville, Georgia;
+    // 638 with Joliet, Alpena, Ashtabula and Sandusky (Great Lakes roads);
+    // 651 with the thirteen Northeast towns; 652 with Aberdeen, Washington
+    // (Mountain and Northwest roads); 658 with Denton, Galveston, Freeport,
+    // Point Comfort, Port Fourchon and Venice; 660 with Pascagoula,
+    // Mississippi and Beaufort, South Carolina; 663 with Morehead City,
+    // Pinehurst and Reedville; 664 with Sikeston, Missouri (South Central).
+    assert_eq!(cities.len(), 664, "the lower-48 map city count moved");
     let mut by_any = 0;
     let mut by_regional = 0;
     let mut missing_regional = Vec::new();
@@ -87,9 +98,9 @@ fn test_every_lower_48_city_is_hired_into() {
             missing_regional.push(city.clone());
         }
     }
-    assert_eq!(by_any, 626);
+    assert_eq!(by_any, 664);
     assert_eq!(
-        by_regional, 626,
+        by_regional, 664,
         "no regional hires in {missing_regional:?}"
     );
 }
@@ -97,7 +108,10 @@ fn test_every_lower_48_city_is_hired_into() {
 #[test]
 fn test_no_national_hires_outside_the_lower_48() {
     let world = world();
-    for c in carrier_catalog().values().filter(|c| c.is_national()) {
+    let us_nationals = carrier_catalog()
+        .values()
+        .filter(|c| c.is_national() && c.home_country() == "US");
+    for c in us_nationals {
         for (key, city) in &world.cities {
             let st = city.state_code.to_ascii_uppercase();
             if !city.country.eq_ignore_ascii_case("us") || matches!(st.as_str(), "AK" | "HI") {
@@ -140,7 +154,19 @@ fn test_alaska_is_served_by_alaska_carriers_only() {
             continue;
         }
         assert!(
-            is_offerable_home_city(world, &city) || city == "deadhorse_ak_us",
+            // Deadhorse, Haines and Skagway lie past every Alaska carrier's
+            // hiring radius; the last two reach the rest of Alaska only
+            // through Canada. No carrier hires in Juneau or Ketchikan,
+            // which no road reaches.
+            is_offerable_home_city(world, &city)
+                || matches!(
+                    city.as_str(),
+                    "deadhorse_ak_us"
+                        | "haines_ak_us"
+                        | "skagway_ak_us"
+                        | "juneau_ak_us"
+                        | "ketchikan_ak_us"
+                ),
             "{city} not offered"
         );
         for c in carrier_catalog().values() {
@@ -152,9 +178,6 @@ fn test_alaska_is_served_by_alaska_carriers_only() {
             let c = carrier(option.key).expect("company start");
             assert!(is_alaska_carrier(world, c), "{} offered in {city}", c.key);
         }
-    }
-    for city in ["whitehorse_yt_ca", "surrey_bc_ca"] {
-        assert!(!is_offerable_home_city(world, city), "{city}");
     }
 }
 
@@ -250,34 +273,40 @@ fn test_fallback_examples() {
 
 #[test]
 fn test_tier_distance_bands() {
+    // Each tier's radius is fixed; a carrier's run band sits inside its
+    // tier's envelope. Specialists may narrow it: the doubles national runs
+    // shorter linehaul lanes, so the national envelope starts at 250 miles.
+    let inside = |c: &ff_core::models::carriers::Carrier, lo: f64, hi: f64| {
+        assert!(
+            c.run_band.min_mi >= lo
+                && c.run_band.max_mi <= hi
+                && c.run_band.min_mi < c.run_band.max_mi,
+            "{} runs {}..{}, outside {lo}..{hi}",
+            c.key,
+            c.run_band.min_mi,
+            c.run_band.max_mi
+        );
+    };
     for c in carrier_catalog().values() {
         match c.tier.as_str() {
             "local" => {
                 assert_eq!(c.hiring_radius_mi, Some(50.0), "{}", c.key);
-                assert_eq!(
-                    (c.run_band.min_mi, c.run_band.max_mi),
-                    (25.0, 150.0),
-                    "{}",
-                    c.key
-                );
+                inside(c, 25.0, 150.0);
             }
             "regional" => {
                 assert_eq!(c.hiring_radius_mi, Some(250.0), "{}", c.key);
-                assert_eq!(
-                    (c.run_band.min_mi, c.run_band.max_mi),
-                    (150.0, 600.0),
-                    "{}",
-                    c.key
-                );
+                // Two Canadian regionals run past 600 by ruling: northern
+                // Ontario's to reach the GTA from Thunder Bay, and the North's
+                // because Edmonton to Whitehorse is about 1,250 road miles.
+                match c.key.as_str() {
+                    "mattawa_river_freight" => inside(c, 150.0, 900.0),
+                    "liard_river_freight" => inside(c, 150.0, 1400.0),
+                    _ => inside(c, 150.0, 600.0),
+                }
             }
             "national" => {
                 assert_eq!(c.hiring_radius_mi, None, "{}", c.key);
-                assert_eq!(
-                    (c.run_band.min_mi, c.run_band.max_mi),
-                    (400.0, 3000.0),
-                    "{}",
-                    c.key
-                );
+                inside(c, 250.0, 3000.0);
             }
             other => panic!("{} has unknown tier {other}", c.key),
         }

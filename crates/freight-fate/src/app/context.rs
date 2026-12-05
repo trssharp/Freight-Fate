@@ -39,6 +39,7 @@ use ff_core::sim::real_traffic::RealTrafficProvider;
 use ff_core::sim::real_weather::RealWeatherProvider;
 use ff_core::sim::real_weather_alerts::WeatherAlertsProvider;
 use ff_core::sim::truck_parking::TruckParkingProvider;
+use ff_core::sim::weather_service::WeatherService;
 use ff_core::speech_text::achievement_announced;
 
 use crate::account_achievements::AccountAchievements;
@@ -115,6 +116,10 @@ pub struct Services {
     pub jaws_script: JawsScript,
     pub cloud: CloudSaves,
     pub journal: JournalOutbox,
+    /// The driver newspaper the site published, when the game holds one.
+    pub newspaper: crate::newspaper::Newspaper,
+    /// The radio station packs: the startup checks and the downloads.
+    pub radio_packs: crate::radio_pack::RadioPackService,
 }
 
 /// A career achievement and whether this installation can publish it publicly.
@@ -133,6 +138,8 @@ pub struct GameContext {
     pub speech: Box<dyn SpeechSink>,
     pub audio: Box<dyn Audio>,
     pub controller: ControllerManager,
+    /// Tilt steering: the motion sensor's reading and the machine it feeds.
+    pub tilt: super::tilt::TiltInput,
     pub settings: Settings,
     /// Which key and pad button does what at the wheel, rebuilt from
     /// `settings` by `apply_bindings` whenever the player moves one.
@@ -152,6 +159,49 @@ pub struct GameContext {
     /// True while a playtest-lever scenario runs unsaved (see
     /// `playtest_levers::apply_continue_levers`); `save_profile` honors it.
     pub playtest_sandbox: bool,
+    /// The agent server's `scenario` window: the next drive starts with the
+    /// driver window all the way down (`Some(true)`) or up. `None` in the
+    /// shipped game, where every drive starts with it up.
+    pub playtest_window_down: Option<bool>,
+    /// The agent server's staged wipers, fan, climate mode, windshield glass band,
+    /// issue, clarity, frost, and interior fog for the next drive.
+    pub playtest_wipers: Option<ff_core::sim::cab::Wipers>,
+    pub playtest_fan: Option<ff_core::sim::cab::FanSpeed>,
+    pub playtest_climate_mode: Option<ff_core::sim::cab::ClimateMode>,
+    pub playtest_glass: Option<ff_core::sim::cab::Glass>,
+    pub playtest_clarity: Option<f64>,
+    pub playtest_glass_issue: Option<ff_core::sim::cab::GlassIssue>,
+    pub playtest_frost: Option<f64>,
+    pub playtest_fog: Option<f64>,
+    /// A staged scenario's road surface for every drive it starts: jointed
+    /// the whole way (`Some(true)`) or smooth. `None` in the shipped game,
+    /// where stretches of each alternate.
+    pub playtest_road_jointed: Option<bool>,
+    /// A staged scenario's tire song for every drive it starts. `None` in
+    /// the shipped game, where the pavement layer decides.
+    pub playtest_tire_song: Option<ff_core::sim::road_texture::song::HeldSong>,
+    /// A staged scenario's simulated sky for every drive it starts:
+    /// `Some(Some(kind))` forces that condition (`WeatherSystem::forced`),
+    /// `Some(None)` leaves it free. `None` in the shipped game.
+    pub playtest_weather: Option<Option<ff_core::sim::weather::WeatherKind>>,
+    /// Staged initial states for the ABS, drive-traction, single-trailer sway,
+    /// and mirror-glance state machines when starting a playtest drive.
+    pub playtest_abs: Option<ff_core::sim::vehicle::AbsState>,
+    pub playtest_drive_traction: Option<ff_core::sim::vehicle::DriveTractionState>,
+    pub playtest_trailer_sway: Option<ff_core::sim::vehicle::TrailerSwayState>,
+    pub playtest_mirror_glance: Option<ff_core::sim::mirror_glance::MirrorGlance>,
+    pub playtest_predictive_cruise: Option<ff_core::sim::predictive_cruise::PredictiveCruiseState>,
+    pub playtest_assisted_lane_change: Option<ff_core::sim::lane_change_assist::AssistedLaneChange>,
+    pub playtest_lane_keep_availability:
+        Option<ff_core::sim::lane_keep_status::LaneKeepAvailability>,
+    /// The co-driver's logbook counters a sandbox scenario asked for, put
+    /// on the next co-driver paired for a load. `None` in the shipped game.
+    pub playtest_co_driver_hos: Option<crate::playtest::scenario::CoDriverHos>,
+    /// The last run ended without quitting and the main menu has not asked
+    /// about it yet (`problem_reports::take_crash_offer`, read once when the
+    /// app is built). The menu clears it when it asks, or when the player
+    /// turned the question off.
+    pub crash_offer_pending: bool,
     /// Seed for the next dispatch board; `None` in the shipped game, where
     /// the board rolls from OS entropy. The test app sets it so that which
     /// load dispatch assigns -- and whether it is staged in the home yard,
@@ -161,6 +211,9 @@ pub struct GameContext {
     /// advances it by one, so a career that comes back to the board is not
     /// offered the identical set again.
     pub dispatch_board_seed: Option<i64>,
+    /// The agent server's `board_load_to`: a city or a facility the next
+    /// dispatch board adds a load to, the way the destination lever does.
+    pub playtest_board_load_to: Option<String>,
     /// Driving-school sandbox: the profile is a throwaway copy and must
     /// never reach disk; the real save is restored when school ends.
     pub school_sandbox: bool,
@@ -182,6 +235,9 @@ pub struct GameContext {
     /// handled. See `player_asked`: a readout somebody asked for cuts the
     /// line in progress even at the wheel, where unasked-for lines queue.
     pub(crate) speech_requested: bool,
+    /// True while [`GameContext::say_result_then`] runs the step after a
+    /// result: every interrupting main-channel line queues behind it.
+    pub(crate) result_leads: bool,
     /// The co-driver has the wheel and the player is in the sleeper: the
     /// road, the co-driver's own controls and the screens they work say
     /// nothing aloud (the transcript still gets every line). Answers to
@@ -213,6 +269,12 @@ pub struct GameContext {
     /// from what the VOICE received has to be able to tell the two apart; the
     /// playtest rig reads this. Bounded: only the recent ones are kept.
     pub(crate) handed_back: VecDeque<String>,
+    /// Road lines waiting for the event voice to fall quiet (see
+    /// `speech_delivery::hold`).
+    pub(crate) held_events: VecDeque<super::speech_delivery::HeldEvent>,
+    /// What the road voice has said about itself (see
+    /// `speech_delivery::hold`).
+    pub(crate) voice_watch: super::speech_delivery::VoiceWatch,
 
     // -- music rotation ----------------------------------------------------------------
     pub(crate) music_pool_positions: HashMap<(String, Vec<String>), usize>,
@@ -239,6 +301,10 @@ pub struct GameContext {
     // -- the state stack ----------------------------------------------------------------
     stack: Vec<StackEntry>,
     deferred: Vec<Deferred>,
+
+    // -- the ambient bed (see `app::ambient`) ------------------------------------------
+    pub(super) ambient_bed: ff_core::ambient_bed::AmbientBed,
+    pub(super) ambient_claims: u64,
 }
 
 /// Everything [`GameContext::new`] takes.
@@ -260,11 +326,14 @@ impl GameContext {
         // The guide tone must exist before a drive starts, not only after
         // the Learn game sounds screen has been opened. Idempotent and cheap.
         ff_core::lane_guide_tone::register_lane_guide_tone();
-        ff_core::cab_sounds::register_cab_sounds();
+        ff_core::cab_sounds::register_missing_cab_sounds(|key| {
+            crate::audio::has_shipped_asset(key, crate::audio::SFX_EXTENSIONS)
+        });
         Self {
             speech: parts.speech,
             audio: parts.audio,
             controller: parts.controller,
+            tilt: super::tilt::TiltInput::default(),
             bindings: KeyBindings::from_settings(&parts.settings),
             settings: parts.settings,
             world: parts.world,
@@ -276,7 +345,29 @@ impl GameContext {
             achievement_notice: String::new(),
             achievement_notice_timer: 0.0,
             playtest_sandbox: false,
+            playtest_window_down: None,
+            playtest_wipers: None,
+            playtest_fan: None,
+            playtest_climate_mode: None,
+            playtest_glass: None,
+            playtest_clarity: None,
+            playtest_glass_issue: None,
+            playtest_frost: None,
+            playtest_fog: None,
+            playtest_road_jointed: None,
+            playtest_tire_song: None,
+            playtest_weather: None,
+            playtest_abs: None,
+            playtest_drive_traction: None,
+            playtest_trailer_sway: None,
+            playtest_mirror_glance: None,
+            playtest_predictive_cruise: None,
+            playtest_assisted_lane_change: None,
+            playtest_lane_keep_availability: None,
+            playtest_co_driver_hos: None,
+            crash_offer_pending: crate::problem_reports::take_crash_offer(),
             dispatch_board_seed: None,
+            playtest_board_load_to: None,
             school_sandbox: false,
             school_real_profile: None,
             event_pacer: EventSpeechPacer::new(super::FF_PACER),
@@ -286,6 +377,7 @@ impl GameContext {
             running: false,
             speech_ducked: false,
             speech_requested: false,
+            result_leads: false,
             co_driver_away: false,
             co_driver_fast_forward: false,
             copy_focus_key: None,
@@ -294,6 +386,8 @@ impl GameContext {
             ladder_said: HashSet::new(),
             ladder_last: HashMap::new(),
             handed_back: VecDeque::new(),
+            held_events: VecDeque::new(),
+            voice_watch: Default::default(),
             music_pool_positions: HashMap::new(),
             music_pool_last: HashMap::new(),
             music_rotation_pool: None,
@@ -309,6 +403,8 @@ impl GameContext {
             truck_parking: None,
             stack: Vec::new(),
             deferred: Vec::new(),
+            ambient_bed: Default::default(),
+            ambient_claims: 0,
         }
     }
 
@@ -335,9 +431,7 @@ impl GameContext {
             return None;
         }
         if self.real_weather.is_none() {
-            self.real_weather = Some(Arc::new(RealWeatherProvider::with_nws(Arc::new(
-                UreqTransport,
-            ))));
+            self.real_weather = Some(Arc::new(RealWeatherProvider::live(Arc::new(UreqTransport))));
         }
         self.real_weather.as_deref()
     }
@@ -366,11 +460,13 @@ impl GameContext {
             return;
         };
         let (lat, lon) = (city.lat, city.lon);
+        let service = WeatherService::for_country(&city.country);
         let Some(provider) = self.real_weather_provider() else {
             return;
         };
-        if lat != 0.0 || lon != 0.0 {
-            provider.request(&format!("city:{key}"), lat, lon);
+        // The city's country picks the service.
+        if let (true, Some(service)) = (lat != 0.0 || lon != 0.0, service) {
+            provider.request_from(service, &format!("city:{key}"), lat, lon);
         }
     }
 
@@ -698,7 +794,7 @@ impl GameContext {
         }
         if let Some(profile) = &self.profile {
             let save_name = profile.name.clone();
-            let slot_name = crate::cloud_saves::save_slot_name(&save_name);
+            let slot_name = crate::cloud_saves::cloud_slot_name(&save_name);
             let already_marked = self
                 .services
                 .cloud
@@ -742,24 +838,45 @@ impl GameContext {
     }
 
     pub fn apply_volumes(&mut self) {
-        let update = VolumeUpdate::default()
-            .master(self.settings.master_volume)
-            .sfx(self.settings.sfx_volume)
-            .music(self.settings.music_volume)
-            .weather(self.settings.weather_volume)
-            .engine(self.settings.engine_volume)
-            .ui(self.settings.ui_volume);
+        let update = if self.co_driver_fast_forward {
+            VolumeUpdate::default()
+                .master(self.settings.master_volume)
+                .sfx(0.0)
+                .music(self.settings.music_volume)
+                .weather(0.0)
+                .outside(0.0)
+                .road(0.0)
+                .engine(0.0)
+                .ui(0.0)
+                .siren(0.0)
+        } else {
+            VolumeUpdate::default()
+                .master(self.settings.master_volume)
+                .sfx(self.settings.sfx_volume)
+                .music(self.settings.music_volume)
+                .weather(self.settings.weather_volume)
+                .outside(self.settings.outside_volume)
+                .road(self.settings.road_surface_volume)
+                .engine(self.settings.engine_volume)
+                .ui(self.settings.ui_volume)
+                .siren(1.0)
+        };
         self.audio.set_volumes(&update);
         self.audio
             .set_engine_voice(self.settings.engine_voice == "classic");
-        self.audio
-            .set_jake_voice(self.settings.jake_voice == "classic");
     }
 
     /// Reflect the Discord presence setting (e.g. after a settings change).
     pub fn apply_presence(&mut self) {
         let enabled = self.online_enabled(self.settings.discord_presence);
         self.services.presence.set_enabled(enabled);
+    }
+
+    /// Reflect the Online services switch on the newspaper's fetch.
+    pub fn apply_newspaper(&mut self) {
+        self.services
+            .newspaper
+            .set_enabled(self.settings.online_services);
     }
 
     /// Reflect the drivers-board setting (e.g. after a settings change).
@@ -783,6 +900,9 @@ impl GameContext {
         self.services.cloud.set_enabled(enabled);
         self.services
             .cloud
+            .configure_resume(self.settings.cloud_resume);
+        self.services
+            .cloud
             .set_backup_announcements(BackupAnnouncements::from_setting(
                 &self.settings.backup_announcements,
             ));
@@ -799,7 +919,12 @@ impl GameContext {
         self.services.online.set_identity(identity.clone());
         self.services.duty.set_identity(identity.as_ref());
         self.services.cloud.set_identity(identity.clone());
-        self.services.journal.set_identity(identity);
+        // A guest's journal and achievements are never sent: no profile.
+        let journal = match ff_core::models::profile::data_dir_if_allowed() {
+            Some(dir) => crate::online_guest::profile_identity(identity, &dir),
+            None => identity,
+        };
+        self.services.journal.set_identity(journal);
     }
 
     /// Reflect the controller setting (e.g. after a settings change).
@@ -826,11 +951,53 @@ impl GameContext {
     pub fn control_name(&self, action: crate::bindings::Action) -> String {
         let device = self.controller.device();
         if device == ff_core::input_hints::CONTROLLER && action.on_pad() {
-            self.bindings.pad_spoken(action)
+            self.pad_name(action)
         } else if device == ff_core::input_hints::TOUCH {
             self.bindings.touch_noun(action)
         } else {
             self.bindings.spoken(action)
+        }
+    }
+
+    /// Whether spoken hints name touch gestures: the screen was touched
+    /// last, with no hardware keyboard or controller since.
+    pub fn touch_hints(&self) -> bool {
+        self.controller.device() == ff_core::input_hints::TOUCH
+    }
+
+    /// How a touch player runs `action` at the wheel, as an instruction that
+    /// opens a sentence: "Turn two fingers right", "Tap", or, for a command
+    /// with no gesture, "Tap with three fingers and open Road and stops for
+    /// Rest stop".
+    pub fn touch_instruction(&self, action: crate::bindings::Action) -> String {
+        if let Some(gesture) = self.bindings.touch_instruction(action) {
+            return gesture.to_string();
+        }
+        match crate::states::driving_menu_states::command_group_label(action) {
+            Some(group) => format!(
+                "Tap with three fingers and open {group} for {}",
+                action.label()
+            ),
+            None => format!("Tap with three fingers for {}", action.label()),
+        }
+    }
+
+    /// [`Self::touch_instruction`] for a sentence about a held pedal, where
+    /// a second-finger slot is named before the plain gesture.
+    pub fn touch_instruction_while_pedal(&self, action: crate::bindings::Action) -> String {
+        match self.bindings.touch_instruction_while_pedal(action) {
+            Some(gesture) => gesture.to_string(),
+            None => self.touch_instruction(action),
+        }
+    }
+
+    /// [`Self::touch_instruction`] for the middle of a sentence.
+    pub fn touch_instruction_mid(&self, action: crate::bindings::Action) -> String {
+        let text = self.touch_instruction(action);
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => text,
         }
     }
 
@@ -845,7 +1012,12 @@ impl GameContext {
         } else {
             self.bindings.hint_key_phrase(action)
         };
-        moved.unwrap_or_else(|| self.controller.hint(action))
+        let phrase = moved.unwrap_or_else(|| self.controller.hint(action));
+        if device == ff_core::input_hints::CONTROLLER {
+            self.bumper_words(&phrase).into_owned()
+        } else {
+            phrase
+        }
     }
 
     pub fn apply_speech(&mut self) {
@@ -928,16 +1100,23 @@ impl GameContext {
                 self.request_synth(next);
             }
         }
+        let previous_track = self.music_rotation_track.clone();
         self.music_rotation_pool = Some((
             pool_name.to_string(),
             sequence.iter().map(|s| s.to_string()).collect(),
         ));
         self.music_rotation_synth = synth;
         self.music_rotation_track = Some(track.clone());
-        self.music_rotation_elapsed_s = 0.0;
-        self.audio.play_music_with(&track, fade_ms);
+        let transition = match previous_track.as_deref() {
+            Some(prev) if advance => ff_core::music_playback::plan_menu_segue(prev, &track),
+            _ => ff_core::music_playback::plan_menu_start(&track, fade_ms),
+        };
+        self.music_rotation_elapsed_s = transition.start_s;
+        self.audio.play_music_transition(&track, transition);
         // Once per track: a synth length is a full composition, too dear per frame.
-        self.music_rotation_duration_s = self.track_duration_s(&track);
+        let full_duration_s = self.track_duration_s(&track);
+        self.music_rotation_duration_s =
+            ff_core::music_playback::menu_segue_trigger_s(&track, full_duration_s);
         track
     }
 

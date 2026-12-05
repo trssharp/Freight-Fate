@@ -6,11 +6,18 @@ use freight_fate::states::base::{Key, Menu};
 use freight_fate::states::driving_menu_states::DriveRef;
 use freight_fate::states::driving_rest_states::RestStopState;
 
-use super::states_driving_menus_support::{a_drive, activate, key, sleep_stop, with_drive};
+use super::states_driving_menus_support::{a_drive_between, activate, key, sleep_stop, with_drive};
 
 fn setup() -> (TestApp, freight_fate::app::SharedState, RestStopState) {
+    setup_between("Buffalo", "Rochester")
+}
+
+fn setup_between(
+    origin: &str,
+    destination: &str,
+) -> (TestApp, freight_fate::app::SharedState, RestStopState) {
     let mut app = TestApp::new();
-    let drive = a_drive(&mut app);
+    let drive = a_drive_between(&mut app, origin, destination, "Planner");
     let at = with_drive(&drive, |d| d.trip.position_mi);
     let state = RestStopState::with_drive(DriveRef::of(&drive), sleep_stop(at), false);
     with_drive(&drive, |d| {
@@ -67,7 +74,7 @@ fn break_then_three_hours_preserves_the_short_rest_cost() {
     );
     assert_eq!(with_drive(&drive, |d| d.trip.game_minutes), 210.0);
     let woke = app.main_lines().join(" ");
-    assert!(woke.contains("did NOT reset your hours"), "{woke}");
+    assert!(woke.contains("did not reset your hours"), "{woke}");
     assert!(woke.contains("8.5 hours left to deliver"), "{woke}");
 }
 
@@ -98,7 +105,7 @@ fn both_orders_of_seven_three_credit_only_after_the_pair() {
         app.clear_speech();
         activate(&mut state, &mut app.ctx, &second_row);
         let preview = app.main_lines().join(" ");
-        assert!(preview.contains("completes a sleeper split"), "{preview}");
+        assert!(preview.contains("finishes a split rest"), "{preview}");
         assert!(
             preview.contains("driving allowance is 10.0 hours"),
             "{preview}"
@@ -152,6 +159,34 @@ fn full_sleep_resets_hos_but_spends_ten_delivery_hours() {
         .main_lines()
         .join(" ")
         .contains("2.0 hours left to deliver"));
+}
+
+#[test]
+fn full_sleep_forecast_in_canada_counts_canadian_hours() {
+    // A road that stays in Canada: the full night is the 8-hour one.
+    let (mut app, _drive, mut state) = setup_between("Winnipeg", "Portage la Prairie");
+    app.ctx
+        .profile
+        .as_mut()
+        .unwrap()
+        .hos
+        .set_rules(hos::HosRules::CanadaSouth60);
+    Menu::enter(&mut state, &mut app.ctx);
+    app.clear_speech();
+    activate(&mut state, &mut app.ctx, "Sleep 8 hours");
+    let preview = app.main_lines().join(" ");
+    assert!(
+        preview.contains("A full 8-hour sleep resets your driving hours and legal driving window."),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("driving allowance is 13.0 hours"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("legal driving window closes in 16.0 hours"),
+        "{preview}"
+    );
 }
 
 #[test]

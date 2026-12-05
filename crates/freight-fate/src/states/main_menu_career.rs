@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use ff_core::data::regions::region_label;
+use ff_core::data::regions::{canada_picker_group, canada_picker_label, region_label};
 use ff_core::models::carriers::{home_terminal_city_for, is_offerable_home_city};
-use ff_core::models::profile::{find_save_path, is_pre_1_9_save_file, Profile, DEFAULT_CITY};
+use ff_core::models::profile::{
+    find_save_path, is_pre_1_9_save_file, newer_career_file, Profile, DEFAULT_CITY,
+};
 use ff_core::models::start_options::{
     apply_start_option, hiring_carrier_count_for_home_city, hiring_carrier_for_option,
     start_option, start_options_for_home_city, CareerStartOption,
@@ -22,6 +24,12 @@ use crate::states::main_menu::{first_day_orientation_message, first_state_after_
 /// list where every entry starts with "the" defeats type-ahead, so the
 /// leading article is dropped for menu display.
 pub fn region_menu_name(region: &str) -> String {
+    if region == ALASKA_PICKER_REGION {
+        return "Alaska".to_string();
+    }
+    if let Some(label) = canada_picker_label(region) {
+        return label.to_string();
+    }
     let label = region_label(region)
         .map(str::to_string)
         .unwrap_or_else(|| region.replace('_', " "));
@@ -52,7 +60,11 @@ impl CareerStartState {
         let options = start_options_for_home_city(ctx.world, &home_city);
         Self {
             menu: MenuCore::new("Career start").with_intro_help(
-                "Only carriers that hire in your home city are listed. Each one says where your truck starts: that carrier's nearest terminal. Company starts use assigned carrier equipment; the carrier pays fuel, repairs, insurance, and trailer support. The owner-operator start is higher risk: you own a brand-new truck and pay business costs from day one. Enter selects, Escape goes back.",
+                "Only carriers that hire in your home city are listed. Each one says where your \
+                 truck starts: that carrier's nearest terminal. Company starts use assigned \
+                 carrier equipment. The carrier pays fuel, repairs, insurance, and trailer \
+                 support. The owner-operator start is higher risk: you own a brand-new truck and \
+                 pay business costs from day one. Enter selects, Escape goes back.",
             ),
             driver_name: driver_name.to_string(),
             home_city,
@@ -81,6 +93,16 @@ impl CareerStartState {
         // the legacy notice just promised that save stays safe on disk for
         // 1.8, and this is the only path that could break the promise.
         if let Some(same_name) = find_save_path(&name) {
+            if let Some(newer) = newer_career_file(&same_name) {
+                ctx.audio.play("ui/error");
+                ctx.say(&format!(
+                    "There is already a career named {name} from Freight Fate {}. \
+                     That save stays as it is, so this career needs a different driver name. \
+                     Escape goes back to change it.",
+                    newer.line
+                ));
+                return;
+            }
             if is_pre_1_9_save_file(&same_name) {
                 ctx.audio.play("ui/error");
                 ctx.say(&format!(
@@ -136,6 +158,20 @@ impl Menu for CareerStartState {
         &mut self.menu
     }
 
+    fn enter(&mut self, ctx: &mut GameContext) {
+        // The start rows speak in the units of the home city being picked
+        // (Automatic), as every screen in town does: kilometers for Toronto.
+        let country = ctx
+            .world
+            .cities
+            .get(&self.home_city)
+            .map(|city| city.country.clone())
+            .unwrap_or_default();
+        ctx.settings
+            .move_units(ff_core::units::UnitsEvent::ScreenAt(country));
+        crate::states::base::default_enter(self, ctx);
+    }
+
     fn announce_entry(&mut self, ctx: &mut GameContext) {
         let place = ctx.world.spoken_city(&self.home_city, Some(true));
         let count = hiring_carrier_count_for_home_city(ctx.world, &self.home_city);
@@ -161,11 +197,15 @@ impl Menu for CareerStartState {
                 let starts = terminal
                     .map(|t| format!(" Truck starts at {t}."))
                     .unwrap_or_default();
+                let menu_summary = option.summary_in(&ctx.settings);
                 MenuItem::new(
-                    format!("{}. {}{starts}", option.label, option.menu_summary),
+                    format!("{}. {}{starts}", option.label, menu_summary),
                     move |s: &mut Self, ctx| s.pick(ctx, key),
                 )
-                .help(format!("{}{starts}", option.help_text))
+                // `pick` plays the select sound, or the error sound when a
+                // same-named older or newer career refuses the start.
+                .select_sound(None)
+                .help(format!("{}{starts}", option.help_in(&ctx.settings)))
             })
             .collect()
     }
@@ -178,8 +218,9 @@ impl_state_for_menu!(CareerStartState);
 /// Region selection is the first of three levels: choosing a region opens a
 /// [`HomeCityState`] listing only that region's offerable home cities, then
 /// the carriers that hire there. Only cities where some carrier hires
-/// (`is_offerable_home_city`) are listed, so Alaska, British Columbia, and
-/// Yukon are not offered; a region with no offerable city is left out.
+/// (`is_offerable_home_city`) are listed; Alaska has its own row
+/// ([`ALASKA_PICKER_REGION`]) and Canada a row per province group; a region
+/// with no offerable city is left out.
 pub struct HomeTerminalState {
     menu: MenuCore<Self>,
     pub driver_name: String,
@@ -192,7 +233,7 @@ impl HomeTerminalState {
         let cities_by_region = offerable_cities_by_region(ctx);
         let mut regions: Vec<String> = cities_by_region.keys().cloned().collect();
         regions.sort_by_key(|r| region_menu_name(r));
-        let default = ctx.world.cities.get(DEFAULT_CITY).map(|c| c.region.clone());
+        let default = ctx.world.cities.get(DEFAULT_CITY).map(picker_region);
         let mut menu = MenuCore::new("Home region").with_intro_help(
             "Up and Down, Home and End, or a typed letter pick a region. Enter opens its home cities, Escape goes back.",
         );
@@ -222,8 +263,31 @@ impl HomeTerminalState {
     }
 }
 
-/// Offerable home cities (some carrier hires there), grouped by region and
-/// sorted by name.
+/// The home region picker's row for Alaska. The map files Alaska under the
+/// Pacific Northwest for weather, so a player looking for Anchorage found it
+/// only inside that region; the picker gives it a row of its own.
+pub const ALASKA_PICKER_REGION: &str = "alaska";
+
+/// The region a home city is listed under in the picker: Alaska and each
+/// Canadian province group have rows of their own, worked out from the
+/// state or province; every other city its weather region.
+fn picker_region(city: &ff_core::data::world_models::City) -> String {
+    if city.state_code.eq_ignore_ascii_case("AK") {
+        ALASKA_PICKER_REGION.to_string()
+    } else if let Some(group) = city
+        .country
+        .eq_ignore_ascii_case("CA")
+        .then(|| canada_picker_group(&city.state_code))
+        .flatten()
+    {
+        group.to_string()
+    } else {
+        city.region.clone()
+    }
+}
+
+/// Offerable home cities (some carrier hires there), grouped by picker
+/// region ([`picker_region`]) and sorted by name.
 pub fn offerable_cities_by_region(ctx: &GameContext) -> BTreeMap<String, Vec<String>> {
     let mut by_region: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for city in ctx.world.cities.values() {
@@ -234,7 +298,7 @@ pub fn offerable_cities_by_region(ctx: &GameContext) -> BTreeMap<String, Vec<Str
             continue;
         }
         by_region
-            .entry(city.region.clone())
+            .entry(picker_region(city))
             .or_default()
             .push(city.key.clone());
     }
@@ -267,12 +331,12 @@ impl Menu for HomeTerminalState {
             let count = self.cities_by_region[region].len();
             let (label, help) = if count == 1 {
                 (
-                    format!("{place} (1 city)"),
+                    format!("{place}, 1 city"),
                     format!("{place}, 1 home city where a carrier is hiring."),
                 )
             } else {
                 (
-                    format!("{place} ({count} cities)"),
+                    format!("{place}, {count} cities"),
                     format!("{place}, {count} home cities where a carrier is hiring."),
                 )
             };
@@ -323,7 +387,6 @@ impl HomeCityState {
     }
 
     fn pick(&mut self, ctx: &mut GameContext, city: &str) {
-        ctx.audio.play("ui/menu_select");
         ctx.push_state(CareerStartState::new(ctx, &self.driver_name, city));
     }
 }

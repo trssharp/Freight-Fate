@@ -38,7 +38,9 @@ use crate::touch::Gesture;
 mod menu;
 
 pub use menu::{
-    DynamicLabel, Label, Menu, MenuAction, MenuCore, MenuItem, SimpleMenuState, DEFAULT_INTRO_HELP,
+    default_announce_entry, default_enter, default_go_back, default_handle_controller,
+    default_handle_event, default_handle_gesture, DynamicLabel, Label, Menu, MenuAction, MenuCore,
+    MenuItem, SimpleMenuState, DEFAULT_INTRO_HELP, TOUCH_INTRO_HELP,
 };
 
 // -- spoken helpers ---------------------------------------------------------------
@@ -97,6 +99,9 @@ pub enum InputEvent {
     /// A touch gesture on iPhone or iPad. The state takes it with
     /// [`State::handle_gesture`], or the app presses the key it stands for.
     Gesture(Gesture),
+    /// A phone app leaving or coming back, or its sound taken or lost
+    /// (`ff_core::app_lifecycle`). The app takes it; no state sees it.
+    App(ff_core::app_lifecycle::AppEvent),
 }
 
 impl InputEvent {
@@ -232,6 +237,12 @@ pub trait State: AsAny {
 
     fn handle_event(&mut self, _ctx: &mut GameContext, _event: &InputEvent) {}
 
+    /// What kind of screen a touch gesture lands on, which is all the app
+    /// reads to route it (`crate::touch::route`). Most screens are menus.
+    fn touch_mode(&self) -> crate::touch::TouchMode {
+        crate::touch::TouchMode::Menu
+    }
+
     /// A touch gesture this screen answers itself. `false` (every screen but
     /// the drive) has the app press the gesture's key instead.
     fn handle_gesture(&mut self, _ctx: &mut GameContext, _gesture: Gesture) -> bool {
@@ -256,6 +267,16 @@ pub trait State: AsAny {
     /// pauses; menus keep going on the keyboard.
     fn on_controller_disconnect(&mut self, _ctx: &mut GameContext) {}
 
+    /// Called when a phone app stops being active, or its sound is taken
+    /// or its output goes away (`ff_core::app_lifecycle`). The driving
+    /// state pauses; every other screen is already still.
+    fn on_app_leaving(&mut self, _ctx: &mut GameContext) {}
+
+    /// Called when a phone app is active again: whatever was being said
+    /// when the player left was cut off, so the screen says itself again.
+    /// Menus read the focused row; the pause menu reads from its title.
+    fn on_app_return(&mut self, _ctx: &mut GameContext) {}
+
     /// Per-frame update. Overrides MUST call `ctx.update_music_rotation(dt)`
     /// (the Python `super().update(dt)`).
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {
@@ -275,13 +296,17 @@ pub trait State: AsAny {
         None
     }
 
-    /// The on-duty snapshot for the live drivers board, or None.
+    /// What this screen tells the live drivers board, or None to leave it to
+    /// the screen under it.
     ///
-    /// Only the active hauling states (driving, pulled over, resting,
-    /// delivering, and the pause menu over any of them, which reports
-    /// `PAUSED_ACTIVITY`) report themselves; everything else returns None so
-    /// the player drops off the public board when they are not on a job.
-    fn online_presence(&self, _ctx: &GameContext) -> Option<PresenceState> {
+    /// The app reads down the stack to the first screen with a report. The
+    /// hauling screens (driving, pulled over, resting, delivering, the
+    /// pickup dock, the driving school) report their own line; the pause
+    /// menu over any of them reports as a pause, and the terminal as the
+    /// terminal, so a driver stays on duty through both. With no report at
+    /// all (the main menu, anything outside a career) the duty machine in
+    /// `ff_core::online_duty` takes the player off after a short grace.
+    fn online_presence(&self, _ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         None
     }
 
@@ -290,6 +315,14 @@ pub trait State: AsAny {
     fn captures_text_input(&self) -> bool {
         false
     }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn ios_field(&self) -> Option<(&str, &[char], usize)> {
+        None
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn apply_ios_field_edit(&mut self, _text: &str, _cursor_utf16: usize) {}
 
     /// `wants_controller_repeat`: whether held D-pad left/right auto-repeat
     /// events are forwarded to `handle_controller` (menus say yes).
@@ -490,6 +523,14 @@ pub fn copy_last_spoken(ctx: &mut GameContext) {
 /// screen opened or focus last moved (`GameContext::note_copy_focus`), the
 /// focused row is copied instead, without its position cue.
 pub fn copy_last_spoken_with_focus(ctx: &mut GameContext, focus: Option<CopyFocus>) {
+    // Stepping through the history with comma and period picks the line:
+    // copying the newest instead handed over whatever the game said last,
+    // a lane-change refusal, not the line the player had gone to (owner,
+    // 2026-11-05).
+    if let Some(reviewed) = ctx.message_log.open_review_message().cloned() {
+        copy_text(ctx, Some(reviewed.text));
+        return;
+    }
     let newest = newest_copyable_line(ctx);
     let quiet = ctx.message_log.total_added() == ctx.copy_mark;
     let text = match focus {
@@ -613,6 +654,11 @@ impl State for TimedMessageState {
         ctx.say(&self.message);
     }
 
+    /// The message again, without its sound.
+    fn on_app_return(&mut self, ctx: &mut GameContext) {
+        ctx.say(&self.message);
+    }
+
     fn handle_event(&mut self, ctx: &mut GameContext, event: &InputEvent) {
         let Some((key, _, _)) = event.key_down() else {
             return;
@@ -623,6 +669,15 @@ impl State for TimedMessageState {
         ) {
             ctx.say(&self.status);
         }
+    }
+
+    /// A tap reads the status again, as Enter does.
+    fn handle_gesture(&mut self, ctx: &mut GameContext, gesture: Gesture) -> bool {
+        if gesture != Gesture::Tap {
+            return false;
+        }
+        ctx.say(&self.status);
+        true
     }
 
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {

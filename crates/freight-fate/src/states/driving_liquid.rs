@@ -34,7 +34,7 @@
 //! this layer plays the *surface* of the liquid -- the wash and the slap against
 //! the head, up where nothing else lives.
 
-use ff_core::models::cargo_condition::cargo_condition_text;
+use ff_core::models::cargo_condition::{cargo_condition_text, CargoVocabulary};
 use ff_core::sim::surge::LiquidLoad;
 use ff_core::speech_pacing::SpeechCategory;
 
@@ -222,7 +222,7 @@ impl DrivingState {
         let tank = liquid.describe_tank();
         let fill = liquid.describe_fill();
         let behaviour = if liquid.baffled {
-            "Baffles will damp the wave in a couple of cycles."
+            "The baffles calm the surge after a couple of swings."
         } else {
             "Smooth bore: nothing inside to slow the wave down."
         };
@@ -244,7 +244,7 @@ impl DrivingState {
         }
         format!(
             "{}, {condition:.0} percent",
-            cargo_condition_text(condition, true)
+            cargo_condition_text(condition, CargoVocabulary::Liquid)
         )
     }
 

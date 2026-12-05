@@ -272,6 +272,10 @@ pub struct StartDelivery {
     pub arm_speed_control_on_deadhead: bool,
     pub walk_around_trailer: bool,
     pub refuse_bad_trailer: bool,
+    /// Spend declines until dispatch assigns a load at least this long, for
+    /// a scenario that needs more road than the nearest neighbour gives
+    /// (a co-driver, a second shift).
+    pub min_load_mi: Option<f64>,
 }
 
 impl Default for StartDelivery {
@@ -285,6 +289,7 @@ impl Default for StartDelivery {
             arm_speed_control_on_deadhead: false,
             walk_around_trailer: false,
             refuse_bad_trailer: false,
+            min_load_mi: None,
         }
     }
 }
@@ -694,10 +699,11 @@ impl PlaytestHarness {
             self.key(key_event(key, Some(ch)));
         }
         self.key(key_event(Key::Return, None));
-        // Career start, home terminal, home city: three confirmations.
+        // Home region and home city take their defaults; the career start
+        // is Northstar, the default start, wherever the picker sorts it.
         self.key(key_event(Key::Return, None));
         self.key(key_event(Key::Return, None));
-        self.key(key_event(Key::Return, None));
+        self.select_menu_item_starting("Northstar");
         assert!(
             self.state_is::<CityMenuState>(),
             "the new-career flow did not land at the terminal"
@@ -718,7 +724,11 @@ impl PlaytestHarness {
         if assigned {
             // New company hires are assigned a load: job_rank spends declines
             // to reach an alternative instead of browsing the board.
-            self.accept_assigned_job(setup.job_rank, setup.arm_speed_control_on_deadhead);
+            self.accept_assigned_job(
+                setup.job_rank,
+                setup.arm_speed_control_on_deadhead,
+                setup.min_load_mi,
+            );
         } else {
             self.choose_unlocked_job(setup.job_rank);
         }
@@ -1016,7 +1026,7 @@ impl PlaytestHarness {
             let (position, speed, ramp) =
                 self.read_drive(|d| (d.trip.position_mi, d.truck().speed_mph(), d.ramp_mi));
             panic!(
-                "automatic speed control never completed the destination exit: \
+                "cruise never completed the destination exit: \
                  position={position:.2}, speed={speed:.1}, ramp={ramp:?}, \
                  signaled={signaled}\n{}",
                 self.transcript_text()
@@ -1047,7 +1057,7 @@ impl PlaytestHarness {
                     drive.truck_mut().velocity_mps = 0.0;
                     drive.truck_mut().set_parking_brake();
                     drive.handle_arrival_gate(ctx);
-                    drive.arrival_full_stop_said
+                    drive.gate.is_holding()
                 });
                 if full_stop {
                     self.press_key(Key::Return, None);
@@ -1413,7 +1423,7 @@ impl PlaytestHarness {
         panic!("Job index {target_index} not keyboard reachable");
     }
 
-    fn accept_assigned_job(&mut self, rank: usize, need_deadhead: bool) {
+    fn accept_assigned_job(&mut self, rank: usize, need_deadhead: bool, min_mi: Option<f64>) {
         use crate::states::city::JobBoardState;
 
         // The harness stages FREIGHT runs: if dispatch's assignment is a
@@ -1425,6 +1435,7 @@ impl PlaytestHarness {
             let skip = self.with_state::<JobBoardState, _>(|board, ctx| {
                 !board.jobs.is_empty()
                     && (board.assigned_job().bobtail
+                        || min_mi.is_some_and(|mi| board.assigned_job().distance_mi < mi)
                         || (need_deadhead && board.assigned_load_is_staged_here(ctx)))
             });
             if !skip || !self.move_to_decline() {
@@ -1532,6 +1543,9 @@ impl PlaytestHarness {
         // unreachable and got written up as a strict xfail against the game
         // rather than against this loop.
         self.with_drive(|drive, ctx| {
+            // The lines that follow a crossing call (time zone, units,
+            // hours) wait in their own queue, which the real frame drains.
+            drive.update_after_crossing(ctx, DT);
             drive.update_ambient_events(ctx, DT);
             drive.update_hazard(ctx, DT);
             if drive.hazard_deadline.is_some() {

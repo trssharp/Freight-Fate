@@ -40,6 +40,31 @@ pub struct Carrier {
     /// Spoken lane area for the start picker ("the Pacific Northwest").
     /// Empty for carriers with a hand-written start option.
     pub lane_area: String,
+    /// Holds the authority and the bonded paperwork to haul into Canada and
+    /// back. Data, from `carriers.json`: the nationals and the regionals
+    /// whose lanes reach the border.
+    pub cross_border: bool,
+    /// The country the carrier is based in, which decides what its lanes
+    /// are (`jobs::cross_border::LaneKind`). Data: `base_country` in
+    /// `carriers.json`, "US" when absent.
+    pub base: crate::models::jobs::cross_border::CarrierBase,
+    /// Spoken freight the carrier is known for ("refrigerated freight"),
+    /// named in a generated national start row. Empty when it has none.
+    pub specialty: String,
+    /// A regional whose trucks run the highway out of its home state and
+    /// back (Chatanika and Alaska): the state code its terminals are in.
+    /// A load with exactly one end in that state is capped by the driver's
+    /// level alone, and away from it the board posts only loads home
+    /// ([`Carrier::lane_cap_mi`]). `None` for every other carrier.
+    pub highway_home_state: Option<String>,
+}
+
+/// Where one end of a lane is, for [`Carrier::lane_cap_mi`]: the city's
+/// country and state or province code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneEnd<'a> {
+    pub country: &'a str,
+    pub state_code: &'a str,
 }
 
 impl Carrier {
@@ -57,6 +82,47 @@ impl Carrier {
         level_cap_mi.min(self.run_band.max_mi)
     }
 
+    /// The longest load this carrier dispatches between two ends at a level
+    /// whose own cap is `level_cap_mi`, or `None` when it posts no load on
+    /// that lane at all. The one place the highway rule lives:
+    ///
+    /// - no `highway_home_state`: the run band, as [`Self::effective_distance_cap`];
+    /// - both ends in the home state: the run band too;
+    /// - exactly one end in it: the level's cap alone, a run out or home;
+    /// - neither end in it: none. A driver set down away from home is
+    ///   offered only the way back.
+    pub fn lane_cap_mi(
+        &self,
+        level_cap_mi: f64,
+        origin: LaneEnd<'_>,
+        destination: LaneEnd<'_>,
+    ) -> Option<f64> {
+        let Some(home) = self.highway_home_state.as_deref() else {
+            return Some(self.effective_distance_cap(level_cap_mi));
+        };
+        let at_home = |end: LaneEnd<'_>| {
+            end.country.eq_ignore_ascii_case("US") && end.state_code.eq_ignore_ascii_case(home)
+        };
+        match (at_home(origin), at_home(destination)) {
+            (true, true) => Some(self.effective_distance_cap(level_cap_mi)),
+            (true, false) | (false, true) => Some(level_cap_mi),
+            (false, false) => None,
+        }
+    }
+
+    /// The run band's longest run when it is the cap on this lane (the
+    /// cases [`Self::lane_cap_mi`] answers with the run band), `None` on a
+    /// lane the level alone caps or one the carrier does not post.
+    pub fn lane_band_max_mi(&self, origin: LaneEnd<'_>, destination: LaneEnd<'_>) -> Option<f64> {
+        let Some(home) = self.highway_home_state.as_deref() else {
+            return Some(self.run_band.max_mi);
+        };
+        let at_home = |end: LaneEnd<'_>| {
+            end.country.eq_ignore_ascii_case("US") && end.state_code.eq_ignore_ascii_case(home)
+        };
+        (at_home(origin) && at_home(destination)).then_some(self.run_band.max_mi)
+    }
+
     pub fn run_band_allows(&self, miles: f64) -> bool {
         miles + f64::EPSILON >= self.run_band.min_mi && miles <= self.run_band.max_mi + f64::EPSILON
     }
@@ -67,6 +133,15 @@ impl Carrier {
 
     pub fn is_local(&self) -> bool {
         self.tier == "local"
+    }
+
+    /// Start-picker order of the tiers: locals, then regionals, then
+    /// nationals.
+    pub fn tier_rank(&self) -> usize {
+        CARRIER_TIERS
+            .iter()
+            .position(|t| *t == self.tier)
+            .unwrap_or(CARRIER_TIERS.len())
     }
 
     /// Air miles from `city_key` to the terminal this carrier would hire a
@@ -116,16 +191,28 @@ impl Carrier {
             .map(|(_, k)| k)
     }
 
+    /// The country the carrier is based in (`base_country` in
+    /// `carriers.json`), as an upper-case two-letter code.
+    pub fn home_country(&self) -> &'static str {
+        self.base.code()
+    }
+
     /// Terminal city this carrier would hire a driver living in `city_key`
-    /// into: nearest terminal for nationals (lower 48 only), nearest terminal
+    /// into: nearest terminal for nationals (the lower 48 for a US national,
+    /// the ten provinces for a Canadian one), nearest terminal
     /// within `hiring_radius_mi` for regional and local carriers (same
     /// country as that terminal). `None` means the carrier does not hire
-    /// there.
+    /// there, as none does in a town no road reaches.
     pub fn hiring_terminal_city(&self, world: &World, city_key: &str) -> Option<String> {
         let key = world.resolve_city_key(city_key);
         let origin = world.cities.get(&key)?;
+        // No carrier hires in a town no road reaches (Juneau, Ketchikan):
+        // nobody's yard is there, and a truck leaves only by ship.
+        if crate::data::ferries::ferries().is_some_and(|data| data.ferry_only(world, &key)) {
+            return None;
+        }
         if self.is_national() {
-            if !in_lower_48(origin) {
+            if !in_national_hiring_area(origin, self.home_country()) {
                 return None;
             }
             return self
@@ -188,11 +275,20 @@ fn sort_nearest_first(terminals: &mut [(f64, String)]) {
 /// `HomeTerminal::kind` for a carrier-owned terminal (spoken by name only).
 pub const CARRIER_TERMINAL_KIND: &str = "carrier_terminal";
 
-/// National carriers hire in the lower 48 only: Alaska waits for an Alaska
-/// regional, Hawaii has no road network, and BC/YT are not US hiring areas.
-fn in_lower_48(city: &City) -> bool {
-    city.country.eq_ignore_ascii_case("us")
-        && !matches!(city.state_code.to_ascii_uppercase().as_str(), "AK" | "HI")
+/// Where a national hires. A US national hires in the lower 48 only: Alaska
+/// has its own regional, Hawaii has no road network. A Canadian national
+/// hires in the ten provinces: the territories hire through the North
+/// regional, the way Alaska does.
+fn in_national_hiring_area(city: &City, home_country: &str) -> bool {
+    if !city.country.eq_ignore_ascii_case(home_country) {
+        return false;
+    }
+    let code = city.state_code.to_ascii_uppercase();
+    if home_country.eq_ignore_ascii_case("CA") {
+        !matches!(code.as_str(), "YT" | "NT" | "NU")
+    } else {
+        !matches!(code.as_str(), "AK" | "HI")
+    }
 }
 
 fn same_country(a: &City, b: &City) -> bool {
@@ -248,6 +344,14 @@ struct RawCarrier {
     solvency_fallback: bool,
     #[serde(default)]
     lane_area: String,
+    #[serde(default)]
+    cross_border: bool,
+    #[serde(default)]
+    base_country: Option<String>,
+    #[serde(default)]
+    specialty: String,
+    #[serde(default)]
+    highway_home_state: Option<String>,
 }
 
 fn inert_policy() -> String {
@@ -304,6 +408,35 @@ fn parse_catalog(text: &str) -> Result<IndexMap<String, Carrier>, DataError> {
         if raw.solvency_fallback {
             fallbacks += 1;
         }
+        let base = match raw.base_country.as_deref() {
+            None => crate::models::jobs::cross_border::CarrierBase::Us,
+            Some(code) => crate::models::jobs::cross_border::CarrierBase::from_code(code)
+                .ok_or_else(|| {
+                    DataError::value(format!(
+                        "carriers.json: carrier {key} has unknown base_country {code}"
+                    ))
+                })?,
+        };
+        if let Some(state) = raw.highway_home_state.as_deref() {
+            let suffix = format!("_{}_us", state.to_ascii_lowercase());
+            let well_formed = state.len() == 2 && state.chars().all(|ch| ch.is_ascii_uppercase());
+            if !well_formed || raw.tier != "regional" {
+                return Err(DataError::value(format!(
+                    "carriers.json: carrier {key} has highway_home_state {state}; it takes a \
+                     two-letter United States state code, on a regional carrier"
+                )));
+            }
+            if let Some(outside) = raw
+                .terminal_city_keys
+                .iter()
+                .find(|t| !t.ends_with(&suffix))
+            {
+                return Err(DataError::value(format!(
+                    "carriers.json: carrier {key} terminal {outside} is outside its \
+                     highway_home_state {state}"
+                )));
+            }
+        }
         let carrier = Carrier {
             key: key.clone(),
             name: raw.name,
@@ -330,6 +463,10 @@ fn parse_catalog(text: &str) -> Result<IndexMap<String, Carrier>, DataError> {
             cargo_weight_bonus: raw.cargo_weight_bonus.into_iter().collect(),
             solvency_fallback: raw.solvency_fallback,
             lane_area: raw.lane_area,
+            cross_border: raw.cross_border,
+            base,
+            specialty: raw.specialty,
+            highway_home_state: raw.highway_home_state,
         };
         catalog.insert(key, carrier);
     }
@@ -386,6 +523,26 @@ fn validate_terminals_against<'a>(
                 )));
             }
         }
+        if let Some(state) = carrier.highway_home_state.as_deref() {
+            let in_state = |key: &String| {
+                world
+                    .cities
+                    .get(key)
+                    .is_some_and(|c| c.country == "US" && c.state_code == state)
+            };
+            if !world
+                .cities
+                .values()
+                .any(|c| c.country == "US" && c.state_code == state)
+                || !carrier.terminal_city_keys.iter().all(in_state)
+            {
+                return Err(DataError::value(format!(
+                    "carriers.json: carrier {} highway_home_state {state} is not a map state \
+                     holding every terminal",
+                    carrier.key
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -410,16 +567,42 @@ pub fn hiring_carrier(
     })
 }
 
-/// A home base is offerable only when some carrier hires there.
+/// A home base is offerable only when some carrier hires there and the
+/// city has a first load to give.
 pub fn is_offerable_home_city(world: &World, city_key: &str) -> bool {
     // A road endpoint with no freight (Whittier, Bear Valley) has no work.
     let key = world.resolve_city_key(city_key);
-    if world.cities.get(&key).is_some_and(|city| city.no_freight) {
+    let Some(city) = world.cities.get(&key) else {
+        return false;
+    };
+    if city.no_freight {
+        return false;
+    }
+    // The first-load rule holds for Canadian cities only for now: run over
+    // the United States it would close 27 homes offered today (Denton,
+    // Reading, Tok among them), and that list waits for a ruling.
+    if city.country.eq_ignore_ascii_case("CA") && !has_first_load(city) {
         return false;
     }
     carrier_catalog()
         .values()
         .any(|c| c.hires_in(world, city_key))
+}
+
+/// Whether some site in `city` ships freight a level 1 driver holding no
+/// certificate or endorsement may load. A town whose sites only receive
+/// (Whitehorse before its own shippers, Fort St. John) or ship only freight
+/// that needs a credential (Kitimat's smelter) would hand a new career an
+/// empty first board, so it is not offered as a home. It stays a place
+/// loads go to.
+pub fn has_first_load(city: &City) -> bool {
+    city.locations.iter().any(|site| {
+        site.min_level <= 1
+            && site.ships.iter().any(|cargo| {
+                crate::models::jobs::cargo_type(cargo)
+                    .is_some_and(|c| c.credentials.is_empty() && c.min_level <= 1)
+            })
+    })
 }
 
 /// Home terminal city for a career based near `city_key`: the hiring
@@ -592,9 +775,28 @@ mod tests {
     use crate::models::enforcement::LAST_CHANCE_CARRIER_KEY;
 
     #[test]
+    fn no_carrier_hires_in_a_town_no_road_reaches() {
+        let world = crate::data::world::get_world();
+        for city in ["juneau_ak_us", "ketchikan_ak_us"] {
+            let hiring: Vec<&str> = carrier_catalog()
+                .values()
+                .filter(|c| c.hires_in(world, city))
+                .map(|c| c.key.as_str())
+                .collect();
+            assert!(hiring.is_empty(), "{city} hired by {hiring:?}");
+            assert!(
+                !is_offerable_home_city(world, city),
+                "{city} offered as a home"
+            );
+        }
+        // A port town a road reaches still hires.
+        assert!(is_offerable_home_city(world, "bellingham_wa_us"));
+    }
+
+    #[test]
     fn test_carriers_json_loads_and_retiers() {
         let catalog = carrier_catalog();
-        assert_eq!(catalog.len(), 24);
+        assert_eq!(catalog.len(), 69);
         let northstar = carrier("northstar").expect("northstar");
         assert_eq!(northstar.tier, "national");
         assert_eq!(northstar.run_band.min_mi, 400.0);
@@ -662,7 +864,7 @@ mod tests {
             assert_eq!(prairie.home_terminal_city(world, city), None, "{city}");
             assert_eq!(
                 home_terminal_city_or_fallback(Some(prairie), world, city),
-                "milwaukee_wi_us",
+                "spokane_wa_us",
                 "{city}"
             );
         }
@@ -693,6 +895,7 @@ mod tests {
         assert_eq!(t.spoken_name(), "Northstar Freight Lines Chicago terminal");
         // Not a terminal city for this carrier: no yard is invented.
         assert!(northstar.home_terminal(world, "milwaukee_wi_us").is_none());
+        assert!(northstar.home_terminal(world, "seattle_wa_us").is_none());
         let prairie = carrier("prairie_link").unwrap();
         assert_eq!(
             prairie.terminal_name(world, "omaha_ne_us").as_deref(),
@@ -720,9 +923,11 @@ mod tests {
         assert!(northstar
             .hiring_terminal_city(world, "anchorage_ak_us")
             .is_none());
-        // BC and YT stay blocked.
-        assert!(!is_offerable_home_city(world, "whitehorse_yt_ca"));
-        assert!(!is_offerable_home_city(world, "surrey_bc_ca"));
+        // Canadian carriers open BC and the Yukon; a town with no first
+        // load stays closed.
+        assert!(is_offerable_home_city(world, "whitehorse_yt_ca"));
+        assert!(is_offerable_home_city(world, "surrey_bc_ca"));
+        assert!(!is_offerable_home_city(world, "watson_lake_yt_ca"));
         // Prairie Link hires within 250 mi of its terminals only.
         let prairie = carrier("prairie_link").unwrap();
         assert_eq!(
@@ -739,7 +944,7 @@ mod tests {
             northstar
                 .hiring_terminal_city(world, "seattle_wa_us")
                 .as_deref(),
-            Some("chicago_il_us")
+            Some("portland_or_us")
         );
     }
 
@@ -776,5 +981,26 @@ mod tests {
         assert!(prairie.run_band_allows(600.0));
         assert!(!prairie.run_band_allows(149.0));
         assert!(!prairie.run_band_allows(601.0));
+    }
+
+    #[test]
+    fn test_highway_home_state_is_checked_at_load() {
+        let text = read_data_text("carriers.json").expect("carriers.json");
+        let field = "\"highway_home_state\": \"AK\"";
+        assert_eq!(text.matches(field).count(), 1, "Chatanika alone has it");
+        for bad in [
+            "\"highway_home_state\": \"ak\"",
+            "\"highway_home_state\": \"WA\"",
+        ] {
+            assert!(parse_catalog(&text.replace(field, bad)).is_err(), "{bad}");
+        }
+        let chatanika = carrier("chatanika_freight").unwrap();
+        assert_eq!(chatanika.highway_home_state.as_deref(), Some("AK"));
+        assert!(validate_terminals_against([chatanika], get_world()).is_ok());
+        let mut astray = chatanika.clone();
+        astray.terminal_city_keys.push("seattle_wa_us".into());
+        assert!(validate_terminals_against([&astray], get_world()).is_err());
+        let knik = carrier("knik_arm_cartage").unwrap();
+        assert!(knik.highway_home_state.is_none());
     }
 }

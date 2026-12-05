@@ -182,12 +182,13 @@ fn test_drop_and_hook_gets_the_truck_out_in_a_fraction_of_the_time() {
         hours_before + DROP_HOOK_MIN / 60.0
     );
     assert!(profile(&app).hos.duty_min > 0.0);
-    // The driver is told which trailer they are pulling and what shape it
-    // is in -- the whole risk of hooking somebody else's box.
-    let lines = app.main_lines();
-    let readout = lines[lines.len().saturating_sub(3)..].join(" ");
-    assert!(readout.contains(&plan.trailer.as_ref().unwrap().number));
-    assert!(readout.to_lowercase().contains("hooked to"));
+    // The driver is told which trailer they are pulling (at check-in);
+    // its shape only when it is worn or defective.
+    let lines = app.main_lines().join(" ");
+    assert!(
+        lines.contains(&plan.trailer.as_ref().unwrap().number),
+        "{lines}"
+    );
 }
 
 // -- the walk-around, and refusing a trailer ---------------------------------------
@@ -223,7 +224,7 @@ fn test_walking_a_bad_trailer_finds_it_and_offers_the_refusal() {
     let lines = app.main_lines();
     let found = lines
         .iter()
-        .position(|line| line.contains("Take it and the write-up"))
+        .position(|line| line.contains("Take it, and an inspector can write you up"))
         .unwrap_or_else(|| panic!("no walk-around line: {lines:?}"));
     assert!(lines[found].contains(defect), "{lines:?}");
     assert!(lines[found].contains(&unit.number));
@@ -330,14 +331,14 @@ fn test_pickup_save_and_departure_keep_speed_control_session() {
     assert!(app
         .main_lines()
         .iter()
-        .any(|line| line.contains("Speed control paused, target 47 miles per hour.")));
+        .any(|line| line.contains("Cruise paused, set 47 miles per hour.")));
 
     with_state_mut::<PickupFacilityState, _>(&mut app, |p, ctx| p.status(ctx));
     assert!(app
         .main_lines()
         .last()
         .unwrap()
-        .contains("target 47 miles per hour"));
+        .contains("set 47 miles per hour"));
 
     key(&mut app, Key::Return); // check in
     let snapshot = profile(&app).active_trip.clone().unwrap();
@@ -360,6 +361,37 @@ fn test_cancelling_the_pickup_returns_to_the_terminal() {
     assert!(is::<CityMenuState>(&app));
     assert!(profile(&app).active_trip.is_none());
     assert!(profile(&app).dispatch_board_cache.is_none());
+}
+
+#[test]
+fn leaving_the_pickup_keeps_the_bed_of_the_screen_it_opens() {
+    // The pickup's exit runs after its own row's handler returns, so after
+    // the next screen started its bed. It must not stop that bed.
+    let mut app = TestApp::new();
+    career(&mut app, "Quiet Dock", "Chicago");
+    let audio = app.record_audio();
+    push_pickup(
+        &mut app,
+        drop_yard_job("chicago-live-load", 92.0),
+        PickupOptions::default(),
+    );
+    select::<PickupFacilityState>(&mut app, "Cancel pickup and return to terminal");
+    assert!(is::<CityMenuState>(&app));
+    assert_eq!(audio.borrow().ambient.as_deref(), Some("poi/facility_gate"));
+
+    push_pickup(
+        &mut app,
+        drop_yard_job("chicago-live-load", 92.0),
+        PickupOptions::default(),
+    );
+    select::<PickupFacilityState>(&mut app, "Save and quit to main menu");
+    assert!(is::<MainMenuState>(&app));
+    let bed = audio.borrow().ambient.clone();
+    assert!(
+        bed.as_deref()
+            .is_some_and(|key| key.starts_with("ambient/menu_")),
+        "{bed:?}"
+    );
 }
 
 // -- route planning ---------------------------------------------------------------------
@@ -583,7 +615,7 @@ fn test_quit_during_pickup_drive_resumes_from_the_last_stop() {
     );
     select::<PauseMenuState>(&mut app, "Quit to main menu");
 
-    select::<MainMenuState>(&mut app, "Continue latest career");
+    select::<MainMenuState>(&mut app, "Continue ");
 
     assert!(is::<DrivingState>(&app));
     let (phase, position) =
@@ -939,7 +971,7 @@ fn test_engine_off_at_the_pickup_survives_save_and_quit() {
     );
 
     select::<PickupFacilityState>(&mut app, "Save and quit to main menu");
-    select::<MainMenuState>(&mut app, "Continue latest career");
+    select::<MainMenuState>(&mut app, "Continue ");
 
     assert!(is::<PickupFacilityState>(&app));
     assert!(!with_state::<PickupFacilityState, _>(&app, |p, _| p
@@ -989,13 +1021,16 @@ fn test_idling_through_the_load_burns_fuel_and_shutting_down_does_not() {
 }
 
 #[test]
-fn test_the_load_report_names_the_fuel_burned_idling() {
+fn test_pickup_status_names_the_fuel_burned_idling() {
     let mut app = TestApp::new();
     pickup_running(&mut app);
     load_out(&mut app);
     let loaded_line = app.main_lines().last().unwrap().to_lowercase();
-    assert!(loaded_line.contains("idling"), "{loaded_line}");
-    assert!(loaded_line.contains("gallon"), "{loaded_line}");
+    assert!(!loaded_line.contains("idling"), "{loaded_line}");
+    with_state_mut::<PickupFacilityState, _>(&mut app, |p, ctx| p.status(ctx));
+    let status = app.main_lines().last().unwrap().to_lowercase();
+    assert!(status.contains("idling here burned"), "{status}");
+    assert!(status.contains("gallon"), "{status}");
 }
 
 #[test]
@@ -1026,11 +1061,10 @@ fn test_shutting_down_after_check_in_stops_the_idle_before_the_load() {
         with_state::<PickupFacilityState, _>(&app, |p, _| (p.truck.engine_on, p.truck.fuel_gal));
     assert!(!engine_on);
     assert_eq!(after_load, before_load);
-    let loaded_line = app.main_lines().last().unwrap().to_lowercase();
-    assert!(
-        loaded_line.contains("burned idling before you shut down"),
-        "{loaded_line}"
-    );
+    with_state_mut::<PickupFacilityState, _>(&mut app, |p, ctx| p.status(ctx));
+    let status = app.main_lines().last().unwrap().to_lowercase();
+    assert!(status.contains("engine off"), "{status}");
+    assert!(status.contains("idling here burned"), "{status}");
 }
 
 #[test]
@@ -1055,10 +1089,12 @@ fn test_departing_with_the_engine_off_names_the_start_control() {
     // Never "Departing now" over a dead engine, and the key named is the one
     // this driver's settings actually bind.
     assert!(!departure.contains("Departing now"), "{departure}");
-    assert!(
-        departure.contains(&app.ctx.control_hint("engine")),
-        "{departure}"
-    );
+    // The At the wheel line right after names the start key.
+    let wheel = lines
+        .iter()
+        .find(|line| line.starts_with("At the wheel."))
+        .expect("the At the wheel line");
+    assert!(wheel.contains(&app.ctx.control_hint("engine")), "{wheel}");
 }
 
 #[test]
@@ -1182,14 +1218,17 @@ fn test_accepting_job_starts_drivable_pickup_leg() {
     }
     assert_eq!(total, miles);
     assert_eq!(remaining, miles);
-    assert!(first_line.contains("Deadheading to pickup"), "{first_line}");
+    assert!(
+        first_line.contains("Driving empty to pickup"),
+        "{first_line}"
+    );
     let dispatch: Vec<String> = app
         .main_lines()
         .into_iter()
         .filter(|text| text.starts_with("Accepted."))
         .collect();
     assert!(!dispatch.is_empty());
-    assert!(dispatch.last().unwrap().contains("Deadhead"));
+    assert!(dispatch.last().unwrap().contains(" empty to "));
 }
 
 #[test]
@@ -1210,10 +1249,10 @@ fn test_pickup_facility_waits_for_full_stop() {
     let last = lines
         .iter()
         .rev()
-        .find(|line| line.contains("Pickup ahead"))
+        .find(|line| line.contains("Pickup: "))
         .cloned()
         .unwrap_or_default();
-    assert!(last.contains("Pickup ahead"), "{lines:?}");
+    assert!(last.contains("Pickup: "), "{lines:?}");
     assert!(last.to_lowercase().contains("stop at the gate"), "{last}");
 
     // Inside the creep band (DELIVERY_PARK_MPH) but not stopped. The creep
@@ -1358,6 +1397,95 @@ fn test_dispatch_departs_by_the_route_511_construction_recommends() {
     assert!(departure.contains(&expected), "{departure}");
     let driven = with_state::<DrivingState, _>(&app, |d, _| d.trip.route.cities.clone());
     assert_eq!(driven, routes[routing.pick()].cities);
+}
+
+/// The board posts the first lane. When 511 construction sends a company
+/// driver the long way (Dodge City to Liberal: 83 miles on US-54 posted,
+/// 120 on US-50 and US-83 driven), pay and the credited miles follow the
+/// road, and the departure says so; the posted miles stay on the job.
+#[test]
+fn a_longer_road_from_dispatch_is_paid_by_the_mile() {
+    use std::sync::Arc;
+
+    use ff_core::data::world::get_world;
+    use ff_core::sim::real_traffic::{wall_time, RealTrafficProvider, TrafficData};
+    use ff_core::sim::real_traffic_parsers::TrafficEvent;
+    use ff_core::sim::route_roadwork::route_state_keys;
+
+    let world = get_world();
+    let (origin, destination) = ("dodge_city_ks_us", "liberal_ks_us");
+    let routes = world
+        .supported_route_options(origin, destination, 3)
+        .expect("routes to Liberal");
+    let posted = routes[0].miles();
+    let mut job = Job::new(
+        cargo_type("general").unwrap(),
+        12.0,
+        origin,
+        "Dodge City Cross-Dock",
+        destination,
+        posted,
+        800.0,
+        9.0,
+    );
+    job.origin_type = "mine_quarry".to_string();
+    job.origin_facility_id = "dodge-live-load".to_string();
+
+    let mut app = TestApp::new();
+    career(&mut app, "Long Way Dispatch", "Dodge City");
+    push_pickup(&mut app, job.clone(), PickupOptions::default());
+    key(&mut app, Key::Return); // check in
+    key(&mut app, Key::Return); // load cargo
+    finish_timed_state(&mut app);
+
+    // A short lane closure on the posted road: once dispatch sees any
+    // construction it ranks the lanes by time, and the long way is quicker.
+    let leg = &routes[0].legs[0];
+    let points = leg.route_points();
+    let point = &points[points.len() / 2];
+    let state = route_state_keys(&routes[0])
+        .first()
+        .cloned()
+        .expect("the first leg names its state");
+    let mut event = TrafficEvent::new("open", "construction", "low", "Roadwork", "Test");
+    event.latitude = Some(point.lat);
+    event.longitude = Some(point.lon);
+    event.closure = "one lane closed".to_string();
+    event.work_type = "construction".to_string();
+    let provider = Arc::new(RealTrafficProvider::offline());
+    let now = wall_time();
+    provider.seed_cache(
+        &format!("{state}:construction"),
+        TrafficData::new(&state, vec![event], now, now, "test"),
+    );
+    app.ctx.settings.real_traffic = true;
+    app.ctx.set_real_traffic_provider(Arc::clone(&provider));
+
+    app.clear_speech();
+    key(&mut app, Key::Return); // depart for destination
+    assert!(is::<DrivingState>(&app));
+    let departure = app
+        .main_lines()
+        .into_iter()
+        .rev()
+        .find(|text| text.contains("Dispatch routed you to"))
+        .expect("a departure line");
+    let (driven, credited, posted_kept, pay) = with_state::<DrivingState, _>(&app, |d, _| {
+        (
+            d.trip.route.miles(),
+            d.job.credited_mi(),
+            d.job.distance_mi,
+            d.job.pay,
+        )
+    });
+    assert!(
+        driven > posted + 0.5,
+        "dispatch took the long way: {departure}"
+    );
+    assert!((credited - driven).abs() < 0.1, "{credited} vs {driven}");
+    assert_eq!(posted_kept, posted);
+    assert!((pay - job.pay * credited / posted).abs() < 0.05, "{pay}");
+    assert!(departure.contains("The load now pays for "), "{departure}");
 }
 
 #[test]

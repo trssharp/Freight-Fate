@@ -5,16 +5,19 @@
 use ff_core::l10n;
 use ff_core::pyfmt::{py_str_float, round_py_n};
 use ff_core::settings::{
-    acc_gap_seconds, ScoreDisplay, Settings, ACC_GAP_CHOICES, ACC_GAP_DEFAULT,
-    BACKUP_ANNOUNCEMENT_MODES, DRIVING_ASSIST_FIELDS, DRIVING_ASSIST_PRESETS, LANE_KEEPING_MODES,
-    PLACE_CALLOUT_MODES, TIME_SCALES,
+    acc_gap_seconds, DrivingPhysicsMode, ScoreDisplay, Settings, SpeedAssistMode,
+    SteeringAssistMode, ACC_GAP_CHOICES, ACC_GAP_DEFAULT, BACKUP_ANNOUNCEMENT_MODES,
+    DRIVING_ASSIST_FIELDS, DRIVING_ASSIST_PRESETS, LANE_KEEPING_MODES, PLACE_CALLOUT_MODES,
+    TIME_SCALES,
 };
 use ff_core::sim::hos::clock_text;
 use ff_core::sim::season::{date_text, real_clock_game_hours};
 use ff_core::speech_pacing::DRIVING_SPEECH_MODES;
+use ff_core::units::UnitsMode;
 
 use super::settings::{save_settings, SettingsCategoryState};
 use super::settings_items::assist_flag;
+use super::speech_voices::{event_voice_step, main_voice_step};
 use crate::app::{language, version, GameContext, Say};
 use crate::audio::VolumeUpdate;
 use crate::bindings::Action;
@@ -71,8 +74,34 @@ pub(super) fn assist_preset_label(s: &Settings) -> &'static str {
     }
 }
 
+pub(super) fn steering_assist_label(s: &Settings) -> &'static str {
+    match s.steering_assist_mode.as_str() {
+        "manual" => "Manual",
+        "partial" => "Partial",
+        "full" => "Full",
+        _ => "Custom",
+    }
+}
+
+pub(super) fn speed_assist_label(s: &Settings) -> &'static str {
+    match s.speed_assist_mode.as_str() {
+        "manual" => "Manual",
+        "light" => "Light",
+        "standard" => "Standard",
+        "strong" => "Strong",
+        _ => "Custom",
+    }
+}
+
+/// The saved keys stay "realistic", "balanced" and "interactive"; the
+/// spoken names say how strong the help is.
 pub(super) fn descent_level_label(s: &Settings) -> String {
-    title_case(&s.descent_speed_control)
+    match s.descent_speed_control.as_str() {
+        "realistic" => "Light".to_string(),
+        "balanced" => "Standard".to_string(),
+        "interactive" => "Strong".to_string(),
+        other => title_case(other),
+    }
 }
 
 pub(super) fn pace_label(s: &Settings) -> String {
@@ -93,6 +122,13 @@ pub(super) fn hos_label(s: &Settings) -> &'static str {
         "relaxed" => "relaxed",
         "debug_off" => "off (developer)",
         _ => "realistic",
+    }
+}
+
+pub(super) fn driving_physics_label(s: &Settings) -> &'static str {
+    match s.physics_mode() {
+        DrivingPhysicsMode::Chill => "Chill",
+        DrivingPhysicsMode::Realistic => "Realistic",
     }
 }
 
@@ -143,16 +179,6 @@ pub(super) fn cue_loudness_label(s: &Settings) -> &'static str {
     }
 }
 
-pub(super) fn event_voice_label(s: &Settings) -> String {
-    if !s.sapi_events {
-        return "main voice".to_string();
-    }
-    match s.event_backend.as_str() {
-        "OneCore" => "Windows OneCore".to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// The spoken value of the "Output" row.
 pub(super) fn output_label(s: &Settings) -> &'static str {
     if s.braille_only {
@@ -180,6 +206,24 @@ pub(super) fn update_channel(s: &Settings) -> String {
 }
 
 impl SettingsCategoryState {
+    pub(super) fn cycle_steering_assist(&mut self, ctx: &mut GameContext, direction: i64) {
+        let current = SteeringAssistMode::from_tag(&ctx.settings.steering_assist_mode)
+            .unwrap_or(SteeringAssistMode::Custom);
+        let next = current.next(direction);
+        ctx.settings.apply_steering_assist_mode(next.as_str());
+        self.announce(ctx);
+        save_settings(&ctx.settings);
+    }
+
+    pub(super) fn cycle_speed_assist(&mut self, ctx: &mut GameContext, direction: i64) {
+        let current = SpeedAssistMode::from_tag(&ctx.settings.speed_assist_mode)
+            .unwrap_or(SpeedAssistMode::Custom);
+        let next = current.next(direction);
+        ctx.settings.apply_speed_assist_mode(next.as_str());
+        self.announce(ctx);
+        save_settings(&ctx.settings);
+    }
+
     pub(super) fn cycle_assist_preset(&mut self, ctx: &mut GameContext, direction: i64) {
         let presets: Vec<&str> = DRIVING_ASSIST_PRESETS
             .iter()
@@ -199,7 +243,7 @@ impl SettingsCategoryState {
             let note = if ctx.settings.lane_is_automated()
                 && ctx.controller.device() == ff_core::input_hints::TOUCH
             {
-                "Lane keeping full: the truck holds the lane, swipe left or right to change lanes."
+                "Lane keeping full: the truck holds the lane, flick left or right to change lanes."
                     .to_string()
             } else if ctx.settings.lane_is_automated() {
                 format!(
@@ -281,20 +325,15 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
-    pub(super) fn toggle_units(&mut self, ctx: &mut GameContext, _d: i64) {
-        ctx.settings.imperial_units = !ctx.settings.imperial_units;
+    pub(super) fn cycle_units(&mut self, ctx: &mut GameContext, d: i64) {
+        let order: Vec<&str> = UnitsMode::ALL.iter().map(|mode| mode.key()).collect();
+        let i = cycle_index(&order, &ctx.settings.units, d, 0);
+        ctx.settings.set_units_mode(UnitsMode::ALL[i]);
         self.announce(ctx);
     }
 
     pub(super) fn toggle_transmission(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.automatic_transmission = !ctx.settings.automatic_transmission;
-        self.announce(ctx);
-    }
-
-    pub(super) fn cycle_automatic_direction_changes(&mut self, ctx: &mut GameContext, d: i64) {
-        let modes = ["simple", "deliberate"];
-        let i = cycle_index(&modes, &ctx.settings.automatic_direction_changes, d, 0);
-        ctx.settings.automatic_direction_changes = modes[i].to_string();
         self.announce(ctx);
     }
 
@@ -338,6 +377,8 @@ impl SettingsCategoryState {
             "music_volume" => &mut s.music_volume,
             "radio_volume" => &mut s.radio_volume,
             "weather_volume" => &mut s.weather_volume,
+            "outside_volume" => &mut s.outside_volume,
+            "road_surface_volume" => &mut s.road_surface_volume,
             "engine_volume" => &mut s.engine_volume,
             "ui_volume" => &mut s.ui_volume,
             "speech_rate" => &mut s.speech_rate,
@@ -373,6 +414,13 @@ impl SettingsCategoryState {
         let modes = ["realistic", "relaxed"];
         let i = cycle_index(&modes, &ctx.settings.hos_mode, d, 0);
         ctx.settings.hos_mode = modes[i].to_string();
+        self.announce(ctx);
+    }
+
+    pub(super) fn cycle_driving_physics(&mut self, ctx: &mut GameContext, d: i64) {
+        let next = ctx.settings.physics_mode().next(d);
+        ctx.settings.set_physics_mode(next);
+        save_settings(&ctx.settings);
         self.announce(ctx);
     }
 
@@ -437,18 +485,6 @@ impl SettingsCategoryState {
             "real".to_string()
         };
         ctx.apply_volumes(); // re-voices a running engine in place
-        self.announce(ctx);
-    }
-
-    /// Flip between the recorded jake and the classic synth, live.
-    pub(super) fn toggle_jake_voice(&mut self, ctx: &mut GameContext, _d: i64) {
-        let s = &mut ctx.settings;
-        s.jake_voice = if s.jake_voice == "real" {
-            "classic".to_string()
-        } else {
-            "real".to_string()
-        };
-        ctx.apply_volumes(); // re-voices a sounding jake growl in place
         self.announce(ctx);
     }
 
@@ -545,6 +581,11 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn toggle_left_bumper_layer(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.left_bumper_layer = !ctx.settings.left_bumper_layer;
+        self.announce(ctx);
+    }
+
     pub(super) fn toggle_haptics(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.haptics_enabled = !ctx.settings.haptics_enabled;
         ctx.apply_haptics();
@@ -584,6 +625,16 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn toggle_driving_hints(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.driving_hints = !ctx.settings.driving_hints;
+        self.announce(ctx);
+    }
+
+    pub(super) fn toggle_crash_report_offer(&mut self, ctx: &mut GameContext, _d: i64) {
+        ctx.settings.crash_report_offer = !ctx.settings.crash_report_offer;
+        self.announce(ctx);
+    }
+
     pub(super) fn toggle_menu_position(&mut self, ctx: &mut GameContext, _d: i64) {
         ctx.settings.announce_menu_position = !ctx.settings.announce_menu_position;
         self.announce(ctx);
@@ -602,18 +653,25 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
+    pub(super) fn cycle_main_voice(&mut self, ctx: &mut GameContext, d: i64) {
+        // Automatic, then every voice that can speak right now. The choice
+        // is saved as it is and never rewritten when that voice goes away.
+        let options = ctx.speech.main_backend_options();
+        ctx.settings.main_backend =
+            main_voice_step(&ctx.settings.main_backend, &options, d).unwrap_or_default();
+        save_settings(&ctx.settings);
+        ctx.apply_speech();
+        // Spoken once the switch has run, so the new voice speaks it and
+        // the rows below are the new voice's.
+        self.announce_voice_change(ctx);
+    }
+
     pub(super) fn cycle_event_voice(&mut self, ctx: &mut GameContext, d: i64) {
         // None = the main voice; the rest are the available separate voices.
-        let mut options: Vec<Option<String>> = vec![None];
-        options.extend(ctx.speech.event_backend_options().into_iter().map(Some));
-        let current = if ctx.settings.sapi_events {
-            Some(ctx.settings.event_backend.clone())
-        } else {
-            None
-        };
-        let i = options.iter().position(|o| *o == current).unwrap_or(0) as i64;
-        let choice = options[(i + d).rem_euclid(options.len() as i64) as usize].clone();
-        match choice {
+        // An event voice naming the main voice already is the main voice.
+        let options = ctx.speech.event_backend_options();
+        let main_name = ctx.speech.backend_name();
+        match event_voice_step(&ctx.settings, &main_name, &options, d) {
             None => ctx.settings.sapi_events = false,
             Some(backend) => {
                 ctx.settings.sapi_events = true;
@@ -622,7 +680,7 @@ impl SettingsCategoryState {
         }
         save_settings(&ctx.settings);
         ctx.apply_speech();
-        self.announce(ctx);
+        self.announce_voice_change(ctx);
     }
 
     pub(super) fn toggle_braille_only(&mut self, ctx: &mut GameContext, _d: i64) {
@@ -727,12 +785,17 @@ impl SettingsCategoryState {
         self.announce(ctx);
     }
 
-    pub(super) fn toggle_update_channel(&mut self, ctx: &mut GameContext, _d: i64) {
-        ctx.settings.update_channel = if update_channel(&ctx.settings) == "dev" {
-            "stable".to_string()
-        } else {
-            "dev".to_string()
-        };
+    pub(super) fn toggle_update_channel(&mut self, ctx: &mut GameContext, d: i64) {
+        let channels = updater::CHANNELS;
+        let index = channels
+            .iter()
+            .position(|c| *c == update_channel(&ctx.settings))
+            .unwrap_or(0);
+        ctx.settings.update_channel =
+            channels[(index as i64 + d).rem_euclid(channels.len() as i64) as usize].to_string();
+        // Discard a result requested on the old subscription. The next home
+        // entry starts a check for the newly saved choice.
+        super::MainMenuState::install_update_check(None, false);
         self.announce(ctx);
     }
 

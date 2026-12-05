@@ -12,21 +12,17 @@
 //!   more than a single box;
 //! - **reverse**: a set of doubles is not backed.
 
-use super::roll::ROLL_WARN_SHARE;
-use super::{
-    TruckState, CARGO_CORNER_PCT_PER_G_S, KG_PER_LB, LEGAL_GVW_KG, REFERENCE_CARGO_KG,
-    TRAILER_TARE_KG,
-};
-use crate::data::corners::TRUCK_ROLLOVER_G;
+use super::{TruckState, KG_PER_LB, LEGAL_GVW_KG, REFERENCE_CARGO_KG, TRAILER_TARE_KG};
 use crate::data::lcv_turnpikes::{cargo_requires_lcv_turnpike, filter_lcv_turnpike_routes};
 use crate::data::world::World;
 use crate::data::world_models::Route;
 use crate::models::doubles::{
     doubles_trailer_for_cargo, legacy_trip_legal_gvw_lb, legal_gvw_lb_for_route,
     rearward_amplification, sway_reference_gross_lb, trailer_set_extra_tare_kg, trailer_units,
-    DOUBLES_NO_REVERSE_TEXT, LIGHT_SET_SWAY_MAX, REAR_TRAILER_FREIGHT_SHARE,
+    DOUBLES_NO_REVERSE_TEXT, REAR_TRAILER_FREIGHT_SHARE,
 };
 use crate::pyfmt::fmt_grouped;
+use crate::sim::lane::RearSteerLimit;
 use crate::sim::transmission::ShiftResult;
 
 /// Below this the rear trailer's swing is not worth a word: yard and street
@@ -34,6 +30,21 @@ use crate::sim::transmission::ShiftResult;
 /// SAE J2179 lane-change test FHWA cites for rearward amplification is run
 /// at 55 mph.
 pub const REAR_WHIP_MIN_MPH: f64 = 40.0;
+
+/// The share of the rear trailer's whip threshold partial lane keeping
+/// leaves the driver's steer to reach ([`TruckState::rear_trailer_steer_limit`]).
+/// The rest covers what the easing cannot see coming: the gust changing
+/// from one frame to the next after the allowance was set, and the frame
+/// step itself. ASSUMED, not calibrated against a measurement.
+pub const ASSIST_REAR_WHIP_SHARE: f64 = 0.9;
+
+/// How far below [`REAR_WHIP_MIN_MPH`] partial lane keeping starts easing
+/// the steer, mph, so the easing is already in force when a truck holding a
+/// steer accelerates through the whip speed. ASSUMED: the worst steer the
+/// easing has to take back (the driver's whole 0.2 g, both ways) closes at
+/// the rear trailer's slew in about a second, and a loaded truck gains well
+/// under 5 mph in a second.
+pub const ASSIST_EASE_LEAD_MPH: f64 = 5.0;
 
 /// The trailers on the fifth wheel, as far as weight and handling go.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,7 +207,7 @@ impl TruckState {
             return 1.0;
         }
         (self.trailer_set.sway_reference_kg / self.gross_mass_kg().max(1.0))
-            .clamp(1.0, LIGHT_SET_SWAY_MAX)
+            .clamp(1.0, self.physics_tuning().doubles_wind_mult_cap)
     }
 
     /// The rear trailer's lateral acceleration, g: the tractor's quick-steer
@@ -219,7 +230,8 @@ impl TruckState {
     /// loaded one -- empty pups blow over and whip MORE easily -- so a light
     /// load must never raise this.
     pub fn rear_trailer_whip_threshold_g(&self) -> f64 {
-        ROLL_WARN_SHARE * self.roll_threshold_g().min(TRUCK_ROLLOVER_G)
+        let t = self.physics_tuning();
+        t.cargo_corner_warn_share * self.roll_threshold_g().min(t.roll_threshold_full_g)
     }
 
     /// How far past [`Self::rear_trailer_whip_threshold_g`] the rear trailer
@@ -231,6 +243,26 @@ impl TruckState {
         }
         self.rear_trailer_lateral_g(steer_lateral_g, wind_lateral_g)
             - self.rear_trailer_whip_threshold_g()
+    }
+
+    /// What the rear trailer can take from a steer, for partial lane keeping
+    /// to ease the driver's steer to (`LaneKeeping::rear_steer_limit`): the
+    /// quick steer at the tractor that leaves the rear trailer
+    /// [`ASSIST_REAR_WHIP_SHARE`] of its whip threshold, and the gust's gain
+    /// against the same threshold ([`Self::light_set_wind_mult`]). None for
+    /// a single trailer or none, and below [`REAR_WHIP_MIN_MPH`] less
+    /// [`ASSIST_EASE_LEAD_MPH`], where the driver keeps the whole steer for
+    /// yards, streets and corners.
+    pub fn rear_trailer_steer_limit(&self) -> Option<RearSteerLimit> {
+        if !self.doubles_hooked() || self.speed_mph() < REAR_WHIP_MIN_MPH - ASSIST_EASE_LEAD_MPH {
+            return None;
+        }
+        // A set never amplifies less than the tractor steers.
+        let amplification = self.trailer_set.rearward_amplification.max(1.0);
+        Some(RearSteerLimit {
+            steer_g: ASSIST_REAR_WHIP_SHARE * self.rear_trailer_whip_threshold_g() / amplification,
+            gust_gain: self.light_set_wind_mult(),
+        })
     }
 
     /// Freight in the rear trailer works against its straps when a quick
@@ -248,11 +280,13 @@ impl TruckState {
             return false;
         }
         if self.cargo_kg > 0.0 {
+            let t = self.physics_tuning();
             self.add_cargo_damage(
                 excess
-                    * CARGO_CORNER_PCT_PER_G_S
+                    * t.cargo_corner_pct_per_g_s
+                    * t.rear_whip_mult
                     * REAR_TRAILER_FREIGHT_SHARE
-                    * self.cargo_fragility
+                    * t.effective_cargo_fragility(self.cargo_fragility)
                     * dt,
             );
         }
@@ -265,12 +299,38 @@ impl TruckState {
     /// its gross against this set's legal gross for the route and nothing
     /// else; a real ticket prints each platform, which is a ROADMAP debt.
     pub fn scale_ticket_text(&self) -> String {
+        self.scale_ticket_text_in(true)
+    }
+
+    /// [`Self::scale_ticket_text`] in kilograms when the readouts are
+    /// metric.
+    pub fn scale_ticket_text_in(&self, imperial: bool) -> String {
         if !self.doubles_hooked() {
-            return self.axle_loads().ticket_text();
+            return self.axle_loads().ticket_text_in(imperial);
         }
         let lb = |kg: f64| (kg / KG_PER_LB).round();
         let gross = lb(self.gross_mass_kg());
         let limit = self.trailer_set.legal_gvw_lb().round();
+        if !imperial {
+            let gross_kg = self.gross_mass_kg().round();
+            let limit_kg = (limit * KG_PER_LB).round();
+            let verdict = if gross > limit {
+                format!(
+                    "{} kilograms over the {} kilogram gross limit for this set on this route.",
+                    fmt_grouped((gross_kg - limit_kg).max(1.0), 0),
+                    fmt_grouped(limit_kg, 0)
+                )
+            } else {
+                format!(
+                    "Legal under the {} kilogram gross limit for this set on this route.",
+                    fmt_grouped(limit_kg, 0)
+                )
+            };
+            return format!(
+                "Gross {} kilograms, both trailers and the converter dolly included. {verdict}",
+                fmt_grouped(gross_kg, 0)
+            );
+        }
         let verdict = if gross > limit {
             format!(
                 "{} pounds over the {} pound gross limit for this set on this route.",
@@ -302,7 +362,8 @@ mod tests {
     use super::super::{TruckSpecs, KG_PER_TON, REVERSE_ENGAGE_MAX_MPH};
     use super::*;
     use crate::models::doubles::{
-        PUP_TRAILER_TARE_LB, SINGLE_AXLE_DOLLY_TARE_LB, TURNPIKE_DOUBLE_EXTRA_OVER_SINGLE_LB,
+        LIGHT_SET_SWAY_MAX, PUP_TRAILER_TARE_LB, SINGLE_AXLE_DOLLY_TARE_LB,
+        TURNPIKE_DOUBLE_EXTRA_OVER_SINGLE_LB,
     };
     use crate::sim::transmission::REVERSE;
 
@@ -473,6 +534,47 @@ mod tests {
                 .expect("some steer whips a set of doubles")
         };
         assert!(first_whip_in_wind(&empty) < first_whip_in_wind(&loaded));
+    }
+
+    #[test]
+    fn the_steer_a_rear_trailer_can_take_is_set_by_the_set_and_the_gust() {
+        let highway = 60.0 / 2.23694;
+        let mut loaded = pups();
+        loaded.cargo_kg = REFERENCE_CARGO_KG;
+        loaded.velocity_mps = highway;
+        let limit = loaded.rear_trailer_steer_limit().expect("pups at 60");
+        // 0.9 of the 0.30 g threshold over an amplification of 1.7.
+        assert!((limit.steer_g - 0.1588).abs() < 0.001, "{}", limit.steer_g);
+        assert!(
+            limit.allowance(0.02) < limit.allowance(0.0),
+            "a gust takes room"
+        );
+        // At the limit the rear trailer sits at the share, under the whip.
+        assert!(loaded.rear_trailer_whip_excess_g(limit.steer_g, 0.0) < 0.0);
+        // Turnpike doubles amplify less, so take more.
+        let mut lcv = turnpike(127_400.0);
+        lcv.cargo_kg = REFERENCE_CARGO_KG;
+        lcv.velocity_mps = highway;
+        assert!(lcv.rear_trailer_steer_limit().unwrap().steer_g > limit.steer_g);
+        // Empty, the threshold is floored, so the steer is the same; the
+        // gust counts for more.
+        let mut empty = pups();
+        empty.cargo_kg = 0.0;
+        empty.velocity_mps = highway;
+        let empty_limit = empty.rear_trailer_steer_limit().unwrap();
+        assert_eq!(empty_limit.steer_g, limit.steer_g);
+        assert!(empty_limit.gust_gain > limit.gust_gain);
+        // In force from 35 mph, below the whip's 40, and not below.
+        loaded.velocity_mps = (REAR_WHIP_MIN_MPH - ASSIST_EASE_LEAD_MPH) / 2.23694 + 0.01;
+        assert!(loaded.rear_trailer_steer_limit().is_some());
+        loaded.velocity_mps = 34.0 / 2.23694;
+        assert_eq!(loaded.rear_trailer_steer_limit(), None);
+        // A single trailer has none.
+        let single = TruckState {
+            velocity_mps: highway,
+            ..TruckState::default()
+        };
+        assert_eq!(single.rear_trailer_steer_limit(), None);
     }
 
     #[test]

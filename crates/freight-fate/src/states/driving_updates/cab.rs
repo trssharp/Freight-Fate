@@ -1,19 +1,78 @@
-//! The cab's sound each frame: the glass moving, the wind through the open
-//! window, the blower, and the lift the open window gives the outside.
-//!
-//! Pure ambience (see `ff_core::sim::cab`): nothing here is spoken.
+//! The cab's sound and windshield climate each frame: the glass moving,
+//! the wind through the open window, the blower, the lift the open window
+//! gives the outside, and edge-triggered frost/fog/clear cues.
 
-use ff_core::cab_sounds::{FAN_KEY, WIND_RUSH_KEY};
-use ff_core::sim::cab::CabState;
+use ff_core::cab_sounds::{FAN_KEY, WIND_RUSH_KEY, WIPER_SQUEAK_KEY, WIPER_SWIPE_KEY};
+use ff_core::sim::cab::{recommended_climate, CabState, FanSpeed, WiperPass, Wipers};
+use ff_core::speech_pacing::SpeechCategory;
+use ff_core::speech_text::SpokenMessage;
 
-use crate::app::GameContext;
-use crate::audio::{RadioVoicing, CH_CAB_FAN, CH_CAB_WIND};
+use crate::app::{GameContext, SayEvent};
+use crate::audio::{RadioVoicing, CH_CAB_FAN, CH_CAB_WIND, CH_RAIN_GLASS};
+use crate::speech::EventPriority;
 use crate::states::driving::DrivingState;
 
 /// The driver sits on the left: the window rush leans that way.
 const WIND_RUSH_PAN: f64 = -0.5;
 
 impl DrivingState {
+    /// Stage cab & windshield playtest overrides onto `cab`.
+    pub fn apply_playtest_cab(cab: &mut CabState, ctx: &GameContext) {
+        if let Some(down) = ctx.playtest_window_down {
+            cab.set_window(down);
+        }
+        if let Some(wipers) = ctx.playtest_wipers {
+            cab.set_wipers(wipers);
+        }
+        if let Some(mode) = ctx.playtest_climate_mode {
+            cab.mode = mode;
+        }
+        if let Some(fan) = ctx.playtest_fan {
+            cab.fan = fan;
+        }
+        if let Some(glass) = ctx.playtest_glass {
+            cab.set_windshield_glass(glass);
+        }
+        if let Some(clarity) = ctx.playtest_clarity {
+            cab.set_windshield_clarity(clarity);
+        }
+        if let Some(issue) = ctx.playtest_glass_issue {
+            cab.set_windshield_issue(issue);
+        }
+        if let Some(frost) = ctx.playtest_frost {
+            cab.set_windshield_frost(frost);
+        }
+        if let Some(fog) = ctx.playtest_fog {
+            cab.set_windshield_fog(fog);
+        }
+    }
+
+    /// Rebuild cab & windshield state from current weather and engine-on state
+    /// (used after snapshot restore or road staging).
+    pub fn reset_cab_for_outside(&mut self, ctx: &GameContext) {
+        let outside_temp_c = self.trip.weather.temperature_c();
+        let weather = self.trip.weather.current;
+        let mut cab = CabState::for_outside(outside_temp_c, self.trip.truck.engine_on);
+        Self::apply_playtest_cab(&mut cab, ctx);
+        self.trip.windshield_clarity = cab.windshield_clarity();
+        self.auto_wipers_synced = ctx.playtest_wipers.map(|_| {
+            let needs_clear = ff_core::sim::cab::wetting_rate_per_s(weather, 0.0) == 0.0
+                && cab.windshield_wet_clarity() < 1.0;
+            (weather, needs_clear)
+        });
+        self.auto_climate_synced =
+            (ctx.playtest_fan.is_some() || ctx.playtest_climate_mode.is_some()).then(|| {
+                recommended_climate(
+                    outside_temp_c,
+                    weather,
+                    cab.windshield_frost(),
+                    cab.windshield_fog(),
+                )
+            });
+        self.auto_climate_engaged = false;
+        self.cab = cab;
+    }
+
     /// Called first in `update_audio`, so the road and weather loops set
     /// later in the same frame already carry the window's lift.
     pub fn update_cab_audio(&mut self, ctx: &mut GameContext, dt: f64) {
@@ -22,6 +81,90 @@ impl DrivingState {
         self.apply_radio_voicing(ctx);
 
         let speed = self.trip.truck.velocity_mps;
+        let weather = self.trip.weather.current;
+        let outside_temp_c = self.trip.weather.temperature_c();
+
+        if ctx.settings.auto_wipers {
+            let needs_clear = ff_core::sim::cab::wetting_rate_per_s(weather, speed) == 0.0
+                && self.cab.windshield_wet_clarity() < 1.0;
+            let sync_key = (weather, needs_clear);
+            if self.auto_wipers_synced != Some(sync_key) {
+                let desired = if needs_clear {
+                    Wipers::Low
+                } else {
+                    Wipers::recommended_for(weather)
+                };
+                self.cab.set_wipers(desired);
+                self.auto_wipers_synced = Some(sync_key);
+            }
+        } else {
+            self.auto_wipers_synced = None;
+        }
+
+        if ctx.settings.auto_climate {
+            if self.trip.truck.engine_on {
+                let desired = recommended_climate(
+                    outside_temp_c,
+                    weather,
+                    self.cab.windshield_frost(),
+                    self.cab.windshield_fog(),
+                );
+                if self.auto_climate_synced != Some(desired) {
+                    match desired {
+                        Some((mode, fan)) => {
+                            self.cab.mode = mode;
+                            self.cab.fan = fan;
+                            self.auto_climate_engaged = true;
+                        }
+                        None => {
+                            if self.auto_climate_engaged {
+                                self.cab.fan = FanSpeed::Off;
+                                self.auto_climate_engaged = false;
+                            }
+                        }
+                    }
+                    self.auto_climate_synced = Some(desired);
+                }
+            }
+        } else {
+            self.auto_climate_synced = None;
+            self.auto_climate_engaged = false;
+        }
+
+        let windshield_step = self.cab.step_windshield(
+            weather,
+            speed,
+            outside_temp_c,
+            self.trip.truck.engine_on,
+            dt,
+        );
+        self.trip.windshield_clarity = self.cab.windshield_clarity();
+        if let Some(cue) = windshield_step.cue {
+            ctx.audio.play_with(cue.sound_key(), 0.6, 0.0);
+            ctx.say_event_with(
+                SpokenMessage::with_terse(cue.spoken_line(), ""),
+                SayEvent::new()
+                    .interrupt(false)
+                    .priority(EventPriority::Important)
+                    .category(SpeechCategory::Status)
+                    .key("windshield_glass"),
+            );
+        }
+        if let Some(pass) = windshield_step.pass {
+            let key = match pass {
+                WiperPass::WetSwipe => WIPER_SWIPE_KEY,
+                WiperPass::DrySqueak => WIPER_SQUEAK_KEY,
+            };
+            ctx.audio.play_with(key, 0.55, 0.0);
+        }
+        match windshield_step.rain_glass {
+            Some((key, gain, rate)) => {
+                ctx.audio.start_loop_with(CH_RAIN_GLASS, key, gain, 400);
+                ctx.audio.set_loop_rate(CH_RAIN_GLASS, rate);
+            }
+            None => ctx.audio.stop_loop_with(CH_RAIN_GLASS, 400),
+        }
+
         let rush = self.cab.wind_rush_gain(speed);
         if rush < 0.01 {
             ctx.audio.stop_loop_with(CH_CAB_WIND, 300);
@@ -48,6 +191,10 @@ impl DrivingState {
     /// following the driver's glass. Also run while a menu covers the
     /// drive, so a Radio sound change there is heard at once.
     pub fn apply_radio_voicing(&self, ctx: &mut GameContext) {
+        if ctx.co_driver_fast_forward {
+            ctx.audio.set_radio_voicing(None);
+            return;
+        }
         let voicing = RadioVoicing {
             cab_speakers: ctx.settings.radio_cab_speakers,
             window: self.cab.glass(),

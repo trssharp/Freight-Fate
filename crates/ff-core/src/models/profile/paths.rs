@@ -69,10 +69,21 @@ impl SaveRoots {
             override_dir,
             game_root: game_root(),
             legacy_data_dir: legacy_data_dir(),
-            macos_data_dir: macos_data_dir(),
-            macos: cfg!(any(target_os = "macos", target_os = "ios")),
+            // One fixed per-user folder, never beside the game: Application
+            // Support on macOS and iOS, the app's private `FreightFate`
+            // folder on Android (see `settings::paths::legacy_data_dir`).
+            macos_data_dir: if cfg!(target_os = "android") {
+                legacy_data_dir()
+            } else {
+                macos_data_dir()
+            },
+            macos: cfg!(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "android"
+            )),
             frozen_exe_dir: if super::is_frozen() {
-                std::env::current_exe()
+                crate::settings::paths::game_executable()
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_path_buf))
             } else {
@@ -398,9 +409,16 @@ pub fn data_dir_if_allowed() -> Option<PathBuf> {
     Some(data_dir_in(&roots, &LEGACY_CHECKED))
 }
 
-/// `data_dir()/profiles`, created.
+/// Bookkeeping shared by this release line's careers, under the shared root.
+pub fn career_data_dir() -> PathBuf {
+    let dir = data_dir().join(super::CREATED_LINE);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// The running release line's career folder, created.
 pub fn profiles_dir() -> PathBuf {
-    let dir = data_dir().join("profiles");
+    let dir = career_data_dir().join("profiles");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

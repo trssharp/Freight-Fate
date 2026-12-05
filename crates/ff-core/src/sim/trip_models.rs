@@ -21,8 +21,10 @@ use crate::speech_text::{typed_name, SpokenMessage};
 mod hazards;
 mod ramps;
 pub use hazards::{
-    eligible_hazards, hazard_brake_to_mph, hazard_is_animal, hazard_is_in_lane, hazard_name,
-    HazardDef, OpenSide, ANIMAL_BRAKE_TO_MPH, HAZARDS,
+    eligible_hazards, hazard_brake_to_mph, hazard_by_name, hazard_debris, hazard_is_animal,
+    hazard_is_in_lane, hazard_name, hazard_strike_pct, DebrisClass, HazardDef, OpenSide,
+    ANIMAL_BRAKE_TO_MPH, BIG_DEBRIS_TAKE_MPH, HAZARDS, SMALL_DEBRIS_CALL_S,
+    SMALL_DEBRIS_STRIKE_MIN_MPH, SMALL_DEBRIS_STRIKE_ODDS,
 };
 pub use ramps::{
     acceleration_lane_capability_mph, acceleration_lane_mi, deceleration_lane_mi, exit_ramp_layout,
@@ -297,6 +299,39 @@ pub const FACILITY_GATE_MAX_SHARE: f64 = 0.35;
 /// approach record.
 pub const DESTINATION_LOCAL_APPROACH_MI: f64 = 1.0;
 pub const DESTINATION_APPROACH_TRUSTED_MAX_MI: f64 = FACILITY_APPROACH_TRUSTED_MAX_MI;
+
+// -- Where an exit is taken from ---------------------------------------------
+// The driving state takes every exit from the right lane; these are the miles
+// around a stop where that lane has to be open (`Trip::exit_windows`).
+/// Spoken distance anchors for an armed exit; a signal-on announcement miles
+/// out gets buried under canyon pacenotes without them.
+pub const EXIT_COUNTDOWN_MILESTONES_MI: [f64; 3] = [2.0, 1.0, 0.5];
+/// How far out lane keeping on full starts moving to the right lane for an
+/// exit it is taking: the countdown's first anchor, where a manual driver is
+/// asked for the same lane.
+pub const EXIT_KEEP_RIGHT_MI: f64 = EXIT_COUNTDOWN_MILESTONES_MI[0];
+/// Generous gore-window grace after the exit marker.
+pub const EXIT_COMMIT_WINDOW_MI: f64 = 0.4;
+/// A real interchange counts as the destination exit only inside this final
+/// approach window. Routes that finish on rural highways carry no baked
+/// interchanges, and without the floor the scan crowned the last labeled exit
+/// anywhere on the route -- one playtest got its "destination exit" on I-39 in
+/// Wisconsin, 1,158 miles from the Montana receiver, and taking it settled the
+/// load from there (transcripts, 2026-07-16). Past the window the synthetic
+/// end-of-route exit takes over.
+///
+/// Eight miles, not the 25 it was: past the last freeway exit a leg runs on to
+/// its city on the road it is named for, and a trip that ended at that exit
+/// paid for miles nobody drove. Casa Grande to Globe ended at US-60 exit 227,
+/// 24 miles short, where the freeway ends at Superior and US-60 carries on as
+/// a two-lane road to Globe (missing roads pass, 2026-11-22). Calibrated on
+/// the 1,929 single-leg trips that end at a signed exit: 1,807 end within 8
+/// miles of the city; the other 122 all have open highway after the exit
+/// (39 to 75 mph posted on average, none of it town streets), so past 8 miles
+/// the trip ends in town instead ([`DestinationArrival::InTown`]).
+///
+/// [`DestinationArrival::InTown`]: crate::sim::trip::destination_exit::DestinationArrival::InTown
+pub const DESTINATION_EXIT_SCAN_WINDOW_MI: f64 = 8.0;
 
 // -- How a loaded truck sheds speed for something ahead ----------------------
 pub const APPROACH_DECEL_MPS2: f64 = 0.4;
@@ -674,6 +709,9 @@ pub struct RoadsideCallout {
     pub spoken: String,
     /// True when this place name explains a speed limit change just ahead.
     pub explains_limit: bool,
+    /// The name of the place a map landmark stands for, so a line that names
+    /// a town can be matched to the town's own; empty for everything else.
+    pub place: String,
 }
 
 impl RoadsideCallout {
@@ -684,6 +722,7 @@ impl RoadsideCallout {
             category: category.to_string(),
             spoken: spoken.to_string(),
             explains_limit: false,
+            place: String::new(),
         }
     }
 
@@ -693,9 +732,19 @@ impl RoadsideCallout {
     pub fn is_place_callout(&self) -> bool {
         self.category == "village" || self.explains_limit
     }
+
+    /// Placed attraction signs bypass the chatter budget. They still spend
+    /// it, so the next random billboard waits behind them. (Rivers are not
+    /// callouts: their names come with their water, `Trip::check_rivers`.)
+    pub fn waits_for_chatter_budget(&self) -> bool {
+        !self.is_place_callout() && self.category != "billboard_sign"
+    }
 }
 
 pub const LANDMARK_MIN_SPACING_MI: f64 = 2.0;
+/// How close a landmark line and a town's record must stand to be one place:
+/// the billboard baker writes both at the same milepost.
+pub const TOWN_LINE_SAME_MILE_MI: f64 = 0.05;
 pub const VILLAGE_PASS_OFF_MI: f64 = 1.5;
 pub const VILLAGE_MIN_SPACING_MI: f64 = LANDMARK_MIN_SPACING_MI;
 pub const VILLAGE_PAIR_WINDOW_MI: f64 = 1.5;
@@ -787,6 +836,11 @@ pub struct TripEventData {
     /// What braking alone has to reach for this hazard, when less than a
     /// near stop: see `HazardDef::brake_to_mph`.
     pub brake_to_mph: Option<f64>,
+    /// Debris the truck takes rather than stops for, and what striking it
+    /// costs at 65 mph: see `HazardDef::debris` and `strike_pct`. `None`
+    /// is a hard object.
+    pub debris: Option<DebrisClass>,
+    pub strike_pct: Option<f64>,
     pub name: Option<String>,
     pub weather: Option<WeatherKind>,
     pub curve: Option<RouteCurve>,
@@ -987,6 +1041,13 @@ impl RoadStop {
     /// ("cross-dock: Chicago Cross-Dock" -> "Chicago Cross-Dock").
     pub fn spoken_name(&self) -> String {
         typed_name(self.label(), &self.name, ": ")
+    }
+
+    /// [`spoken_name`](Self::spoken_name) where it opens a line or a
+    /// sentence: a kept type prefix starts with a capital ("Travel center:
+    /// Speed Pro Truck Stop."), and stays lowercase mid-sentence.
+    pub fn spoken_name_opening(&self) -> String {
+        crate::speech_text::sentence_start(&self.spoken_name())
     }
 
     /// Whether a driver can buy fuel here.

@@ -3,12 +3,15 @@
 
 use ff_core::sim::hos;
 use ff_core::sim::trip_models::RoadStop;
+use ff_core::sim::weather_report;
 
 use crate::app::{GameContext, Say};
+use crate::bindings::Action;
 use crate::impl_state_for_menu;
 use crate::states::base::{Menu, MenuCore, MenuItem};
 use crate::states::driving_menu_states::DriveRef;
 use crate::states::driving_radio_app::RadioAppState;
+use crate::states::newspaper::{NewspaperState, OpenedFrom, NEWSPAPER_HELP, NEWSPAPER_LABEL};
 
 /// Accessible driver tablet launcher.
 pub struct DriverAppsState {
@@ -76,7 +79,7 @@ impl Menu for DriverAppsState {
         &mut self.menu
     }
 
-    fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
+    fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
         let mut items: Vec<MenuItem<Self>> = APPS
             .iter()
             .map(|(label, key, help_text)| {
@@ -87,6 +90,17 @@ impl Menu for DriverAppsState {
                 .help(*help_text)
             })
             .collect();
+        // Only while the game holds an issue the site published.
+        if ctx.services.newspaper.holding() {
+            items.push(
+                MenuItem::new(NEWSPAPER_LABEL, |_s: &mut Self, ctx: &mut GameContext| {
+                    if let Some(state) = NewspaperState::open(ctx, OpenedFrom::DriverApps) {
+                        ctx.push_state(state);
+                    }
+                })
+                .help(NEWSPAPER_HELP),
+            );
+        }
         items.push(
             MenuItem::new("Back to status screens", |s: &mut Self, ctx| s.go_back(ctx))
                 .help("Return to the status screen list."),
@@ -158,7 +172,7 @@ impl DriverAppScreenState {
     fn navigation_lines(&mut self, ctx: &mut GameContext) -> Vec<String> {
         self.driving
             .with(ctx, |d, ctx| {
-                let imperial = ctx.settings.imperial_units;
+                let imperial = ctx.settings.imperial();
                 vec![
                     format!("Navigation: {}", d.trip.next_navigation_context(imperial)),
                     format!("Route progress: {}", d.trip.progress_summary(imperial)),
@@ -171,7 +185,7 @@ impl DriverAppScreenState {
     fn weather_lines(&mut self, ctx: &mut GameContext) -> Vec<String> {
         self.driving
             .with(ctx, |d, ctx| {
-                let imperial = ctx.settings.imperial_units;
+                let imperial = ctx.settings.imperial();
                 let mut source = d.trip.weather.source_label().to_string();
                 if d.trip.weather.live_weather_refreshing() {
                     source += ". Live weather is updating for your current location";
@@ -180,21 +194,30 @@ impl DriverAppScreenState {
                 }
                 let mut lines = vec![
                     format!("Weather source: {source}."),
-                    format!(
-                        "Observation age: {}.",
-                        d.trip.weather.observation_age_value()
-                    ),
-                    format!(
-                        "Conditions: {}.",
-                        d.trip.weather.source_conditions(imperial)
-                    ),
-                    format!(
-                        "Safe speed guidance: about {}.",
-                        ctx.settings
-                            .speed_text(d.trip.weather.effects().safe_speed_mph)
-                    ),
+                    format!("Report age: {}.", d.trip.weather.observation_age_value()),
                 ];
-                if d.trip.weather.has_simulated_forecast() {
+                // What the station measured, live weather only.
+                let details = d.trip.weather.live_details();
+                if let Some(details) = &details {
+                    let wind_kmh = d.trip.weather.live_wind_kmh().unwrap_or(0.0);
+                    lines.extend(weather_report::station_lines(details, wind_kmh, imperial));
+                }
+                lines.push(format!(
+                    "Conditions: {}.",
+                    d.trip.weather.source_conditions(imperial)
+                ));
+                lines.push(format!(
+                    "Safe speed guidance: about {}.",
+                    ctx.settings
+                        .speed_text(d.trip.weather.effects().safe_speed_mph)
+                ));
+                let live_forecast = details.as_ref().and_then(|details| {
+                    let current = d.trip.weather.live_observed_kind()?;
+                    weather_report::forecast_line(details, current)
+                });
+                if let Some(line) = live_forecast {
+                    lines.push(line);
+                } else if d.trip.weather.has_simulated_forecast() {
                     let forecast: Vec<String> = d
                         .trip
                         .weather
@@ -232,7 +255,7 @@ impl DriverAppScreenState {
                 }
                 vec![next.unwrap_or_else(|| {
                     format!(
-                        "Traffic: no reported pinch in the next {}.",
+                        "Traffic: no slowdowns reported in the next {}.",
                         ctx.settings.distance_text(20.0, false)
                     )
                 })]
@@ -255,7 +278,7 @@ impl DriverAppScreenState {
                     .map(|stop| {
                         let ahead = (stop.at_mi - d.trip.position_mi).max(0.0);
                         format!(
-                            "Truck stops: {} in {}; {}.",
+                            "Truck stops: {} in {}, {}.",
                             stop.spoken_name(),
                             ctx.settings.distance_text(ahead, false),
                             crate::states::driving_core::poi_offers_text(&stop)
@@ -276,7 +299,10 @@ impl DriverAppScreenState {
     fn eld_lines(&mut self, ctx: &mut GameContext) -> Vec<String> {
         self.driving
             .with(ctx, |d, ctx| {
-                let summary = d.player_hos_now(ctx).summary(&ctx.settings.hos_mode);
+                let stays = d.trip.road_ahead_stays_in_canada();
+                let summary = d
+                    .player_hos_now(ctx)
+                    .summary_ahead(&ctx.settings.hos_mode, stays);
                 let summary = summary.trim_end_matches('.');
                 let mut lines = vec![format!("ELD: {summary}")];
                 lines.extend(d.team_eld_line(ctx));
@@ -286,11 +312,20 @@ impl DriverAppScreenState {
                 } else {
                     lines.push(format!("ELD route note: {context}"));
                 }
-                lines.push(
-                    "ELD keys: Alt A time at the wheel, Alt S when the break is due, \
-                     Alt D what ends this shift."
-                        .to_string(),
-                );
+                if ctx.touch_hints() {
+                    lines.push(
+                        "ELD commands: tap with three fingers and open Hours and clock."
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(format!(
+                        "ELD keys: {} time at the wheel, {} when the break is due, \
+                     {} what ends this shift.",
+                        ctx.control_name(Action::HosWheel),
+                        ctx.control_name(Action::HosBreak),
+                        ctx.control_name(Action::HosDrive),
+                    ));
+                }
                 lines
             })
             .unwrap_or_default()
@@ -443,7 +478,7 @@ impl Menu for DriverAppScreenState {
             let lead = self
                 .driving
                 .with(ctx, |d, ctx| {
-                    d.trip.weather.report_lead(ctx.settings.imperial_units)
+                    d.trip.weather.report_lead(ctx.settings.imperial())
                 })
                 .unwrap_or_default();
             ctx.say_with(format!("{prefix}. {lead}."), Say::queued());

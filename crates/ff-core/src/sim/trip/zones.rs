@@ -7,6 +7,7 @@ use crate::sim::trip_models::*;
 use crate::sim::trip_route_helpers::zone_key;
 use crate::speech_text::SpokenMessage;
 
+use super::destination_exit::destination_arrival;
 use super::Trip;
 
 /// Keep only the simulated work zones clear of `spans`, by the open-road rule.
@@ -25,10 +26,76 @@ fn drop_work_zones_near(zones: &mut Vec<Zone>, spans: &[(f64, f64)]) {
     });
 }
 
+/// Move every right lane closure that would cover an exit to the left side,
+/// and say how many work zones moved.
+///
+/// Every exit is taken from the right lane, and a closed right lane refuses
+/// the move back into it, so a right closure over a stop's exit makes that
+/// stop unreachable: a player signaled for the only truck stop left before
+/// their break was due and drove past it (problem report, 2026-11-16). Crews
+/// keep exits open; the game cannot open a gap in a closure, so the closure
+/// changes sides instead.
+///
+/// `windows` are the stretches each exit needs the right lane for
+/// ([`Trip::exit_windows`]). A work zone's footprint runs from the start of
+/// its merge taper to its end, and the taper and its zone always change
+/// sides together. Only the side changes, after every draw, so no seeded
+/// value on the route moves; and the left side needs no new lane check, since
+/// the whole span was proven multilane before any side was kept.
+pub fn keep_exits_open(zones: &mut [Zone], windows: &[(f64, f64)]) -> usize {
+    let covers_an_exit =
+        |start: f64, end: f64| windows.iter().any(|(from, to)| start < *to && end > *from);
+    let mut moved = 0;
+    let mut paired_tapers: Vec<usize> = Vec::new();
+    for i in 0..zones.len() {
+        if zones[i].reason != "construction" {
+            continue;
+        }
+        let taper = (0..zones.len()).find(|&j| {
+            zones[j].reason == "construction merge" && zones[j].end_mi == zones[i].start_mi
+        });
+        paired_tapers.extend(taper);
+        if zones[i].closed_side.as_deref() != Some("right") {
+            continue;
+        }
+        let start = taper.map_or(zones[i].start_mi, |j| zones[j].start_mi);
+        if !covers_an_exit(start, zones[i].end_mi) {
+            continue;
+        }
+        for k in std::iter::once(i).chain(taper) {
+            move_closure_left(&mut zones[k]);
+        }
+        moved += 1;
+    }
+    // A taper whose zone was dropped (`drop_work_zones_near` judges each
+    // zone on its own) still closes a lane on its own short stretch.
+    for (j, zone) in zones.iter_mut().enumerate() {
+        if zone.reason == "construction merge"
+            && !paired_tapers.contains(&j)
+            && zone.closed_side.as_deref() == Some("right")
+            && covers_an_exit(zone.start_mi, zone.end_mi)
+        {
+            move_closure_left(zone);
+            moved += 1;
+        }
+    }
+    moved
+}
+
+/// The closure on the left: the side, and the lane derived from it, which
+/// `with_closed_side` keeps when one is already set.
+fn move_closure_left(zone: &mut Zone) {
+    let mut moved = zone.clone();
+    moved.closed_lane = None;
+    *zone = moved.with_closed_side(Some("left"));
+}
+
 impl Trip {
     pub fn place_zones(&mut self) -> Vec<Zone> {
         let mut zones: Vec<Zone> = Vec::new();
-        let total = self.route.miles();
+        let total = self
+            .facility_approach_start_mi()
+            .unwrap_or_else(|| self.route.miles());
         let n = 0.max((total / 150.0) as i64);
         // Congestion is worked out FIRST and its footprint claimed before any
         // work zone is drawn, so the draw moves somewhere else instead of
@@ -101,6 +168,8 @@ impl Trip {
             drop_work_zones_near(&mut zones, &real_spans);
             zones.extend(real_construction);
         }
+        // Simulated and reported zones alike: a closure never covers an exit.
+        keep_exits_open(&mut zones, &self.exit_windows());
         // Already claimed above, so nothing drawn here can be sitting in one.
         zones.extend(congestion);
         zones.extend(self.facility_speed_zones());
@@ -110,6 +179,27 @@ impl Trip {
                 .expect("finite mileposts")
         });
         zones
+    }
+
+    /// The stretch of road each exit on this run needs the right lane for:
+    /// from where the driver is asked to move right ([`EXIT_KEEP_RIGHT_MI`]
+    /// before the exit) to the end of the gore window
+    /// ([`EXIT_COMMIT_WINDOW_MI`] past it), measured from the same `at_mi`
+    /// the driving state's exit checks use.
+    ///
+    /// Every placed stop counts: truck stops, travel centers, fuel stations,
+    /// rest areas, service plazas, truck parking and scales are all taken by
+    /// signaling for the exit. So does the destination exit, which the drive
+    /// finds the same way ([`destination_arrival`]): a signed exit near the end,
+    /// or the end-of-route one where the trip ends in town.
+    pub fn exit_windows(&self) -> Vec<(f64, f64)> {
+        let destination = destination_arrival(self.world, self, true).at_mi();
+        self.stops
+            .iter()
+            .map(|stop| stop.at_mi)
+            .chain(std::iter::once(destination))
+            .map(|at| (at - EXIT_KEEP_RIGHT_MI, at + EXIT_COMMIT_WINDOW_MI))
+            .collect()
     }
 
     /// (two-way AADT, per-direction lanes) at a route mile: the baked HPMS
@@ -136,7 +226,9 @@ impl Trip {
     /// Stretches where peak-hour demand approaches capacity. The zones are
     /// fixed in space; whether each is *active* follows the clock.
     pub fn place_congestion_zones(&mut self) -> Vec<Zone> {
-        let total = self.route.miles();
+        let total = self
+            .facility_approach_start_mi()
+            .unwrap_or_else(|| self.route.miles());
         if self.is_facility_approach_route() || total < 10.0 {
             return Vec::new();
         }
@@ -193,20 +285,25 @@ impl Trip {
         // report, 2026-08-17; root cause found 2026-08-18).
         let gate_start =
             (total - FACILITY_GATE_ZONE_MI.min(total * FACILITY_GATE_MAX_SHARE)).max(0.0);
-        if self.is_facility_approach_route() {
+        if let Some(approach_start_leg) = self.facility_approach_start_leg() {
             if self.has_street_detail() {
                 // Every street at its own posted limit, and the yard past the
                 // driveway (`street_zones`).
                 return self.street_zones();
             }
+            let approach_start_mi = self
+                .leg_starts
+                .get(approach_start_leg)
+                .copied()
+                .unwrap_or(0.0);
+            let approach_legs = &self.route.legs[approach_start_leg..];
             // A chain baked before the street detail: ONE posted limit for
             // the whole chain, and the gate at the end (owner playtest,
             // 2026-08-21): the access road takes the state's own statutory
             // business-district limit, else the highest limit the legs offer.
-            if self.route.legs.iter().any(|leg| leg.local_speed_mph > 0.0) {
+            if approach_legs.iter().any(|leg| leg.local_speed_mph > 0.0) {
                 let chain_limit = self.statutory_street_mph().unwrap_or_else(|| {
-                    self.route
-                        .legs
+                    approach_legs
                         .iter()
                         .filter(|leg| leg.local_speed_mph > 0.0)
                         .map(|leg| leg.local_speed_mph)
@@ -218,7 +315,7 @@ impl Trip {
                     chain_limit
                 };
                 let last_leg_start = self.leg_starts.last().copied().unwrap_or(gate_start);
-                let gate_zone = if self.outbound {
+                let gate_zone = if self.outbound && approach_start_leg == 0 {
                     // Leaving the yard: the gate is behind you within the
                     // first street, and the chain ENDS at the on-ramp
                     // (Brandon, 2026-08-21).
@@ -242,20 +339,25 @@ impl Trip {
                     )
                 };
                 return vec![
-                    Zone::new(0.0, total, chain_limit, "facility access road"),
+                    Zone::new(
+                        approach_start_mi,
+                        total,
+                        chain_limit,
+                        "facility access road",
+                    ),
                     gate_zone,
                 ];
             }
             // Graduated fallback (owner design, 2026-07-24): a long synthetic
             // approach is an arterial before it is an access road.
             let mut zones = Vec::new();
-            let access_start = (total - FACILITY_ACCESS_TAIL_MI).max(0.0);
+            let access_start = (total - FACILITY_ACCESS_TAIL_MI).max(approach_start_mi);
             let access_mph = self
                 .statutory_street_mph()
                 .unwrap_or(FACILITY_ACCESS_LIMIT_MPH);
-            if access_start > 0.5 {
+            if access_start - approach_start_mi > 0.5 {
                 zones.push(Zone::new(
-                    0.0,
+                    approach_start_mi,
                     access_start,
                     FACILITY_ARTERIAL_LIMIT_MPH,
                     "facility approach",
@@ -267,9 +369,14 @@ impl Trip {
                     "facility access road",
                 ));
             } else {
-                zones.push(Zone::new(0.0, total, access_mph, "facility access road"));
+                zones.push(Zone::new(
+                    approach_start_mi,
+                    total,
+                    access_mph,
+                    "facility access road",
+                ));
             }
-            if self.outbound {
+            if self.outbound && approach_start_leg == 0 {
                 zones.push(Zone::new(
                     0.0,
                     total.min(FACILITY_GATE_ZONE_MI),
@@ -278,7 +385,7 @@ impl Trip {
                 ));
             } else {
                 zones.push(Zone::new(
-                    gate_start,
+                    gate_start.max(approach_start_mi),
                     total,
                     FACILITY_GATE_LIMIT_MPH,
                     "facility gate",
@@ -370,6 +477,17 @@ impl Trip {
     }
 
     pub fn check_chain_law(&mut self) {
+        if let Some(area) = self.chain_law_lift_to_speak.take() {
+            self.emit(
+                TripEventKind::GpsCue,
+                SpokenMessage::new("Chain law lifted."),
+                TripEventData {
+                    chain_law: Some(0),
+                    chain_law_area: Some(area),
+                    ..Default::default()
+                },
+            );
+        }
         let level = self.chain_law_level();
         if level == 0 || self.chain_law_areas.is_empty() {
             return;
@@ -388,14 +506,16 @@ impl Trip {
             }
             self.announced_chain_law.insert(key);
             let rule = chain_law_sign_rule(self.state_code_at(start.max(0.0)).as_deref(), level);
-            let (where_, pullout) = if inside {
-                ("", "")
+            // No "ahead" (owner rule, 2026-11-09): the chain-up area says
+            // where the law starts.
+            let pullout = if inside {
+                ""
             } else {
-                (" ahead", " Chain-up area on the right.")
+                " Chain-up area on the right."
             };
             self.emit(
                 TripEventKind::GpsCue,
-                SpokenMessage::new(format!("Chain law{where_}, {rule}.{pullout}")),
+                SpokenMessage::new(format!("Chain law, {rule}.{pullout}")),
                 TripEventData {
                     chain_law: Some(level),
                     chain_law_area: Some(i),

@@ -39,6 +39,7 @@ fn run_until(
     for _ in 0..max_frames {
         harness.advance_frame_clock();
         harness.app.frame(DT);
+        crate::states_driving_team::assert_co_driver_legal(harness);
         if done(harness) {
             return true;
         }
@@ -161,7 +162,7 @@ fn from_the_left_lane_the_co_driver_leaves_a_left_closure() {
 /// to one. Then, recorded, the same ramp took minutes at the crawl its bend
 /// is signed for (owner, 2026-10-24).
 #[test]
-#[cfg_attr(ci_quick, ignore = "sweep: drives a 345-mile load")]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "sweep: drives a 345-mile load")]
 fn the_co_driver_drives_up_to_a_ramp_light_the_assist_stopped_short_of() {
     let mut harness = PlaytestHarness::new();
     harness.start_route(
@@ -216,13 +217,20 @@ fn the_co_driver_drives_up_to_a_ramp_light_the_assist_stopped_short_of() {
 /// set at 60 on a 65 road for `seconds`. Returns the fastest the truck went,
 /// whether descent control ever said it could not hold the grade, and
 /// whether the co-driver braked for it.
-fn co_driver_descent(grade_pct: f64, brake_temp_c: f64, seconds: f64) -> (f64, bool, bool) {
+fn co_driver_descent(
+    grade_pct: f64,
+    brake_temp_c: f64,
+    seconds: f64,
+    physics_mode: ff_core::settings::DrivingPhysicsMode,
+) -> (f64, bool, bool) {
     use crate::transcript_cruise_support::{
         bench_road_segments, release_keys, start_drive_scaled, MPS_PER_MPH, START_MI,
     };
     let mut harness = start_drive_scaled("Team Descent", Some(10.0));
+    harness.app.ctx.settings.set_physics_mode(physics_mode);
     release_keys(&mut harness);
     harness.with_drive(move |d, ctx| {
+        d.truck_mut().physics_mode = physics_mode;
         let grades = [
             (0.0, START_MI + 0.2, 0.0),
             (START_MI + 0.2, 400.0, grade_pct),
@@ -265,9 +273,14 @@ fn co_driver_descent(grade_pct: f64, brake_temp_c: f64, seconds: f64) -> (f64, b
 
 #[test]
 fn the_co_driver_brakes_for_a_grade_descent_control_cannot_hold() {
-    // Hot drums on 8 percent: descent control alone let the truck run on to
-    // 82 and said it could not hold the grade, and the co-driver drove on.
-    let (fastest, beaten, braked) = co_driver_descent(-8.0, 500.0, 60.0);
+    // Hot drums on 8 percent in Realistic: descent control alone let the truck run
+    // on to 82 and said it could not hold the grade, and the co-driver drove on.
+    let (fastest, beaten, braked) = co_driver_descent(
+        -8.0,
+        500.0,
+        60.0,
+        ff_core::settings::DrivingPhysicsMode::Realistic,
+    );
     assert!(braked, "the co-driver never braked for the grade");
     assert!(
         !beaten,
@@ -278,7 +291,12 @@ fn the_co_driver_brakes_for_a_grade_descent_control_cannot_hold() {
 
 #[test]
 fn on_a_grade_descent_control_holds_the_co_driver_leaves_the_brakes_alone() {
-    let (fastest, beaten, braked) = co_driver_descent(-7.0, 200.0, 60.0);
+    let (fastest, beaten, braked) = co_driver_descent(
+        -7.0,
+        200.0,
+        60.0,
+        ff_core::settings::DrivingPhysicsMode::Chill,
+    );
     assert!(!beaten && !braked, "braked on a grade the assist held");
     assert!(
         fastest <= 61.0,
@@ -414,7 +432,7 @@ fn a_work_zone_on_a_downgrade_stays_on_cruise_with_the_co_driver() {
         })
     });
     assert!(past, "never got past the zone");
-    assert!(!keeper, "the speed keeper took a highway work zone");
+    assert!(!keeper, "the cruise took a highway work zone");
     assert!(in_zone_max <= 47.5, "{in_zone_max:.0} in the 45 work zone");
     assert!(!crawled, "crawled past the zone");
     let speed = harness.read_drive(|d| d.truck().speed_mph());

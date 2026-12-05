@@ -70,14 +70,14 @@ impl Trip {
         }
         if zone.reason == "heavy traffic" && zone.aadt.is_some() {
             return format!(
-                "In {}, {} ahead. Traffic slowing to {}.",
+                "In {}, {}. Traffic slowing to {}.",
                 self.ahead_text(ahead),
                 self.congestion_phrase(),
                 self.speed_value(zone.limit_mph)
             );
         }
         format!(
-            "In {}, {} ahead. Speed limit {}.",
+            "In {}, {}. Speed limit {}.",
             self.ahead_text(ahead),
             zone.reason,
             self.speed_value(zone.limit_mph)
@@ -145,7 +145,7 @@ impl Trip {
             ("construction merge", Some(keep)) => {
                 Some(format!("Reduced speed. Merge {keep}. Limit {limit}."))
             }
-            ("construction merge", None) => Some(format!("Flagger ahead. Limit {limit}.")),
+            ("construction merge", None) => Some(format!("Flagger. Limit {limit}.")),
             ("construction", Some(keep)) => Some(format!("Work zone. Keep {keep}. Limit {limit}.")),
             ("construction", None) => Some(format!("Work zone. Limit {limit}.")),
             _ => None,
@@ -488,6 +488,16 @@ impl Trip {
                 self.announced_speed_limit = Some(limit);
                 return;
             }
+            // A second drop close behind this one: say only the lower number
+            // ahead. "Reduced to 55" and then "drops to 45" a breath later
+            // was two numbers for one slowdown (owner drive, 2026-11-05).
+            if let Some(boundary) = self.further_drop_to_warn() {
+                self.announced_speed_limit = Some(limit);
+                self.unannounced_limit_end_mi = Some(boundary);
+                self.event_breather.spoke("limit");
+                self.check_limit_drop_ahead();
+                return;
+            }
         }
         let length = self.limit_zone_length(limit);
         let message = self.limit_arrival_message(limit, lowered, length);
@@ -557,10 +567,36 @@ impl Trip {
                 }
             }
         }
-        format!(
-            "Speed limit {verb} to {}{where_}{span}.",
-            self.speed_value(limit)
-        )
+        let to = self.position_mi + length.unwrap_or(LIMIT_SCAN_MAX_MI);
+        let speed_value = self.posted_limit_value(limit, self.position_mi, to);
+        format!("Speed limit {verb} to {speed_value}{where_}{span}.")
+    }
+
+    /// A posted limit's number as the arrival and drop lines say it, for a
+    /// posting that holds from `from` to `to`. On the Automatic units a sign
+    /// in the other country's units is said in its own, with the unit: the
+    /// Canadian 30 posted just before the line northbound, or the American
+    /// 40 before the units switch southbound, rather than a converted 19 or
+    /// 64 (alpha drive at Blaine). Otherwise the bare number.
+    fn posted_limit_value(&self, mph: f64, from: f64, to: f64) -> String {
+        if !self.automatic_units {
+            return self.speed_value(mph);
+        }
+        let country = self.country_at((from + to) / 2.0);
+        if country.is_empty() {
+            return self.speed_value(mph);
+        }
+        let imperial = crate::units::country_units(&country).is_imperial();
+        if imperial == self.imperial {
+            return self.speed_value(mph);
+        }
+        let value = crate::pyfmt::fmt_f(crate::units::to_distance(mph, imperial), 0);
+        let unit = if imperial {
+            "miles per hour"
+        } else {
+            "kilometers per hour"
+        };
+        format!("{value} {unit}")
     }
 
     /// Why a drop with no city to blame is happening: a road stop just
@@ -650,12 +686,21 @@ impl Trip {
     /// `(boundary_mi, new_limit)` for the FIRST change inside the pacenote
     /// window. The scan walks an ABSOLUTE grid so the dedup key stays stable
     /// however the frames land (owner log, 2026-07-23).
+    ///
+    /// Never past the gore of the exit the truck is taking: the trip's miles
+    /// run on along the highway, and a limit there is not on the truck's way.
+    /// "Speed limit drops to 50 in 5 kilometers." was Oshawa's town limit on
+    /// Highway 401, said on the way to exit 415 (agent drive, 2026-11-25).
     pub fn next_limit_drop(&self) -> Option<(f64, f64)> {
         let current = self.corridor_limit_at(self.position_mi);
         let mut prev = (self.position_mi / LIMIT_SCAN_STRIDE_MI).floor() * LIMIT_SCAN_STRIDE_MI;
+        let exit_mi = self
+            .exit_approach_mi
+            .map_or(f64::INFINITY, |ahead| self.position_mi + ahead);
         let end = self
             .total_miles()
-            .min(self.position_mi + LIMIT_WARNING_MAX_LEAD_MI);
+            .min(self.position_mi + LIMIT_WARNING_MAX_LEAD_MI)
+            .min(exit_mi);
         while prev < end {
             let mi = end.min(prev + LIMIT_SCAN_STRIDE_MI);
             let limit = self.corridor_limit_at(mi);
@@ -680,9 +725,25 @@ impl Trip {
         None
     }
 
+    /// The boundary of a further drop below the limit just entered, when its
+    /// "drops to" pacenote is due now or was already spoken.
+    fn further_drop_to_warn(&self) -> Option<f64> {
+        if self.on_facility_approach(self.position_mi) {
+            return None;
+        }
+        let (boundary_mi, limit) = self.next_limit_drop()?;
+        if self.warned_limit_drops.contains(&boundary_mi) {
+            return Some(boundary_mi);
+        }
+        let speed = self.truck.speed_mph();
+        let due = speed > limit + PACENOTE_MARGIN_MPH
+            && boundary_mi - self.position_mi <= self.limit_drop_warning_lead_mi(speed);
+        due.then_some(boundary_mi)
+    }
+
     /// Warn before a big posted-limit drop, like a curve pacenote.
     pub fn check_limit_drop_ahead(&mut self) {
-        if self.entered_zone.is_some() || self.is_facility_approach_route() {
+        if self.entered_zone.is_some() || self.on_facility_approach(self.position_mi) {
             return;
         }
         let Some((boundary_mi, limit)) = self.next_limit_drop() else {
@@ -700,9 +761,9 @@ impl Trip {
             return;
         }
         self.warned_limit_drops.push(boundary_mi);
+        let speed_value = self.posted_limit_value(limit, boundary_mi, boundary_mi + 1.0);
         let message = format!(
-            "Speed limit drops to {} in {}.",
-            self.speed_value(limit),
+            "Speed limit drops to {speed_value} in {}.",
             spoken_short_miles(ahead, self.imperial())
         );
         let key = round_py_n(limit, 1);

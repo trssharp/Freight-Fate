@@ -305,7 +305,7 @@ fn test_back_to_back_berth_rests_are_one_period() {
     c.sleeper_split_rest(180.0);
     assert_eq!(c.split_rest_history.len(), 1);
     assert_eq!(c.split_rest_history[0].minutes, 360.0);
-    assert_eq!(c.reset_minutes_left(), Some(240.0));
+    assert_eq!(c.reset_minutes_left(FullNight::TenHours), Some(240.0));
 
     // Reaching 7 hours takes the whole period off the window.
     c.sleeper_split_rest(60.0);
@@ -315,7 +315,7 @@ fn test_back_to_back_berth_rests_are_one_period() {
     c.sleeper_split_rest(180.0);
     assert_eq!(c.driving_min, 0.0);
     assert_eq!(c.duty_min, 0.0);
-    assert_eq!(c.reset_minutes_left(), None);
+    assert_eq!(c.reset_minutes_left(FullNight::TenHours), None);
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn test_split_pending_summary_names_needed_pair() {
 
     assert_eq!(
         c.split_pending_summary(),
-        Some("Sleeper split open: 2 more hours off duty or in the sleeper to pair it.")
+        Some("Split rest started: 2 more hours off duty or in the sleeper finish it.")
     );
 }
 
@@ -351,7 +351,7 @@ fn test_hos_summary_mentions_pending_sleeper_split() {
 
     let summary = c.summary("realistic");
 
-    assert!(summary.contains("Sleeper split open"));
+    assert!(summary.contains("Split rest started"));
     assert!(summary.contains("2 more hours"));
 }
 
@@ -498,7 +498,7 @@ fn test_hos_summary_includes_time_units() {
 
     assert!(summary.contains("9 hours of driving left"));
     assert!(summary.contains("30-minute break due in 6 hours"));
-    assert!(summary.contains("12 hours left in the 14-hour window"));
+    assert!(summary.contains("12 hours left in the duty window"));
 }
 
 #[test]
@@ -511,7 +511,7 @@ fn test_hos_summary_omits_break_when_duty_window_closes_first() {
 
     let summary = c.summary("realistic");
 
-    assert!(summary.contains("1.8 hours left in the 14-hour window"));
+    assert!(summary.contains("1.8 hours left in the duty window"));
     assert!(!summary.contains("30-minute break due"));
 }
 
@@ -634,7 +634,7 @@ fn test_break_key_answers_the_break_first_then_the_window_that_closes_first() {
     let said = duty_closes_first().break_summary("realistic", false);
 
     assert!(said.starts_with("30-minute break due in 3.5 hours"));
-    assert!(said.contains(", 1.8 hours left in the 14-hour window"));
+    assert!(said.contains(", 1.8 hours left in the duty window"));
 }
 
 #[test]
@@ -756,7 +756,7 @@ fn test_drive_time_key_carries_the_pending_sleeper_split() {
     for terse in [false, true] {
         assert!(c
             .drive_time_summary("realistic", terse)
-            .contains("Sleeper split open"));
+            .contains("Split rest started"));
     }
     // The split belongs to the shift-ending key, not the other two.
     assert!(!c
@@ -1362,9 +1362,9 @@ fn test_rest_helpers() {
     assert!(60.0 < daytime_boost_min && daytime_boost_min < daytime_break_min);
     assert!(approx(rest_break(50.0), 15.0));
     assert_eq!(rest_break(10.0), 0.0);
-    assert_eq!(rest_sleep(99.0), 0.0);
-    assert_eq!(rest_shoulder(90.0), 30.0); // poor rest floor
-    assert_eq!(rest_shoulder(10.0), 10.0); // never adds fatigue
+    assert_eq!(rest_sleep(99.0, SLEEP_MIN), 19.0);
+    assert_eq!(rest_poor_sleep(90.0, SLEEP_MIN), 40.0);
+    assert_eq!(rest_poor_sleep(10.0, SLEEP_MIN), 10.0); // never adds fatigue
 }
 
 #[test]
@@ -1550,7 +1550,7 @@ fn test_route_backed_weigh_station_emits_evidence() {
     assert_eq!(events[0].data.context.as_deref(), Some("weigh_station"));
     assert_eq!(
         events[0].data.evidence,
-        Some(vec!["HOS/ELD violation".to_string()])
+        Some(vec!["hours-of-service violation".to_string()])
     );
 }
 
@@ -2338,4 +2338,207 @@ fn test_no_countdown_for_a_limit_the_trip_ends_inside() {
     assert!(c
         .check_warnings_with("realistic", &[120.0], |_| false)
         .is_empty());
+}
+
+#[test]
+fn exempt_livestock_time_spends_no_limit() {
+    let mut c = HosClock::new();
+    c.drive(60.0);
+    let before = (
+        c.driving_min,
+        c.duty_min,
+        c.since_break_min,
+        c.cycle_used_min(),
+    );
+    c.exempt(180.0);
+    assert_eq!(
+        (
+            c.driving_min,
+            c.duty_min,
+            c.since_break_min,
+            c.cycle_used_min()
+        ),
+        before
+    );
+    // The calendar still moved: the 8-day window slid by the same time.
+    assert_eq!(c.cycle_clock_min, 240.0);
+    assert_eq!(c.restart_off_min, 0.0);
+}
+
+#[test]
+fn the_break_is_waived_while_livestock_are_aboard() {
+    let mut c = HosClock::new();
+    c.drive(7.0 * 60.0 + 50.0);
+    c.drive(15.0);
+    c.waive_break();
+    assert_eq!(c.since_break_min, 0.0);
+    assert!(!c.warned.iter().any(|w| w.starts_with("break:")));
+    // The driving limit is unchanged.
+    assert_eq!(c.driving_min, 8.0 * 60.0 + 5.0);
+}
+
+#[test]
+fn a_waived_break_is_not_named_in_the_readouts() {
+    let mode = "realistic";
+    let mut c = HosClock::new();
+    c.drive(60.0);
+    c.waive_break();
+    assert_eq!(
+        c.break_summary(mode, false),
+        "No 30-minute break is required with cattle aboard."
+    );
+    assert!(!c.summary(mode).contains("break"), "{}", c.summary(mode));
+    assert!(
+        c.summary_lines(mode)
+            .iter()
+            .all(|line| !line.contains("break")),
+        "{:?}",
+        c.summary_lines(mode)
+    );
+    assert_ne!(c.next_limit(mode).map(|l| l.kind), Some("break"));
+    // Once the cattle are off the break counts again.
+    c.restore_break();
+    assert!(c
+        .break_summary(mode, false)
+        .starts_with("30-minute break due in"));
+}
+
+/// The full night on offer, over (rules, road ahead): 8 hours only under
+/// Canadian rules on a road that stays in Canada (brief 2 review).
+#[test]
+fn the_full_night_is_eight_hours_only_in_canada_on_a_road_that_stays_there() {
+    use FullNight::{EightHours, TenHours};
+    let table = [
+        (HosRules::Us, false, TenHours),
+        (HosRules::Us, true, TenHours),
+        (HosRules::Alaska, false, TenHours),
+        (HosRules::Alaska, true, TenHours),
+        (HosRules::CanadaSouth60, false, TenHours),
+        (HosRules::CanadaSouth60, true, EightHours),
+        (HosRules::CanadaNorth60, false, TenHours),
+        (HosRules::CanadaNorth60, true, EightHours),
+    ];
+    for (rules, stays, night) in table {
+        assert_eq!(
+            FullNight::choose(rules, stays),
+            night,
+            "{rules:?}, stays {stays}"
+        );
+        let mut clock = HosClock::new();
+        clock.set_rules(rules);
+        assert_eq!(clock.full_night(stays), night, "{rules:?}, stays {stays}");
+    }
+    assert_eq!((TenHours.hours(), TenHours.minutes()), (10, SLEEP_MIN));
+    assert_eq!(
+        (EightHours.hours(), EightHours.minutes()),
+        (8, CANADA_RESET_MIN)
+    );
+}
+
+#[test]
+fn the_eight_hour_night_ends_the_canadian_counts_and_leaves_the_us_counts_running() {
+    let mut ca = HosClock::new();
+    ca.set_rules(HosRules::CanadaSouth60);
+    let night = ca.full_night(true);
+    assert_eq!(night, FullNight::EightHours);
+    ca.drive(12.0 * 60.0);
+    ca.rest_reset(night);
+    assert_eq!(ca.ca_driving_min, 0.0);
+    assert_eq!(ca.ca_on_duty_min, 0.0);
+    assert!(!ca.in_violation("realistic"));
+    assert_eq!(ca.reset_minutes_left(night), None);
+    // 8 hours off is not the US reset: back in the US the driving count
+    // still holds the 12 hours.
+    assert_eq!(ca.driving_min, 12.0 * 60.0);
+    assert_eq!(ca.off_duty_min, 8.0 * 60.0);
+
+    // A rest already under way owes only the rest of the 8 hours.
+    let mut part = HosClock::new();
+    part.set_rules(HosRules::CanadaNorth60);
+    part.drive(60.0);
+    part.sleeper(3.0 * 60.0);
+    assert_eq!(
+        part.reset_minutes_left(FullNight::EightHours),
+        Some(5.0 * 60.0)
+    );
+    part.rest_reset(FullNight::EightHours);
+    assert_eq!(part.off_duty_min, 8.0 * 60.0);
+    assert_eq!(part.ca_driving_min, 0.0);
+
+    // Under Canadian rules with the road ahead entering the US, the night
+    // is the 10-hour one, which ends both sets of counts.
+    let mut crossing = HosClock::new();
+    crossing.set_rules(HosRules::CanadaSouth60);
+    let night = crossing.full_night(false);
+    assert_eq!(night, FullNight::TenHours);
+    crossing.drive(12.0 * 60.0);
+    crossing.rest_reset(night);
+    assert_eq!(crossing.driving_min, 0.0);
+    assert_eq!(crossing.ca_driving_min, 0.0);
+
+    let mut us = HosClock::new();
+    us.drive(10.0 * 60.0);
+    us.rest_reset(us.full_night(true));
+    assert_eq!(us.driving_min, 0.0);
+    assert_eq!(us.history.last().unwrap().source, "full_reset");
+}
+
+/// The US hours line is the Alaska line's shape over the US counts, and the
+/// split sentence under Canadian rules is spoken only after it (director,
+/// 2026-11-25).
+#[test]
+fn test_us_hours_line_and_the_split_under_canadian_rules() {
+    let mut c = HosClock::default();
+    c.set_rules(HosRules::CanadaSouth60);
+    c.drive(10.0 * 60.0 + 21.0);
+    assert_eq!(
+        c.us_hours_line("realistic").as_deref(),
+        Some("US hours rules. 39 minutes of driving and 3.6 hours on duty left.")
+    );
+    assert_eq!(c.summary_ahead("realistic", true), c.summary("realistic"));
+    let ahead = c.summary_ahead("realistic", false);
+    assert!(ahead.starts_with(&c.summary("realistic")), "{ahead}");
+    assert!(ahead.ends_with("US hours rules. 39 minutes of driving and 3.6 hours on duty left."));
+    assert_eq!(c.us_hours_line("off"), None);
+
+    c.sleeper_split_rest(480.0);
+    let pending = c.split_pending_summary().expect("a split under way");
+    assert_eq!(c.split_pending_spoken(), None);
+    assert!(!c.summary("realistic").contains(pending));
+    let readout = c.us_hours_readout("realistic").expect("enforced");
+    assert!(readout.starts_with("US hours rules."));
+    assert!(readout.ends_with(pending), "{readout}");
+
+    c.set_rules(HosRules::Alaska);
+    assert_eq!(c.split_pending_spoken(), Some(pending));
+    c.set_rules(HosRules::Us);
+    assert_eq!(c.split_pending_spoken(), Some(pending));
+}
+
+/// Under Canadian rules on a road into the United States the US limit can
+/// come first; on a road that stays in Canada only the Canadian ones count.
+#[test]
+fn test_next_limit_ahead_takes_the_nearer_us_limit_toward_the_border() {
+    let mut c = HosClock::default();
+    c.set_rules(HosRules::CanadaSouth60);
+    c.drive(10.0 * 60.0 + 21.0);
+    // An 8-hour night in Canada: the Canadian counts and the break are
+    // fresh, the US driving and duty counts are not.
+    c.ca_driving_min = 0.0;
+    c.ca_on_duty_min = 0.0;
+    c.since_break_min = 0.0;
+    let canada = c.next_limit_ahead("realistic", true).expect("enforced");
+    assert_eq!(
+        canada.remaining_min,
+        c.next_limit("realistic").unwrap().remaining_min
+    );
+    assert!(canada.remaining_min > 60.0, "{canada:?}");
+    let border = c.next_limit_ahead("realistic", false).expect("enforced");
+    assert_eq!(border.kind, "drive");
+    assert_eq!(border.remaining_min, 39.0);
+    c.set_rules(HosRules::Us);
+    assert_eq!(
+        c.next_limit_ahead("realistic", false),
+        c.next_limit("realistic")
+    );
 }

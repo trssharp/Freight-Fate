@@ -17,9 +17,16 @@ data/street_limits.json text eol=lf
 data/buffs.json text eol=lf
 data/radio_catalog.json text eol=lf
 data/radio_imported.json text eol=lf
+data/radio_imported_canada.json text eol=lf
 
 # The cloud-validator invariants export is pinned byte for byte against the
 # Rust exporter's output, which is LF on every platform. A CRLF checkout
 # would make the fixture disagree with the file it is pinning.
 crates/ff-core/tests/profile_integrity_invariants.json text eol=lf
 tools/linux_smoke.sh text eol=lf
+
+# vendor/prism-sys is the crates.io package as published, plus the patches
+# PATCHES.md lists, and the Android build checks the Prism files it
+# replaces against their published SHA-256. A CRLF checkout changes those
+# bytes, so the check refused every Windows build of the Android app.
+vendor/prism-sys/** -text

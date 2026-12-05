@@ -147,7 +147,7 @@ pub fn corridor_cells<'a>(lines: impl Iterator<Item = &'a LegLine>) -> HashSet<C
 
 /// The cells a straight segment passes through, walked in half-cell steps
 /// so a long rural segment costs its length and not its bounding box.
-fn segment_cells(a: (f64, f64), b: (f64, f64)) -> impl Iterator<Item = Cell> {
+pub fn segment_cells(a: (f64, f64), b: (f64, f64)) -> impl Iterator<Item = Cell> {
     let span = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) / (CELL_DEG / 2.0)).ceil();
     let steps = (span as usize).max(1);
     (0..=steps).map(move |s| {
@@ -172,6 +172,9 @@ pub struct OsmWay {
     /// `hgv` when the tags name the unit or the way's jurisdiction.
     pub ca_mph: Option<f64>,
     pub ca_hgv: bool,
+    /// The number on the sign when the Canadian reading was in km/h (a bare
+    /// number, or one marked km/h), kept as read beside `ca_mph`.
+    pub ca_kmh: Option<i64>,
     pub coords: Vec<(f64, f64)>,
 }
 
@@ -185,6 +188,16 @@ impl OsmWay {
             self.mph.map(|m| (m, self.hgv))
         }
     }
+
+    /// The km/h on the sign, where the way is read in Canada and its limit
+    /// is in km/h. Alaska and the rest of the United States post mph.
+    pub fn sign_kmh(&self, in_canada: bool) -> Option<i64> {
+        if in_canada {
+            self.ca_kmh
+        } else {
+            None
+        }
+    }
 }
 
 /// Way segments bucketed by grid cell, kept only where a leg runs.
@@ -195,7 +208,7 @@ pub struct WayIndex {
 }
 
 /// Point-to-segment distance in metres on a local flat projection.
-fn seg_dist_m(lat: f64, lon: f64, a: (f64, f64), b: (f64, f64), coslat: f64) -> f64 {
+pub fn seg_dist_m(lat: f64, lon: f64, a: (f64, f64), b: (f64, f64), coslat: f64) -> f64 {
     let proj = |p: (f64, f64)| {
         (
             p.1.to_radians() * EARTH_R_M * coslat,
@@ -288,6 +301,7 @@ mod tests {
             hgv: false,
             ca_mph: Some(55.0),
             ca_hgv: false,
+            ca_kmh: None,
             coords: vec![(lat, -97.01), (lat, -96.99)],
         };
         let line = LegLine::new(vec![(30.0, -97.0), (30.01, -97.0)]);

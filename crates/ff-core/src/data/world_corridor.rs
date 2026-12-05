@@ -19,11 +19,15 @@
 
 use serde_json::{Map, Value};
 
+use super::bridges::parse_bridges;
+use super::counties::parse_county_runs;
 use super::grades::screen_grade_segments;
+use super::line_weave::{miles_from_crossings, screen_weave};
+use super::pavement::parse_pavement;
 use super::world_constants::{LIMIT_ARTIFACT_PLACE_CHECKPOINTS, LIMIT_EXPLAINING_CATEGORIES};
-use super::world_models::{CorridorDetail, DataError, TunnelData};
+use super::world_models::{name_provincial_routes, CorridorDetail, DataError, TunnelData};
 use super::world_parsing::{
-    fold_limit_artifacts, list_field, parse_billboard_bans, parse_checkpoint,
+    fold_limit_artifacts, is_province, list_field, parse_billboard_bans, parse_checkpoint,
     parse_elevation_sample, parse_grade_segment, parse_hpms_terrain, parse_interchange,
     parse_landmarks, parse_lane_segments, parse_restrictions, parse_route_point,
     parse_speed_limits, parse_state_crossing, parse_state_mileage, parse_toll_event,
@@ -146,14 +150,35 @@ pub fn build_leg_corridor(
         .iter()
         .map(|m| parse_state_mileage(m, leg_from, leg_to))
         .collect::<Result<Vec<_>, _>>()?;
+    // A road weaving along a line keeps only its real changes of
+    // jurisdiction (see `line_weave`); the stored crossings stay as read.
+    let read_crossings = state_crossings.len();
+    let start_state = state_crossings.first().map(|c| c.from_state.clone());
+    let state_crossings = screen_weave(state_crossings);
+    let state_miles = match start_state {
+        Some(start) if state_crossings.len() < read_crossings => {
+            miles_from_crossings(&state_crossings, &start, miles)
+        }
+        _ => state_miles,
+    };
     let toll_events = list_field(corridor, "toll_events")
         .iter()
         .map(|e| parse_toll_event(e, miles, leg_from, leg_to, highway))
         .collect::<Result<Vec<_>, _>>()?;
-    let interchanges = list_field(corridor, "interchanges")
+    let mut interchanges = list_field(corridor, "interchanges")
         .iter()
         .map(|x| parse_interchange(x, miles, leg_from, leg_to, highway))
         .collect::<Result<Vec<_>, _>>()?;
+    // A Canadian exit signed with a bare route number ("255") speaks the
+    // province's word for it ("Route 255"); the stored record stays as read.
+    for exit in &mut interchanges {
+        let province = state_crossings
+            .iter()
+            .take_while(|c| c.at_mi <= exit.at_mi)
+            .last()
+            .map_or(from_state, |c| c.state.as_str());
+        exit.via = name_provincial_routes(province, &exit.via);
+    }
     let traffic_volumes = parse_traffic_volumes(
         list_field(corridor, "traffic_aadt"),
         miles,
@@ -174,6 +199,11 @@ pub fn build_leg_corridor(
         leg_from,
         leg_to,
         &places,
+        &state_crossings
+            .iter()
+            .filter(|c| is_province(&c.from_state) != is_province(&c.state))
+            .map(|c| c.at_mi)
+            .collect::<Vec<_>>(),
     )?;
     // The fold's guard is wider than the dwell filter's: a town checkpoint is
     // as good a reason for a short posting as a village landmark.
@@ -213,6 +243,9 @@ pub fn build_leg_corridor(
         leg_from,
         leg_to,
     )?;
+    let counties = parse_county_runs(list_field(corridor, "counties"), miles, leg_from, leg_to)?;
+    let pavement = parse_pavement(corridor.get("pavement"), miles, leg_from, leg_to)?;
+    let bridges = parse_bridges(corridor.get("bridges"), miles, leg_from, leg_to)?;
     Ok(CorridorDetail {
         route_points,
         elevation_samples,
@@ -231,5 +264,8 @@ pub fn build_leg_corridor(
         lane_segments,
         tunnel,
         billboard_bans,
+        counties,
+        pavement,
+        bridges,
     })
 }

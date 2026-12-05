@@ -12,6 +12,8 @@
 
 use std::f64::consts::PI;
 
+use crate::settings::DrivingPhysicsMode;
+use crate::sim::livestock::LivestockLoad;
 use crate::sim::surge::LiquidLoad;
 use crate::sim::transmission::Transmission;
 
@@ -23,9 +25,20 @@ mod doubles;
 mod forces;
 mod hotel;
 mod mass;
+pub mod physics_tuning;
 mod roll;
 mod shifting;
+pub mod traction;
 mod updates;
+pub use physics_tuning::{PhysicsTuning, CHILL_TUNING, REALISTIC_TUNING};
+pub use updates::chain_wear_pct_per_mile;
+
+pub use traction::{
+    crosswind_lateral_g, single_trailer_offtrack_clipping, single_trailer_offtrack_ft,
+    single_trailer_sway_step, AbsEvent, AbsState, DriveTractionEvent, DriveTractionState,
+    TrailerSwayEvent, TrailerSwayState, ASSIST_BRAKE_PEDAL_CAP, ASSIST_TRACTION_MARGIN,
+    ASSIST_TRACTION_RECOVER_MARGIN,
+};
 
 pub use axles::{AxleLoads, TANDEM_LIMIT_LB};
 pub use descent::{DESCENT_SPEED_STEP_MPH, GSRS_BRAKE_LIMIT_C};
@@ -39,11 +52,17 @@ pub use mass::DIESEL_KG_PER_GAL;
 pub use roll::ROLL_WARN_SHARE;
 
 #[cfg(test)]
+mod chain_wear_tests;
+#[cfg(test)]
 mod damage_band_tests;
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod physics_bench_tests;
 #[cfg(test)]
 mod realism_tests;
+#[cfg(test)]
+mod slick_assist_tests;
 #[cfg(test)]
 mod tests;
 
@@ -181,6 +200,9 @@ pub const DAMAGE_LAST_CALL_PCT: f64 = 85.0;
 pub const DAMAGE_OUT_OF_SERVICE_PCT: f64 = 90.0;
 /// The top of the meter, for the derate ramp's anchor.
 pub const DAMAGE_MAX_PCT: f64 = 100.0;
+/// Damage below this per hit is logged only at each whole percent: a runaway
+/// adds a sliver every frame, and a line per frame would bury the rest.
+pub const DAMAGE_LOG_MIN_PCT: f64 = 0.05;
 // Torque lost to the derate, ramped across each band so no crossing is a
 // cliff: nothing at the bottom of reduced power, a quarter of the engine by
 // limp mode, and near half at the top of the meter.
@@ -267,7 +289,12 @@ pub const CARGO_COLLISION_PCT: f64 = 40.0;
 // rated speed, driveline whipping, the trailer steering the tractor -- so it
 // takes real damage for every second it stays there, hard enough that a full
 // runaway ends the run rather than merely sounding an alarm.
-pub const RUNAWAY_SPEED_MPH: f64 = 85.0;
+//
+// It sits clear of the highest cruise set point (85) plus the overshoot
+// cruise allows on a downgrade before it brakes (2.5). At 85 it was the
+// cruise ceiling itself, so a truck held at a set point the game offers
+// took damage down every grade with nothing said (issue 533).
+pub const RUNAWAY_SPEED_MPH: f64 = 90.0;
 /// Per 10 mph past the threshold, per real second.
 pub const RUNAWAY_DAMAGE_PCT_PER_S: f64 = 1.0;
 
@@ -401,10 +428,21 @@ pub const CHAIN_ICE_GRIP_MULT: f64 = 2.50;
 pub const CHAIN_BARE_GRIP_LOSS: f64 = 0.15;
 /// Chain speed; faster hammers the links apart.
 pub const CHAIN_SAFE_MPH: f64 = 30.0;
+/// Over chain speed: the one number for the overspeed wear and the "Too
+/// fast for chains." warning. Cruise and the keeper hold chains to exactly
+/// `CHAIN_SAFE_MPH`, and a truck holding that sits a hair either side of
+/// it; at a bare `> CHAIN_SAFE_MPH` it paid six times the wear for the
+/// frames it was over, with nothing said (measured 2026-11-23).
+pub const CHAIN_OVERSPEED_MPH: f64 = CHAIN_SAFE_MPH + 2.0;
+/// Bare road a set runs at the base rate before it wears fast: the
+/// bare-road line comes at `CHAIN_OFF_BARE_MI` (0.5), which leaves a mile
+/// and a half to pick a place and stop. A first figure, for the owner's
+/// feel (2026-11-23).
+pub const CHAIN_BARE_GRACE_MI: f64 = 2.0;
 /// About 500 miles of life used right.
 pub const CHAIN_WEAR_PCT_PER_MILE: f64 = 0.2;
 pub const CHAIN_WEAR_OVERSPEED_MULT: f64 = 6.0;
-/// Bare pavement eats a set in a couple of miles.
+/// Bare pavement past the grace eats a set in a dozen miles at chain speed.
 pub const CHAIN_WEAR_BARE_MULT: f64 = 40.0;
 /// The freed cross chains flail the fender and lines.
 pub const CHAIN_SNAP_DAMAGE_PCT: f64 = 4.0;
@@ -447,6 +485,8 @@ pub struct TruckSpecs {
     pub fuel_burn_factor: f64,
     /// Stage-3 retarding torque near rated RPM.
     pub engine_brake_torque_nm: f64,
+    /// In-cab turbocharger prominence in `0.0..=1.0` (`0.0` = no audible turbo).
+    pub turbo_level: f64,
     // Air-brake thresholds follow official CDL references: FMCSA gives
     // typical compressor cut-out/cut-in ranges, California places low-air
     // warnings at 55-75 psi, and Georgia describes spring brakes applying
@@ -496,6 +536,7 @@ impl Default for TruckSpecs {
             fuel_tank_gal: 150.0,
             fuel_burn_factor: 1.0,
             engine_brake_torque_nm: 1_800.0,
+            turbo_level: 0.50,
             air_governor_cut_out_psi: 125.0,
             air_governor_cut_in_psi: 100.0,
             air_low_warning_psi: 60.0,
@@ -557,15 +598,12 @@ pub struct TruckState {
     pub chains_on: bool,
     /// 0 = fresh set, 100 = snapped or scrap
     pub chain_wear_pct: f64,
+    /// Miles the chains have run on this bare stretch: 0 on snow or ice or
+    /// with the chains off. The one owner of the stretch; `ChainSet` reads
+    /// it. Not saved, so a resumed drive starts its grace again.
+    pub chain_bare_mi: f64,
     /// One-shot event flag, consumed by the cue layer.
     pub chains_just_snapped: bool,
-    /// Inside a chain control the state has posted. A posted control means
-    /// the road calls for chains, so they wear as on snow whatever the sky
-    /// model reads underfoot: a live winter-storm alert can post the control
-    /// while the simulated surface is still wet, and the bare-pavement rate
-    /// then ground a lawful set to scrap in about a dozen miles at chain
-    /// speed (player report, 2026-10-17).
-    pub chain_control_road: bool,
     pub odometer_mi: f64,
     /// Payload aboard; default = full reference load.
     pub cargo_kg: f64,
@@ -648,6 +686,15 @@ pub struct TruckState {
     /// boxes must not be able to tell this code exists.
     pub liquid: Option<LiquidLoad>,
 
+    /// Live cattle aboard, and their five state machines
+    /// (`sim::livestock`). None for every other kind of freight. The
+    /// driving layer builds it from the job and feeds it each frame; the
+    /// vehicle model only records the braking the cattle feel.
+    pub livestock: Option<LivestockLoad>,
+    /// The braking the load felt in the last physics step, in g, engine
+    /// brake included.
+    pub last_decel_g: f64,
+
     /// Reefer TRU running. Burns diesel from the tractor tank (v1 simplification).
     pub reefer_on: bool,
     /// Auxiliary power unit running. Low hotel burn from the tractor tank.
@@ -670,6 +717,15 @@ pub struct TruckState {
     pub speed_cap_mph: Option<f64>,
 
     pub stalled: bool,
+    /// A touch driver's manual: where the engine would lug in a tall gear,
+    /// the gearbox takes neutral instead, brake or no brake
+    /// ([`crate::sim::touch_clutch`]). The driving layer sets it every frame;
+    /// a keyboard or controller manual leaves it off and still stalls at the
+    /// lift.
+    pub lug_to_neutral: bool,
+    /// Set by the step that took that neutral, for the driving layer to
+    /// answer once ([`Self::take_lug_neutral`]).
+    pub took_lug_neutral: bool,
     /// Driver-latched parked high idle (fast-idle/PTO mode, on the cruise
     /// buttons like a real electronic truck). None = off. Not persisted:
     /// a real ECM drops fast idle at the key cycle.
@@ -681,6 +737,18 @@ pub struct TruckState {
     /// to take straight back. Not persisted -- the driving layer sets it
     /// every frame cruise runs.
     pub descent_gear_hold: bool,
+    /// Explicit ABS modulation state on slick surfaces.
+    pub abs_state: AbsState,
+    /// Explicit drive-axle traction state (static grip vs. low-grip wheelspin).
+    pub drive_traction_state: DriveTractionState,
+    /// Single-trailer crosswind sway angle in degrees (doubles use `trailer_set`).
+    pub trailer_sway_deg: f64,
+    /// Explicit single-trailer stability state (`Steady`, `Swaying`, `OffTracking`).
+    pub trailer_sway_state: TrailerSwayState,
+    /// Physics tuning mode (`Chill` vs `Realistic`). Not persisted here; synced
+    /// from `Settings` by the driving layer (`TruckState::default` stays
+    /// `Realistic` so pure vehicle-physics tests keep pinned baselines).
+    pub physics_mode: DrivingPhysicsMode,
 }
 
 impl Default for TruckState {
@@ -721,8 +789,8 @@ impl TruckState {
             tire_type: TIRE_ALL_SEASON.to_string(),
             chains_on: false,
             chain_wear_pct: 0.0,
+            chain_bare_mi: 0.0,
             chains_just_snapped: false,
-            chain_control_road: false,
             odometer_mi: 0.0,
             cargo_kg: REFERENCE_CARGO_KG,
             cargo_key: String::new(),
@@ -749,6 +817,8 @@ impl TruckState {
             corner_radius_ft: 0.0,
             corner_bank: 0.0,
             liquid: None,
+            livestock: None,
+            last_decel_g: 0.0,
             reefer_on: false,
             apu_on: false,
             cargo_temp_c: AMBIENT_C,
@@ -758,10 +828,66 @@ impl TruckState {
             reefer_just_starved: false,
             speed_cap_mph: None,
             stalled: false,
+            lug_to_neutral: false,
+            took_lug_neutral: false,
             high_idle_rpm: None,
             last_service_air_application: 0.0,
             descent_gear_hold: false,
+            abs_state: AbsState::Inactive,
+            drive_traction_state: DriveTractionState::Grip,
+            trailer_sway_deg: 0.0,
+            trailer_sway_state: TrailerSwayState::Steady,
+            physics_mode: DrivingPhysicsMode::Realistic,
         }
+    }
+
+    /// Active physics tuning table for this truck.
+    pub const fn physics_tuning(&self) -> &'static PhysicsTuning {
+        physics_tuning::tuning_for(self.physics_mode)
+    }
+
+    pub fn abs_active(&self) -> bool {
+        self.abs_state.is_active()
+    }
+
+    pub fn drive_wheels_spinning(&self) -> bool {
+        self.drive_traction_state.is_spinning()
+    }
+
+    /// Updates single-trailer crosswind sway and tight-ramp off-tracking state.
+    pub fn update_single_trailer_stability(
+        &mut self,
+        dt: f64,
+        wind_lateral_g: f64,
+        curvature_per_ft: f64,
+        lane_offset: f64,
+    ) -> TrailerSwayState {
+        let speed_mph = self.speed_mph();
+        let doubles = self.doubles_hooked();
+        if !self.trailer_attached || doubles {
+            self.trailer_sway_deg = 0.0;
+        } else {
+            self.trailer_sway_deg = single_trailer_sway_step(
+                self.trailer_sway_deg,
+                wind_lateral_g,
+                self.load_fraction(),
+                speed_mph,
+                dt,
+            );
+        }
+        let offtrack_clip = self.trailer_attached
+            && !doubles
+            && single_trailer_offtrack_clipping(curvature_per_ft, lane_offset, speed_mph);
+        self.trailer_sway_state = self.trailer_sway_state.next_tuned(
+            TrailerSwayEvent {
+                trailer_attached: self.trailer_attached,
+                doubles_hooked: doubles,
+                sway_deg: self.trailer_sway_deg,
+                offtrack_clip,
+            },
+            self.physics_tuning(),
+        );
+        self.trailer_sway_state
     }
 
     // Not a dataclass field: the bool view proxies the staged jake so every
@@ -1003,6 +1129,17 @@ impl TruckState {
         }
         let wheel_rps = self.velocity_mps.abs() / (2.0 * PI * self.specs.wheel_radius_m);
         wheel_rps * 60.0 * ratio.abs()
+    }
+
+    /// The lowest forward gear the road speed does not drive past the
+    /// governor: first when stopped. A touch shift up from neutral asks for
+    /// it, so a driver who slowed in a tall gear and took neutral pulls on
+    /// again without over-revving first gear.
+    pub fn lowest_gear_for_road_speed(&self) -> i32 {
+        let top = self.transmission.num_gears();
+        (1..=top)
+            .find(|&g| self.coupled_rpm(Some(g)) <= self.specs.max_rpm)
+            .unwrap_or(top)
     }
 
     // -- convenience ---------------------------------------------------------------

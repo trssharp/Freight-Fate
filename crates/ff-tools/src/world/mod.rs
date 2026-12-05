@@ -14,8 +14,15 @@
 //! files and the leg order inside them are sorted, so the same data always
 //! produces the same bytes.
 
+pub mod billboards;
+pub mod counties;
+pub mod country;
+pub mod facilities;
 pub mod index;
+pub mod layers;
 pub mod osm;
+pub mod reroute;
+pub mod spoken_name;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

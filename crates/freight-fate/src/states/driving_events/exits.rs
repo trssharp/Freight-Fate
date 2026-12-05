@@ -13,6 +13,9 @@ use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
 use crate::states::driving_updates::live;
 
+/// The exit countdown's anchors share one place in the held-line queue.
+const EXIT_COUNTDOWN_GROUP: &str = "exit_countdown";
+
 impl DrivingState {
     /// A posted-limit change on the mainline the truck is leaving: on the
     /// ramp, or at the gore of an exit it is taking this frame.
@@ -109,13 +112,17 @@ impl DrivingState {
             if ahead <= EXIT_CANCEL_GUARD_MI && !self.exit_cancel_armed {
                 self.exit_cancel_armed = true;
                 let stays = if self.exit_blinker_on() { "on" } else { "set" };
-                self.say_plain(
-                    ctx,
+                let message = if !self.driving_hints(ctx) {
+                    format!("Signal stays {stays}.")
+                } else if ctx.touch_hints() {
+                    format!("Signal stays {stays}. Double tap again to cancel the exit.")
+                } else {
                     format!(
                         "Signal stays {stays}. Press {} again to cancel the exit.",
                         ctx.control_hint("take_exit")
-                    ),
-                );
+                    )
+                };
+                self.say_plain(ctx, message);
                 return;
             }
             let was_blinking = self.exit_blinker_on();
@@ -148,6 +155,7 @@ impl DrivingState {
             return;
         }
         self.exit_signal_on = true;
+        self.refresh_live_facts();
         self.canceled_exit_key = None;
         self.exit_cancel_armed = false;
         self.exit_signal_canceled = false;
@@ -209,7 +217,15 @@ impl DrivingState {
             "stop" => " Ramp ends at a stop sign.",
             _ => "",
         };
+        // The weigh station notice gave the name and the distance a moment
+        // ago, so the signal says which exit and nothing it already said.
+        let scale_named = stop.stop_type == "weigh_station" && self.scale_just_named(&stop);
         let ahead_text = ctx.settings.distance_text(ahead, true);
+        let head_and_distance = if scale_named {
+            format!("{signal} for the scale exit.")
+        } else {
+            format!("{head} {ahead_text}.")
+        };
         // No ramp number here: it is braked for past the gore, where taking
         // the exit names it as the exit speed. Said a mile out it asked the
         // driver to shed on the mainline (realistic exit, 2026-09-24).
@@ -220,7 +236,7 @@ impl DrivingState {
             // No lane hint: lane keeping moves to the right lane itself
             // (`keep_right_for_exit`), and what it does is the manual's to
             // explain, not the callout's (owner, 2026-10-14).
-            format!("{head} {ahead_text} ahead.{ending}")
+            format!("{head_and_distance}{ending}")
         } else {
             // The right lane now; the exit lane itself where it opens, which
             // the cab calls at the taper. Nothing at all when the truck is
@@ -231,7 +247,7 @@ impl DrivingState {
             } else {
                 " Move to the right lane."
             };
-            format!("{head} {ahead_text} ahead.{lane_hint}{ending}")
+            format!("{head_and_distance}{lane_hint}{ending}")
         };
         if self.is_selected_stop(Some(&stop)) {
             self.selected_stop_assist_armed = ctx.settings.destination_approach_assist;
@@ -353,6 +369,12 @@ impl DrivingState {
     /// a 70 lane for the last half mile (owner-approved redesign,
     /// 2026-09-24). Road speed is read at the gore, so a work zone there
     /// counts.
+    ///
+    /// Never over road speed either. The ramp number floors at the design
+    /// minimum, so on a slow road it can sit above the posting: at the Blue
+    /// Water Bridge approach, posted 50 km/h, cruise set 56 "for the exit"
+    /// and the game then warned the driver twice about a speed it chose
+    /// itself (agent drive, 2026-11-22).
     pub fn exit_approach_floor_mph(&mut self, stop: Option<&RoadStop>) -> f64 {
         let ramp_cruise = self.armed_ramp_cruise_mph(stop);
         let gore_mi = stop
@@ -363,7 +385,7 @@ impl DrivingState {
             return ramp_cruise;
         };
         let (road, _) = self.trip.speed_limit_at(gore_mi);
-        ramp_cruise.max(road - EXIT_MAINLINE_EASE_MPH)
+        ramp_cruise.max(road - EXIT_MAINLINE_EASE_MPH).min(road)
     }
 
     /// The speed route-transition assistance stays engaged down to, once it
@@ -574,8 +596,12 @@ impl DrivingState {
         // other way to know (player report, 2026-10-20). The same number the
         // ramp line speaks, so the two never disagree. Checked against every
         // anchor crossed this frame: a compressed frame that jumps from two
-        // miles to half a mile still says it.
-        if crossed.contains(&1.0) {
+        // miles to half a mile still says it. So does the next anchor when
+        // the mile's line is still waiting for a busy voice, because this
+        // line replaces it there.
+        let mile_still_held =
+            self.exit_countdown_said.contains(&1.0) && ctx.holds_group(EXIT_COUNTDOWN_GROUP);
+        if crossed.contains(&1.0) || mile_still_held {
             let mph = self.spoken_exit_mph(self.armed_ramp_mph(Some(stop)));
             owed.push_str(&format!(" Exit speed {}.", ctx.settings.speed_value(mph)));
         }
@@ -595,7 +621,14 @@ impl DrivingState {
             }
         }
         ctx.audio.play_with("ui/notify", 0.6, 0.0);
-        let mut opts = SayEvent::queued().priority(EventPriority::Important);
+        // Kept: the pacer used to drop a route line after eight seconds
+        // behind a busy voice, and the two- and one-mile calls into
+        // Traverse City went that way, exit speed and all (owner's drive,
+        // 2026-11-04). A newer anchor replaces one still waiting.
+        let mut opts = SayEvent::queued()
+            .priority(EventPriority::Important)
+            .keep()
+            .group(EXIT_COUNTDOWN_GROUP);
         opts.category = Some(SpeechCategory::Navigation);
         ctx.say_event_with(format!("{name} in {distance}.{owed}"), opts);
     }
@@ -628,7 +661,7 @@ impl DrivingState {
         // keeping automated they never press it, because the game itself says
         // "lane keeping will take this exit". Gating the speed assist on the
         // signal therefore switched it off for exactly the preset that
-        // promises the most help: the announcement said "adaptive cruise will
+        // promises the most help: the announcement said "cruise will
         // ease to 40 for the ramp", nothing eased, and the truck went through
         // the gore at 53 and missed the exit (owner playtest, Denver->
         // Silverthorne, 2026-08-19). Automated lane keeping IS the commitment.
@@ -681,7 +714,12 @@ impl DrivingState {
             }
             self.exit_right_hold_s = 0.0;
         }
-        if self.exit_right_taps >= 2 && self.lane.exit_lane_open && !self.exit_tap_hint_said {
+        // On touch a side flick is a whole lane, so there is no hold to teach.
+        if self.exit_right_taps >= 2
+            && self.lane.exit_lane_open
+            && !self.exit_tap_hint_said
+            && !ctx.touch_hints()
+        {
             self.exit_tap_hint_said = true;
             let text = format!("Hold {} to steer in.", ctx.control_name(Action::SteerRight));
             self.say_plain(ctx, text);
@@ -729,7 +767,7 @@ impl DrivingState {
                 // truck at road speed was over it, wrong now that the gore
                 // accepts road speed. Paused with nothing to do, the assist
                 // coasted; on a 3.7 percent downgrade the truck ran from 60 to
-                // 69 with "automatic speed control paused" the only thing the
+                // 69 with "cruise paused" the only thing the
                 // status said (owner, Spokane, twice, 2026-08-21/22). Cruise
                 // holds the grade and its own glide eases to its exit floor
                 // at the gore, which is what the callout promised.
@@ -761,7 +799,8 @@ impl DrivingState {
         // gravity put the truck straight back over after each application,
         // and every application costs air.
         let over = self.trip.truck.speed_mph() - self.gore_acceptance_mph(Some(stop)) - margin;
-        self.trip.truck.brake = self.trip.truck.brake.max(0.35 * over.min(1.0));
+        let pedal = self.trip.truck.assist_brake_pedal(0.35 * over.min(1.0));
+        self.trip.truck.brake = self.trip.truck.brake.max(pedal);
         if self.assist_exit_slowing_said {
             return;
         }
@@ -895,7 +934,7 @@ impl DrivingState {
         if self.trip.exit_hint.is_empty() {
             return "Signal for it.".to_string();
         }
-        format!("Press {} to signal.", self.trip.exit_hint)
+        ff_core::speech_text::signal_sentence(&self.trip.exit_hint)
     }
 
     pub fn exit_intent_ready(&self, ctx: &GameContext, stop: &RoadStop) -> bool {

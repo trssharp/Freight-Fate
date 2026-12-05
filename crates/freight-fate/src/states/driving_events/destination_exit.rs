@@ -20,6 +20,9 @@ impl DrivingState {
             // the on-ramp merge, not the delivery exit.
             return None;
         }
+        if self.off_the_highway_from_the_start(ctx) {
+            return None;
+        }
         let details = self.destination_exit_details(ctx, false);
         let (at_mi, exit_label) = match details {
             // The estimate is for a route with no labeled exit at all. On one
@@ -45,6 +48,33 @@ impl DrivingState {
         stop.actions = vec!["deliver".to_string()];
         stop.exit_label = exit_label;
         Some(stop)
+    }
+
+    /// Whether the whole delivery is the receiver's own streets (a ferry
+    /// that docked in the receiver's town), marking the destination exit
+    /// taken the first time it is asked. There is no highway and no exit:
+    /// the truck is off the highway from the first foot. A synthetic exit a
+    /// mile before the end sat at the terminal on a one-mile approach, and
+    /// every miss looped back onto it (Ketchikan agent drive, 2026-12-03).
+    pub fn off_the_highway_from_the_start(&mut self, ctx: &GameContext) -> bool {
+        if self.phase != DRIVE_PHASE_DELIVERY || !self.all_town_streets() {
+            return false;
+        }
+        if !self.destination_exit_taken {
+            self.destination_exit_taken = true;
+            self.post_gate_zone(ctx);
+        }
+        true
+    }
+
+    /// Whether the drive is the receiver's approach from end to end, with
+    /// no highway under any of it.
+    pub fn all_town_streets(&self) -> bool {
+        !self.departure_chain
+            && self
+                .trip
+                .facility_approach_start_mi()
+                .is_some_and(|mi| mi <= 1e-9)
     }
 
     /// Whether the route carries a labeled destination exit anywhere, past
@@ -233,6 +263,17 @@ impl DrivingState {
             .and_then(|(_, found)| found.clone())
     }
 
+    /// Where the delivery leaves the road, for the agent server's `status`:
+    /// None once the destination exit is taken, on the origin's streets and
+    /// outside the delivery phase.
+    pub fn destination_arrival_ahead(&self, ctx: &GameContext) -> Option<DestinationArrival> {
+        if self.phase != DRIVE_PHASE_DELIVERY || self.destination_exit_taken || self.departure_chain
+        {
+            return None;
+        }
+        Some(destination_arrival(ctx.world, &self.trip, false))
+    }
+
     /// `_scan_destination_exit_details(*, include_past=False)`.
     pub fn scan_destination_exit_details(
         &self,
@@ -243,100 +284,6 @@ impl DrivingState {
     }
 }
 
-/// The winning destination exit on a trip, off the trip alone.
-///
-/// Free rather than a method because the playtest road finder has to point at
-/// exactly the interchange the drive will announce, and it runs against the
-/// world data with no `App` and so no `DrivingState` to ask. Two copies of
-/// this ranking would be two answers, and a finder that lands somewhere the
-/// game does not call the destination exit is worse than no finder.
-///
-/// `trip.route` is the drive's own route (`DrivingState` clones it into the
-/// trip at construction), so reading it here is the same scan.
-pub fn scan_destination_exit(
-    world: &ff_core::data::world::World,
-    trip: &ff_core::sim::trip::Trip,
-    include_past: bool,
-) -> Option<(f64, String, String)> {
-    let route = &trip.route;
-    if route.legs.is_empty() {
-        return None;
-    }
-    // Matched against real interchange sign text, so compare the spoken
-    // city name ("Nashville"), never the slug key.
-    let destination = world
-        .spoken_city(
-            route.cities.last().map(String::as_str).unwrap_or(""),
-            Some(false),
-        )
-        .to_lowercase();
-    let mainline_cities: Vec<String> = route
-        .cities
-        .iter()
-        .map(|c| world.spoken_city(c, Some(false)))
-        .collect();
-    let scan_floor = trip.total_miles() - DESTINATION_EXIT_SCAN_WINDOW_MI;
-    // (legs from the end, distance from the leg's destination end, whether
-    // the sign does NOT name the destination, route mile, label, phrase)
-    let mut candidates: Vec<(usize, f64, bool, f64, String, String)> = Vec::new();
-    for i in (0..route.legs.len()).rev() {
-        let leg = &route.legs[i];
-        if trip.leg_starts[i] + leg.miles < scan_floor {
-            // This leg ends before the final approach; every earlier leg
-            // is farther out still.
-            break;
-        }
-        let forward = route.cities.get(i).map(String::as_str) == Some(leg.a.as_str());
-        let target = if forward { leg.miles } else { 0.0 };
-        for ix in leg.interchanges() {
-            let exit_label = ix.exit_label();
-            if exit_label.is_empty() {
-                continue;
-            }
-            let offset = if forward {
-                ix.at_mi
-            } else {
-                leg.miles - ix.at_mi
-            };
-            let route_mile = trip.leg_starts[i] + offset;
-            if route_mile < scan_floor {
-                continue;
-            }
-            if !include_past && route_mile <= trip.position_mi + 0.05 {
-                continue;
-            }
-            let dist_from_destination = (ix.at_mi - target).abs();
-            let matches_destination = ix
-                .destinations
-                .iter()
-                .any(|part| part.to_lowercase().contains(&destination));
-            let siblings: Vec<String> = leg
-                .interchanges()
-                .iter()
-                .filter(|other| other.at_mi != ix.at_mi)
-                .flat_map(|other| other.destinations.iter().cloned())
-                .collect();
-            candidates.push((
-                route.legs.len() - 1 - i,
-                dist_from_destination,
-                !matches_destination,
-                route_mile,
-                exit_label,
-                ix.spoken_phrase_on(&leg.highway, &mainline_cities, &siblings),
-            ));
-        }
-    }
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.total_cmp(&b.1))
-            .then(a.2.cmp(&b.2))
-            .then(a.3.total_cmp(&b.3))
-            .then(a.4.cmp(&b.4))
-            .then(a.5.cmp(&b.5))
-    });
-    let winner = &candidates[0];
-    Some((winner.3, winner.4.clone(), winner.5.clone()))
-}
+pub use ff_core::sim::trip::destination_exit::{
+    destination_arrival, scan_destination_exit, DestinationArrival,
+};

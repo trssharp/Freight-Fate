@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use super::paths::ENV_LOCK;
 use super::*;
 use crate::speech_pacing::{Disposition, SpeechCategory};
+use crate::units::{UnitsEvent, UnitsMode};
 
 /// `isolated_data_dir`: run `body` with settings pointed at a fresh tempdir.
 ///
@@ -53,14 +54,87 @@ fn from_json(value: Value) -> Settings {
 
 fn metric() -> Settings {
     let mut s = Settings::default();
-    s.imperial_units = false;
+    s.set_units_mode(UnitsMode::Metric);
     s
 }
 
 fn imperial() -> Settings {
     let mut s = Settings::default();
-    s.imperial_units = true;
+    s.set_units_mode(UnitsMode::Imperial);
     s
+}
+
+#[test]
+fn a_new_install_is_automatic() {
+    assert_eq!(Settings::default().units_mode(), UnitsMode::Automatic);
+    assert_eq!(from_json(json!({})).units_mode(), UnitsMode::Automatic);
+    assert_eq!(Settings::from_dict(None).units_mode(), UnitsMode::Automatic);
+}
+
+#[test]
+fn a_1_9_settings_file_keeps_what_its_units_meant() {
+    // True was 1.9's default and becomes Automatic; false was a choice.
+    assert_eq!(
+        from_json(json!({"imperial_units": true})).units_mode(),
+        UnitsMode::Automatic
+    );
+    assert_eq!(
+        from_json(json!({"imperial_units": false})).units_mode(),
+        UnitsMode::Metric
+    );
+    // A 2.0 file's own row wins over the key it writes for 1.9.
+    assert_eq!(
+        from_json(json!({"units": "imperial", "imperial_units": true})).units_mode(),
+        UnitsMode::Imperial
+    );
+    assert_eq!(
+        from_json(json!({"units": "furlongs"})).units_mode(),
+        UnitsMode::Automatic
+    );
+}
+
+#[test]
+fn a_2_0_file_still_tells_1_9_its_units() {
+    for (mode, legacy) in [
+        (UnitsMode::Automatic, true),
+        (UnitsMode::Imperial, true),
+        (UnitsMode::Metric, false),
+    ] {
+        let mut s = Settings::default();
+        s.set_units_mode(mode);
+        let stored: Value = serde_json::from_str(&s.to_file_text()).unwrap();
+        assert_eq!(stored["units"], mode.key());
+        assert_eq!(stored["imperial_units"], legacy);
+        assert_eq!(from_json(stored).units_mode(), mode);
+    }
+}
+
+#[test]
+fn automatic_readouts_follow_the_country() {
+    let mut s = Settings::default();
+    assert_eq!(s.speed_text(62.137), "62 miles per hour");
+    assert_eq!(s.move_units(UnitsEvent::ScreenAt("CA".into())), None);
+    assert_eq!(s.speed_text(62.137), "100 kilometers per hour");
+    assert_eq!(s.volume_text(10.0), "38 liters");
+    assert_eq!(
+        s.move_units(UnitsEvent::TruckIn("US".into())),
+        Some(crate::units::INTO_MILES_LINE)
+    );
+    assert_eq!(s.volume_text(10.0), "10 gallons");
+    let mut held = imperial();
+    held.move_units(UnitsEvent::TruckIn("CA".into()));
+    assert_eq!(held.speed_text(62.137), "62 miles per hour");
+}
+
+#[test]
+fn set_field_accepts_the_1_9_key_and_an_unknown_mode_falls_back() {
+    let mut s = Settings::default();
+    assert!(s.set_field("imperial_units", &json!(false)));
+    assert_eq!(s.units_mode(), UnitsMode::Metric);
+    assert!(s.set_field("units", &json!("imperial")));
+    assert_eq!(s.units_mode(), UnitsMode::Imperial);
+    assert!(s.set_field("units", &json!("leagues")));
+    assert_eq!(s.units, "automatic");
 }
 
 #[test]
@@ -99,12 +173,21 @@ fn the_struct_carries_the_persisted_fields_in_python_order() {
     // (2026-10-12) and automatic_jake (2026-10-14) were added on the Rust side;
     // lane_centering_assist was retired for 1.9, and the three Mastodon
     // sharing fields on 2026-10-15; visual_display (2026-10-15) and
-    // radio_cab_speakers (2026-10-18), achievement_sort (2026-10-28).
-    assert_eq!(Settings::FIELD_NAMES.len(), 100);
+    // radio_cab_speakers (2026-10-18), achievement_sort (2026-10-28) and
+    // driving_hints (2026-11-08) and crash_report_offer (2026-11-13), and
+    // main_backend (2026-11-17), cloud_resume, and left_bumper_layer
+    // (2026-11-18), the two tilt fields, outside_volume,
+    // road_surface_volume and touch_shared_recogniser (2026-11-22), and
+    // steering_assist_mode and speed_assist_mode (2026-11-22),
+    // touch_tilt_dead_degrees (2026-11-24), and radio_rap_pack (2026-11-30)
+    // and radio_pack_choices and radio_packs_notice_seen (2026-12-01),
+    // driving_physics (2026-12-02), auto_wipers (2026-12-03), and
+    // auto_climate (2026-12-04).
+    assert_eq!(Settings::FIELD_NAMES.len(), 119);
     assert_eq!(Settings::FIELD_NAMES[0], "online_services");
-    assert_eq!(Settings::FIELD_NAMES[82], "settings_layout_notice_from");
+    assert_eq!(Settings::FIELD_NAMES[88], "settings_layout_notice_from");
     let pairs = Settings::default().ordered_values();
-    assert_eq!(pairs.len(), 100);
+    assert_eq!(pairs.len(), 119);
     for ((name, _), field) in pairs.iter().zip(Settings::FIELD_NAMES) {
         assert_eq!(name, field);
     }
@@ -120,7 +203,7 @@ fn the_defaults_match_the_python_dataclass() {
     let s = Settings::default();
     let expected: Value = serde_json::from_str(
         r#"{
-        "online_services": true, "imperial_units": true, "engine_voice": "real",
+        "online_services": true, "units": "automatic", "engine_voice": "real",
         "jake_voice": "real", "acc_following_gap": "normal", "automatic_transmission": true,
         "automatic_jake": true,
         "automatic_direction_changes": "simple", "time_scale": 10.0,
@@ -130,7 +213,9 @@ fn the_defaults_match_the_python_dataclass() {
         "hos_mode": "realistic", "score_display": "Both", "hos_planning_hints": false,
         "lane_keeping": "full", "lane_keeping_rename_notice_left": 0,
         "lane_cue_loudness": "standard", "lane_guide_tone": false,
-        "driving_assistance_preset": "all", "automatic_emergency_braking": true,
+        "driving_assistance_preset": "all",
+        "steering_assist_mode": "full", "speed_assist_mode": "strong",
+        "automatic_emergency_braking": true,
         "lane_departure_warning": true, "stop_and_go_assist": true,
         "descent_speed_control": "interactive",
         "exit_speed_assist": true, "destination_approach_assist": true,
@@ -141,18 +226,20 @@ fn the_defaults_match_the_python_dataclass() {
         "radio_volume": 0.25, "radio_enabled": true,
         "radio_station_id": "route_playlist", "radio_streamer_safe": false,
         "radio_shuffle_playlists": false, "radio_cab_speakers": true,
-        "weather_volume": 0.65, "engine_volume": 0.55, "ui_volume": 0.9,
+        "weather_volume": 0.65, "outside_volume": 0.65, "road_surface_volume": 0.8,
+        "engine_volume": 0.55, "ui_volume": 0.9,
         "duck_audio_for_speech": false, "driving_speech": "standard", "chatter_parks": true,
         "chatter_rivers": true, "chatter_passes": true, "chatter_museums": true,
         "chatter_billboards": true, "place_callouts": "sparse",
         "announce_menu_position": true, "backup_announcements": "every",
-        "sapi_events": true, "event_backend": "SAPI", "braille_only": false,
+        "main_backend": "", "sapi_events": true, "event_backend": "SAPI", "braille_only": false,
         "speech_rate": 0.5, "speech_pitch": 0.5, "speech_volume": 1.0, "speech_voice": "",
         "update_channel": "", "update_mirror_enabled": false,
-        "update_mirror_prefix": "", "skipped_update": "", "discord_presence": true,
+        "update_mirror_prefix": "", "skipped_update": "",
+        "discord_presence": true,
         "online_presence": false, "duty_notifications": false,
         "profile_sharing_consent_version": 0,
-        "profile_sharing_pending_off": false, "cloud_saves": false,
+        "profile_sharing_pending_off": false, "cloud_saves": false, "cloud_resume": false,
         "controller_enabled": true, "menu_accelerator_keys": false, "haptics_enabled": true, "online_offer_seen": false,
         "settings_version": 3, "settings_layout_notice_from": -1,
         "key_bindings": "", "pad_bindings": "", "touch_bindings": "",
@@ -161,18 +248,40 @@ fn the_defaults_match_the_python_dataclass() {
         "touch_still_hold_ms": 500.0, "touch_rotate_degrees": 30.0, "touch_parking_brake_mph": 1.0,
         "steering_guide_inverted": false, "assist_preset_chosen": false,
         "facility_streets": true,
-        "language": "auto", "visual_display": true, "achievement_sort": "earned"
+        "language": "auto", "visual_display": true, "achievement_sort": "earned",
+        "driving_hints": true, "crash_report_offer": true, "left_bumper_layer": false,
+        "touch_tilt_steering": false, "touch_tilt_full_degrees": 30.0,
+        "touch_tilt_dead_degrees": 4.0,
+        "touch_shared_recogniser": false, "radio_rap_pack": "", "radio_pack_choices": "",
+        "radio_packs_notice_seen": false, "driving_physics": "chill",
+        "auto_wipers": true, "auto_climate": true
     }"#,
     )
     .unwrap();
     let Value::Object(expected) = expected else {
         unreachable!()
     };
-    assert_eq!(expected.len(), 100);
+    assert_eq!(expected.len(), 119);
     for (name, value) in s.ordered_values() {
         assert_eq!(Some(&value), expected.get(name), "{name}");
     }
     assert!(!s.lane_keeping_unreadable);
+}
+
+#[test]
+fn outside_and_road_surface_volumes_start_at_the_mix_an_old_file_had() {
+    let old = from_json(json!({"weather_volume": 0.3, "sfx_volume": 0.4}));
+    assert_eq!(old.outside_volume, 0.3);
+    assert_eq!(old.road_surface_volume, 0.4);
+    let chosen = from_json(json!({
+        "weather_volume": 0.3, "sfx_volume": 0.4,
+        "outside_volume": 0.9, "road_surface_volume": 0.1,
+    }));
+    assert_eq!(chosen.outside_volume, 0.9);
+    assert_eq!(chosen.road_surface_volume, 0.1);
+    let fresh = Settings::default();
+    assert_eq!(fresh.outside_volume, fresh.weather_volume);
+    assert_eq!(fresh.road_surface_volume, fresh.sfx_volume);
 }
 
 #[test]
@@ -203,6 +312,17 @@ fn score_display_defaults_loads_old_files_and_round_trips() {
 }
 
 #[test]
+fn driving_hints_default_on_and_round_trip_as_a_boolean() {
+    assert!(Settings::default().driving_hints);
+    let mut quiet = Settings::default();
+    quiet.driving_hints = false;
+    let stored: Value = serde_json::from_str(&quiet.to_file_text()).unwrap();
+    assert_eq!(stored["driving_hints"], false);
+    assert!(!from_json(stored).driving_hints);
+    assert!(from_json(json!({})).driving_hints);
+}
+
+#[test]
 fn facility_streets_default_on_and_round_trip_as_a_boolean() {
     assert!(Settings::default().facility_streets);
     let mut classic = Settings::default();
@@ -217,14 +337,15 @@ fn facility_streets_default_on_and_round_trip_as_a_boolean() {
 fn the_file_text_is_what_json_dump_wrote() {
     let s = Settings::default();
     let text = s.to_file_text();
-    assert!(text.starts_with("{\n  \"online_services\": true,\n  \"imperial_units\": true,\n"));
+    assert!(text.starts_with("{\n  \"online_services\": true,\n  \"units\": \"automatic\",\n"));
     assert!(text.ends_with(
         "  \"pad_bindings\": \"\",\n  \"touch_bindings\": \"\",\n  \"touch_haptics\": true,\n  \"touch_practice_offered\": false,\n  \
          \"touch_flick_points\": 30.0,\n  \"touch_flick_ms\": 150.0,\n  \
          \"touch_deep_swipe_factor\": 3.0,\n  \"touch_still_hold_ms\": 500.0,\n  \
          \"touch_rotate_degrees\": 30.0,\n  \"touch_parking_brake_mph\": 1.0,\n  \
          \"steering_guide_inverted\": false,\n  \"assist_preset_chosen\": false,\n  \"facility_streets\": true,\n  \"language\": \"auto\",\n  \
-         \"visual_display\": true,\n  \"achievement_sort\": \"earned\",\n  \"steering_assist\": \"off\"\n}"
+         \"visual_display\": true,\n  \"achievement_sort\": \"earned\",\n  \"driving_hints\": true,\n  \
+         \"crash_report_offer\": true,\n  \"left_bumper_layer\": false,\n  \"touch_tilt_steering\": false,\n  \"touch_tilt_full_degrees\": 30.0,\n  \"touch_tilt_dead_degrees\": 4.0,\n  \"touch_shared_recogniser\": false,\n  \"radio_rap_pack\": \"\",\n  \"radio_pack_choices\": \"\",\n  \"radio_packs_notice_seen\": false,\n  \"driving_physics\": \"chill\",\n  \"auto_wipers\": true,\n  \"auto_climate\": true,\n  \"steering_assist\": \"off\",\n  \"imperial_units\": true\n}"
     ));
     assert!(text.contains("\n  \"time_scale\": 10.0,\n"));
     assert!(text.contains("\n  \"radio_volume\": 0.25,\n"));
@@ -281,7 +402,7 @@ fn unknown_keys_are_ignored_and_wrong_shapes_take_the_python_fallbacks() {
         "controller_enabled": 1,
         "cloud_saves": "true",
     }));
-    assert!(!s.imperial_units); // truthiness of 0
+    assert_eq!(s.units_mode(), UnitsMode::Metric); // truthiness of 0
     assert!(s.online_services); // truthiness of "yes"
     assert_eq!(s.engine_voice, "real");
     assert_eq!(s.hos_mode, "realistic");
@@ -369,9 +490,9 @@ fn settings_layout_notice_keeps_the_oldest_owed_version() {
 #[test]
 fn set_field_and_field_value_round_trip_by_name() {
     let mut s = Settings::default();
-    assert!(s.set_field("imperial_units", &json!(false)));
-    assert!(!s.imperial_units);
-    assert_eq!(s.field_value("imperial_units"), Some(json!(false)));
+    assert!(s.set_field("units", &json!("metric")));
+    assert_eq!(s.units_mode(), UnitsMode::Metric);
+    assert_eq!(s.field_value("units"), Some(json!("metric")));
     assert!(!s.set_field("speech_verbosity", &json!(0)));
     assert_eq!(s.field_value("speech_verbosity"), None);
 }
@@ -389,6 +510,9 @@ fn test_invalid_automatic_direction_setting_falls_back_to_simple() {
 #[test]
 fn test_invalid_jake_voice_setting_falls_back_to_real() {
     with_data_dir(|_| {
+        assert_eq!(Settings::default().jake_voice, "real");
+        write_settings_file(r#"{"jake_voice": "classic"}"#);
+        assert_eq!(Settings::load().jake_voice, "real");
         write_settings_file(r#"{"jake_voice": "mystery"}"#);
         assert_eq!(Settings::load().jake_voice, "real");
     });
@@ -866,14 +990,11 @@ fn test_the_cruise_dial_answers_with_the_number_alone_at_quiet() {
     // between them -- so at quiet the figure is the whole message (owner,
     // 2026-08-17).
     use crate::speech_text::SpokenMessage;
-    let line = SpokenMessage::with_terse("Adaptive cruise 62 miles per hour.", "62.");
+    let line = SpokenMessage::with_terse("Cruise 62 miles per hour.", "62.");
     for rung in ["coaching", "standard"] {
         let mut s = Settings::default();
         s.driving_speech = rung.to_string();
-        assert_eq!(
-            line.render(s.renders_terse()),
-            "Adaptive cruise 62 miles per hour."
-        );
+        assert_eq!(line.render(s.renders_terse()), "Cruise 62 miles per hour.");
     }
     for rung in ["quiet", "urgent_only"] {
         let mut s = Settings::default();
@@ -947,7 +1068,7 @@ fn speed_value_short_distance_and_gap_follow_the_unit() {
 fn test_settings_roundtrip() {
     with_data_dir(|_| {
         let mut s = Settings::default();
-        s.imperial_units = false;
+        s.set_units_mode(UnitsMode::Metric);
         s.music_volume = 0.3;
         s.radio_volume = 0.2;
         s.radio_enabled = false;
@@ -959,7 +1080,7 @@ fn test_settings_roundtrip() {
         s.sapi_events = false;
         s.save().unwrap();
         let loaded = Settings::load();
-        assert!(!loaded.imperial_units);
+        assert_eq!(loaded.units_mode(), UnitsMode::Metric);
         assert_eq!(loaded.music_volume, 0.3);
         assert_eq!(loaded.radio_volume, 0.2);
         assert!(!loaded.radio_enabled);
@@ -1088,7 +1209,7 @@ fn test_settings_survive_corrupt_file() {
         s.save().unwrap();
         std::fs::write(Settings::path(), "{not json").unwrap();
         let loaded = Settings::load();
-        assert!(loaded.imperial_units); // defaults
+        assert_eq!(loaded.units_mode(), UnitsMode::Automatic); // defaults
     });
 }
 
@@ -1096,7 +1217,7 @@ fn test_settings_survive_corrupt_file() {
 fn test_unit_formatting() {
     let mut s = Settings::default();
     assert!(s.speed_text(60.0).contains("miles per hour"));
-    s.imperial_units = false;
+    s.set_units_mode(UnitsMode::Metric);
     assert_eq!(s.speed_text(60.0), "97 kilometers per hour");
 }
 
@@ -1183,6 +1304,38 @@ fn test_one_alpha_day_village_bool_migrates() {
         assert_eq!(Settings::load().place_callouts, "sparse");
         write_settings_file(r#"{"chatter_villages": false, "place_callouts": "all"}"#);
         assert_eq!(Settings::load().place_callouts, "all");
+    });
+}
+
+#[test]
+fn test_main_backend_round_trips_and_junk_is_automatic() {
+    // The player's main voice choice. A missing key is automatic, a name is
+    // kept even when this machine lacks it, and a non-string is automatic.
+    with_data_dir(|_| {
+        write_settings_file(r#"{}"#);
+        assert_eq!(Settings::load().main_backend, "");
+        write_settings_file(r#"{"main_backend": "Genny"}"#);
+        assert_eq!(Settings::load().main_backend, "Genny");
+        write_settings_file(r#"{"main_backend": "JAWS"}"#);
+        let mut s = Settings::load();
+        assert_eq!(s.main_backend, "JAWS");
+        s.main_backend = "OneCore".to_string();
+        s.save().unwrap();
+        assert_eq!(Settings::load().main_backend, "OneCore");
+        write_settings_file(r#"{"main_backend": 3}"#);
+        assert_eq!(Settings::load().main_backend, "");
+    });
+}
+
+#[test]
+fn test_left_bumper_layer_round_trips_and_defaults_to_the_right_bumper() {
+    with_data_dir(|_| {
+        write_settings_file(r#"{}"#);
+        assert!(!Settings::load().left_bumper_layer);
+        let mut s = Settings::load();
+        s.left_bumper_layer = true;
+        s.save().unwrap();
+        assert!(Settings::load().left_bumper_layer);
     });
 }
 
@@ -1376,7 +1529,7 @@ fn test_chains_fold_into_the_existing_assists_with_no_new_setting() {
         .expect("a preset field");
     for (preset, want) in [("realistic", false), ("balanced", true), ("all", true)] {
         let values = driving_assist_preset(preset).expect("a preset");
-        assert_eq!(values.len(), 9);
+        assert_eq!(values.len(), 11);
         assert_eq!(values[field], Flag(want), "{preset}");
     }
     // Stop planning owns the no-chains reminder, outside the presets.
@@ -1387,17 +1540,21 @@ fn test_chains_fold_into_the_existing_assists_with_no_new_setting() {
         assert_eq!(settings.refresh_driving_assistance_preset(), preset);
     }
     assert_eq!(SETTINGS_VERSION, 3);
-    assert_eq!(DRIVING_ASSIST_FIELDS.len(), 9);
+    assert_eq!(DRIVING_ASSIST_FIELDS.len(), 11);
 }
 
 #[test]
 fn a_co_driver_drives_on_every_assist_and_the_file_keeps_the_players() {
     let mut s = Settings::default();
     s.apply_driving_assistance_preset("realistic");
+    assert!(!s.auto_wipers);
+    assert!(!s.auto_climate);
     let before = s.to_file_text();
     s.hand_assists_to_co_driver();
     assert!(s.lane_is_automated());
-    assert!(s.curve_speed_assist && s.destination_approach_assist);
+    assert!(
+        s.curve_speed_assist && s.destination_approach_assist && s.auto_wipers && s.auto_climate
+    );
     // Saving while the co-driver drives writes the player's own choice.
     assert_eq!(s.to_file_text(), before);
     // A second handover does not stash the co-driver's values over the
@@ -1405,6 +1562,8 @@ fn a_co_driver_drives_on_every_assist_and_the_file_keeps_the_players() {
     s.hand_assists_to_co_driver();
     s.take_assists_back();
     assert_eq!(s.lane_keeping, "off");
+    assert!(!s.auto_wipers);
+    assert!(!s.auto_climate);
     assert_eq!(s.driving_assistance_preset, "realistic");
     assert_eq!(s.to_file_text(), before);
     s.take_assists_back();
@@ -1424,4 +1583,208 @@ fn an_assist_changed_during_the_co_drivers_shift_keeps_the_change() {
     assert_eq!(s.lane_keeping, "partial", "the player's change stands");
     assert_eq!(s.automatic_emergency_braking, own_aeb);
     assert!(!s.destination_approach_assist, "untouched fields come back");
+    assert!(!s.auto_wipers, "untouched auto_wipers comes back");
+    assert!(!s.auto_climate, "untouched auto_climate comes back");
+}
+
+#[test]
+fn driving_physics_defaults_to_chill_and_migrates_cleanly() {
+    assert_eq!(Settings::default().driving_physics, "chill");
+    assert_eq!(
+        Settings::default().physics_mode(),
+        DrivingPhysicsMode::Chill
+    );
+    assert_eq!(
+        from_json(json!({})).physics_mode(),
+        DrivingPhysicsMode::Chill
+    );
+    assert_eq!(
+        from_json(json!({"driving_physics": "realistic"})).physics_mode(),
+        DrivingPhysicsMode::Realistic
+    );
+    assert_eq!(
+        from_json(json!({"driving_physics": "bogus"})).driving_physics,
+        "chill"
+    );
+
+    let mut s = Settings::default();
+    s.set_physics_mode(DrivingPhysicsMode::Realistic);
+    let stored: Value = serde_json::from_str(&s.to_file_text()).unwrap();
+    assert_eq!(stored["driving_physics"], "realistic");
+    assert_eq!(
+        from_json(stored).physics_mode(),
+        DrivingPhysicsMode::Realistic
+    );
+    assert_eq!(
+        DrivingPhysicsMode::Chill.next(1),
+        DrivingPhysicsMode::Realistic
+    );
+    assert_eq!(
+        DrivingPhysicsMode::Realistic.next(1),
+        DrivingPhysicsMode::Chill
+    );
+}
+
+#[test]
+fn auto_wipers_follows_presets_and_migrates_older_saves_without_flipping_to_custom() {
+    let mut s = Settings::default();
+    assert!(
+        s.auto_wipers,
+        "fresh install on all preset has auto_wipers on"
+    );
+    assert!(s.apply_driving_assistance_preset("balanced"));
+    assert!(!s.auto_wipers);
+    assert!(s.apply_driving_assistance_preset("realistic"));
+    assert!(!s.auto_wipers);
+    assert!(s.apply_driving_assistance_preset("all"));
+    assert!(s.auto_wipers);
+
+    let legacy_all = from_json(json!({
+        "driving_assistance_preset": "all",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "interactive",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "lane_keeping": "full"
+    }));
+    assert!(legacy_all.auto_wipers);
+    assert_eq!(legacy_all.driving_assistance_preset, "all");
+
+    let legacy_balanced = from_json(json!({
+        "driving_assistance_preset": "balanced",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "balanced",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "lane_keeping": "partial"
+    }));
+    assert!(!legacy_balanced.auto_wipers);
+    assert_eq!(legacy_balanced.driving_assistance_preset, "balanced");
+
+    let legacy_realistic = from_json(json!({
+        "driving_assistance_preset": "realistic",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "realistic",
+        "exit_speed_assist": true,
+        "destination_approach_assist": false,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "lane_keeping": "off"
+    }));
+    assert!(!legacy_realistic.auto_wipers);
+    assert_eq!(legacy_realistic.driving_assistance_preset, "realistic");
+
+    let pre_preset = from_json(json!({"steering_assist": "off"}));
+    assert!(!pre_preset.auto_wipers);
+
+    // Explicit saved value wins even if preset says otherwise.
+    let explicit = from_json(json!({
+        "driving_assistance_preset": "all",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "interactive",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "auto_wipers": false,
+        "lane_keeping": "full"
+    }));
+    assert!(!explicit.auto_wipers);
+    assert_eq!(explicit.driving_assistance_preset, "custom");
+}
+
+#[test]
+fn auto_climate_follows_presets_and_migrates_older_saves_without_flipping_to_custom() {
+    let mut s = Settings::default();
+    assert!(
+        s.auto_climate,
+        "fresh install on all preset has auto_climate on"
+    );
+    assert!(s.apply_driving_assistance_preset("balanced"));
+    assert!(!s.auto_climate);
+    assert!(s.apply_driving_assistance_preset("realistic"));
+    assert!(!s.auto_climate);
+    assert!(s.apply_driving_assistance_preset("all"));
+    assert!(s.auto_climate);
+
+    let legacy_all = from_json(json!({
+        "driving_assistance_preset": "all",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "interactive",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "auto_wipers": true,
+        "lane_keeping": "full"
+    }));
+    assert!(legacy_all.auto_climate);
+    assert_eq!(legacy_all.driving_assistance_preset, "all");
+
+    let legacy_balanced = from_json(json!({
+        "driving_assistance_preset": "balanced",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "balanced",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "auto_wipers": false,
+        "lane_keeping": "partial"
+    }));
+    assert!(!legacy_balanced.auto_climate);
+    assert_eq!(legacy_balanced.driving_assistance_preset, "balanced");
+
+    let legacy_realistic = from_json(json!({
+        "driving_assistance_preset": "realistic",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "realistic",
+        "exit_speed_assist": true,
+        "destination_approach_assist": false,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "auto_wipers": false,
+        "lane_keeping": "off"
+    }));
+    assert!(!legacy_realistic.auto_climate);
+    assert_eq!(legacy_realistic.driving_assistance_preset, "realistic");
+
+    let pre_preset = from_json(json!({"steering_assist": "off"}));
+    assert!(!pre_preset.auto_climate);
+
+    // Explicit saved value wins even if preset says otherwise.
+    let explicit = from_json(json!({
+        "driving_assistance_preset": "all",
+        "automatic_emergency_braking": true,
+        "lane_departure_warning": true,
+        "stop_and_go_assist": true,
+        "descent_speed_control": "interactive",
+        "exit_speed_assist": true,
+        "destination_approach_assist": true,
+        "curve_speed_assist": true,
+        "route_transition_assist": true,
+        "auto_wipers": true,
+        "auto_climate": false,
+        "lane_keeping": "full"
+    }));
+    assert!(!explicit.auto_climate);
+    assert_eq!(explicit.driving_assistance_preset, "custom");
 }

@@ -13,7 +13,7 @@ use std::time::Instant;
 use osmpbf::{BlobDecode, BlobReader, PrimitiveBlock};
 use rayon::iter::{ParallelBridge, ParallelIterator};
 
-use super::bake::way_limit_in;
+use super::bake::way_reading_in;
 use super::geo::OsmWay;
 use crate::util::Result;
 
@@ -30,6 +30,7 @@ struct RawWay {
     hgv: bool,
     ca_mph: Option<f64>,
     ca_hgv: bool,
+    ca_kmh: Option<i64>,
 }
 
 const CANADIAN_REF_CODES: &[&str] = &[
@@ -92,16 +93,25 @@ fn ways_of(block: &PrimitiveBlock) -> Vec<RawWay> {
             if !highway.is_some_and(|h| WAY_CLASSES.contains(&h)) {
                 continue;
             }
-            if maxspeed.is_none() && maxspeed_hgv.is_none() {
+            // An unposted motorway that carries an Interstate number stays in,
+            // with no limit: the bake reads no number off it, but its being
+            // there is what tells a frontage road from a town street.
+            let interstate_motorway = highway == Some("motorway")
+                && route_ref.split(';').any(|r| {
+                    let r = r.trim().to_uppercase();
+                    r.starts_with("I ") || r.starts_with("I-")
+                });
+            if maxspeed.is_none() && maxspeed_hgv.is_none() && !interstate_motorway {
                 continue;
             }
             let hint = bare_unit_is_kmh(maxspeed_type, &route_ref);
-            let read = |kmh: bool| match way_limit_in(maxspeed, maxspeed_hgv, hint.unwrap_or(kmh)) {
-                Some((mph, hgv)) => (Some(mph), hgv),
-                None => (None, false),
+            let read = |kmh: bool| match way_reading_in(maxspeed, maxspeed_hgv, hint.unwrap_or(kmh))
+            {
+                Some((mph, hgv, sign_kmh)) => (Some(mph), hgv, sign_kmh),
+                None => (None, false, None),
             };
-            let (mph, hgv) = read(false);
-            let (ca_mph, ca_hgv) = read(true);
+            let (mph, hgv, _) = read(false);
+            let (ca_mph, ca_hgv, ca_kmh) = read(true);
             out.push(RawWay {
                 id: way.id(),
                 refs: way.refs().collect(),
@@ -110,6 +120,7 @@ fn ways_of(block: &PrimitiveBlock) -> Vec<RawWay> {
                 hgv,
                 ca_mph,
                 ca_hgv,
+                ca_kmh,
             });
         }
     }
@@ -134,7 +145,7 @@ fn nodes_of(block: &PrimitiveBlock, wanted: &[i64]) -> Vec<(i64, f64, f64)> {
 }
 
 /// Run `f` over every data block of `path` in parallel and gather the results.
-fn each_block<T: Send>(
+pub(crate) fn each_block<T: Send>(
     path: &Path,
     f: impl Fn(&PrimitiveBlock) -> Vec<T> + Sync + Send,
 ) -> Result<Vec<T>> {
@@ -223,6 +234,7 @@ pub fn read_ways(paths: &[impl AsRef<Path>]) -> Result<Vec<OsmWay>> {
                 hgv: way.hgv,
                 ca_mph: way.ca_mph,
                 ca_hgv: way.ca_hgv,
+                ca_kmh: way.ca_kmh,
                 coords,
             });
         }

@@ -2,19 +2,28 @@
 //! that mirrors them (`SettingsCategoryState.build_items`, `_adjust`,
 //! `_speech_control_specs`, `_driving_assist_specs` in `main_menu.py`).
 
+mod controls;
+pub(super) use controls::{row_key, ControlsHardware};
+mod dynamic;
+mod radio_stations;
+mod touch_help;
+mod voice_groups;
+
 use std::rc::Rc;
 
 use ff_core::pyfmt::round_py_int;
 use ff_core::settings::Settings;
+use ff_core::units::UnitsMode;
 
 use super::settings::{Adjust, SettingsCategoryState};
 use super::settings_actions::{
     acc_gap_label, assist_preset_label, backup_announcements_label, cue_loudness_label,
-    descent_level_label, event_voice_label, hos_label, lane_keeping_label, language_label,
+    descent_level_label, driving_physics_label, hos_label, lane_keeping_label, language_label,
     output_label, pace_label, score_display_label, update_channel,
 };
-use super::shortcuts::{ShortcutDevice, ShortcutsState};
-use super::touch_gestures::TouchGesturesState;
+use super::speech_voices::{
+    event_voice_help, event_voice_label, main_voice_label, speech_voice_label,
+};
 use crate::app::GameContext;
 use crate::states::base::{Label, Menu, MenuItem};
 use crate::states::main_menu_help::render_help_line;
@@ -55,21 +64,42 @@ fn dyn_label(f: impl Fn(&Settings) -> String + 'static) -> Label<SettingsCategor
     Label::dynamic(move |_s, ctx| f(&ctx.settings))
 }
 
-/// The Controller row: the setting, and while it is on, the pad the game
-/// is listening to, so a player can tell whether their controller was found.
-fn controller_label(ctx: &GameContext) -> String {
-    if !ctx.settings.controller_enabled {
-        return "Controller: disabled".to_string();
-    }
-    if ctx.controller.connected() {
-        format!("Controller: enabled, {} connected", ctx.controller.name())
-    } else {
-        "Controller: enabled, none connected".to_string()
-    }
-}
-
 fn adjust(f: impl Fn(&mut SettingsCategoryState, &mut GameContext, i64) + 'static) -> Adjust {
     Rc::new(f)
+}
+
+/// Help for the streamer-safe row. Phones have no personal playlists, and
+/// tune by gesture rather than with station keys
+/// ([`STREAMER_SAFE_HELP_PHONE`]).
+const STREAMER_SAFE_HELP: &str = "Off plays the full dial, including real public streams and \
+     personal playlists. On keeps the radio to built-in safe \
+     stations, for streaming or recording. With Music source set to \
+     Synthesized, On keeps the radio on the Roadhouse and station \
+     keys do nothing.";
+const STREAMER_SAFE_HELP_PHONE: &str =
+    "Off plays the full dial, including real public streams. On \
+     keeps the radio to built-in safe stations, for streaming or recording. With Music source \
+     set to Synthesized, On keeps the radio on the Roadhouse and tuning does nothing.";
+
+const DRIVING_HINTS_HELP: &str = "On, driving lines name the key for the next step, like \
+     Press X to signal for the exit. Off, they leave the key \
+     out. Driving school always names it.";
+
+const CHATTER_HELP: &str = "Extra callouts between directions: parks, rivers, mountain \
+     passes, museums and billboards. Right arrow turns all \
+     on, Left arrow all off, and the switches below pick each \
+     kind. Safety and navigation are never affected. Town \
+     names are the Place callouts row below.";
+
+/// The touch help of a Speech row whose help names keys.
+fn speech_touch_help(help: &str) -> Option<&'static str> {
+    if help == DRIVING_HINTS_HELP {
+        Some(touch_help::DRIVING_HINTS)
+    } else if help == CHATTER_HELP {
+        Some(touch_help::CHATTER)
+    } else {
+        None
+    }
 }
 
 /// A settings row. Its help may name a control as `{{id}}`, read in the
@@ -110,26 +140,12 @@ fn steering_lean_text(s: &Settings) -> String {
     format!("{what} {way} where the wheel should go, so steer {way} it")
 }
 
-/// Only the iPhone and iPad game has a touch surface to bind.
-fn touch_gestures_row() -> Row {
-    MenuItem::new(
-        "Touch gestures",
-        |_s: &mut SettingsCategoryState, ctx: &mut GameContext| {
-            ctx.push_state(TouchGesturesState::new())
-        },
-    )
-    .help(
-        "Choose which driving command each touch gesture runs, including a second \
-         finger while holding gas or brake.",
-    )
-}
-
 fn back_row() -> Row {
     MenuItem::new("Back", |s: &mut SettingsCategoryState, ctx| s.go_back(ctx))
 }
 
 /// `(field, label, help)` for each driving assist row.
-pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 12] = [
+pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 14] = [
     (
         "automatic_emergency_braking",
         "Automatic emergency braking",
@@ -143,32 +159,42 @@ pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 12] = [
     (
         "stop_and_go_assist",
         "Stop-and-go assistance",
-        "Adaptive cruise slows behind traffic and resumes when it is safe.",
+        "Cruise slows behind traffic and resumes when it is safe.",
     ),
     (
         "descent_speed_control",
         "Descent speed control",
-        "With adaptive cruise on, holds a steep downhill grade at the speed your truck can take it at with its load, on the engine brake and short brake applications. Balanced and Interactive capture a lower target when you brake. Interactive also caps every descent at 55 miles per hour and intervenes harder.",
+        "With cruise on, holds a steep downhill grade at the speed your truck and load can take. It uses the engine brake and short brake applications. On Standard and Strong, braking sets a new, lower speed to hold. Strong also caps every descent at 55 miles per hour and steps in sooner.",
     ),
     (
         "exit_speed_assist",
         "Exit speed assistance",
-        "For a signaled exit: slows a truck too fast for the gore, keeps the approach within 10 miles per hour of road speed, and brakes in the exit lane to the exit speed. You still take the exit.",
+        "After you signal for an exit, it slows the truck if it is too fast to reach the exit lane. It keeps the approach within 10 miles per hour of road speed and brakes in the exit lane to the exit speed. You still take the exit.",
     ),
     (
         "destination_approach_assist",
         "Facility stopping assistance",
-        "On the final approach, after any exit, it works the throttle and brakes: up to 12 miles per hour through the facility lane, creeping the last 200 feet, then stopping at pickup and delivery facilities, rest stops, and required weigh stations. It never chooses an exit, enters a yard, or docks. In a chain-law area it stops to put snow chains on and take them off, and it may spend on-duty minutes on chains: about 30 to chain up, 10 to take them off. It never buys chains. Realistic leaves it off; Balanced and All assists turn it on.",
+        "On the last stretch to a facility, rest stop or open weigh station, it works the throttle and brakes: up to 12 miles per hour, a slow creep for the last 200 feet, then a stop. It never picks an exit, enters a yard or docks. In a chain-law area it also stops to put chains on, about 30 minutes on duty, and to take them off, about 10. It never buys chains. Realistic leaves it off. Balanced and All assists turn it on.",
     ),
     (
         "curve_speed_assist",
         "Curve assistance",
-        "Takes mapped bends for you: slows to the advised speed on the service brakes, never the engine brake, and holds the wheel through the bend and through street corners. On a real downgrade it does raise the jake. While it steers, the engine leans only when you drift. Lane keeping is a separate setting and holds you between the lines the rest of the time.",
+        "Takes mapped bends and street corners for you. It slows to the advised speed on the service brakes, adding the engine brake only on a steep downgrade, and steers through. While it steers, the engine sound moves to one side only when you drift. Lane keeping is a separate setting and keeps you between the lines the rest of the time.",
     ),
     (
         "route_transition_assist",
-        "Route-transition assistance",
-        "Speed and lane help at confirmed route transitions.",
+        "Ramp assistance",
+        "On an exit ramp, holds the truck to the ramp's speed and stops it for the light, stop sign, yield or roundabout at the end.",
+    ),
+    (
+        "auto_wipers",
+        "Automatic wipers",
+        "Matches wiper speed to rain and snow and turns wipers off when dry. On in All assists, off in Balanced and Realistic.",
+    ),
+    (
+        "auto_climate",
+        "Automatic climate",
+        "Engages heat and fan speed to clear and prevent windshield frost and fog. On in All assists, off in Balanced and Realistic.",
     ),
     // The speed keeper is an input-accessibility aid, not a driving
     // assist -- it lives in Gameplay, Controls, and there is exactly one
@@ -177,12 +203,12 @@ pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 12] = [
     (
         "pedal_latch",
         "Latching brake",
-        "Tap the brake, then press again and hold half a second: a click and a spoken confirmation latch it hands-free. One press of {{brake}} releases it; the accelerator releases it instantly. The throttle key never latches. Presets never change this.",
+        "Tap the brake, then press it again and hold half a second. A click means the brake now holds by itself. One press of {{brake}} releases it, and so does the accelerator. The throttle key never latches. Presets never change this.",
     ),
     (
         "predictive_cruise",
         "Predictive cruise",
-        "Cruise reads the road a mile and a half ahead: a little extra speed before a climb, easing at a crest, no speed added before a descent. It says what it is doing once per hill. Presets never change this.",
+        "Cruise reads the road a mile and a half ahead: a little extra speed before a climb, easing at a crest, no speed added before a descent. Presets never change this.",
     ),
     (
         "curve_callouts",
@@ -195,8 +221,8 @@ pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 12] = [
     // input-accessibility aids above it, presets never touch it.
     (
         "speed_keeper",
-        "Speed keeper",
-        "In low-speed zones, like facility roads, gates, and construction zones, {{cruise}} holds your current speed, then hands back to adaptive cruise on open roads. It eases off early for the next turn or the next lower limit. Braking cancels the session. Presets never change this.",
+        "Low-speed cruise",
+        "In low-speed zones, like facility roads, gates, and construction zones, {{cruise}} holds your current speed, then hands back to normal cruise on open roads. It eases off early for the next turn or the next lower limit. Braking cancels it. Presets never change this.",
     ),
 ];
 
@@ -210,6 +236,8 @@ pub(super) fn assist_flag(s: &Settings, field: &str) -> bool {
         "destination_approach_assist" => s.destination_approach_assist,
         "curve_speed_assist" => s.curve_speed_assist,
         "route_transition_assist" => s.route_transition_assist,
+        "auto_wipers" => s.auto_wipers,
+        "auto_climate" => s.auto_climate,
         "predictive_cruise" => s.predictive_cruise,
         "curve_callouts" => s.curve_callouts,
         "speed_keeper" => s.speed_keeper,
@@ -244,7 +272,7 @@ impl SettingsCategoryState {
             SpeechSpec {
                 label: dyn_label(|s| format!("Score display: {}", score_display_label(s))),
                 action: adjust(|s, ctx, d| s.cycle_score_display(ctx, d)),
-                help: "Choose whether reputation and dispatch trust read both their descriptive band and score, only the score, or only the description. A trust score is spoken only when service sets its band.",
+                help: "Choose whether reputation and dispatch trust read both their descriptive band and score, only the score, or only the description. Dispatch trust gives the reputation number only when reputation is what sets it. When debt, your CDL or your record sets it, you hear the reason instead.",
             },
             SpeechSpec {
                 label: dyn_label(|s| {
@@ -256,20 +284,21 @@ impl SettingsCategoryState {
                        driving tip once per leg. Quiet speaks short \
                        confirmations, lane openings, and status updates, but \
                        not the traffic around you or tips. Urgent only keeps \
-                       safety warnings and directions requiring action. What \
-                       a setting leaves out makes no sound and stays out of \
-                       the event buffer. Readout keys always answer. \
+                       safety warnings and directions requiring action. Lines \
+                       a setting leaves out make no sound and do not appear \
+                       in message review. Readout keys always answer. \
                        Billboards, place names, and \
                        landmarks have their own switches below.",
             },
             SpeechSpec {
+                label: dyn_label(|s| format!("Driving hints: {}", on_off(s.driving_hints))),
+                action: adjust(|s, ctx, d| s.toggle_driving_hints(ctx, d)),
+                help: DRIVING_HINTS_HELP,
+            },
+            SpeechSpec {
                 label: dyn_label(|s| format!("Roadside chatter: {}", s.chatter_summary())),
                 action: adjust(|s, ctx, d| s.set_all_chatter(ctx, d)),
-                help: "Color between navigation cues: parks, rivers, mountain \
-                       passes, museums, and billboards. Right arrow turns all \
-                       on, Left arrow all off; the switches below pick each \
-                       kind. Safety and navigation are never affected. Town \
-                       names are the Place callouts row below.",
+                help: CHATTER_HELP,
             },
             SpeechSpec {
                 label: dyn_label(|s| {
@@ -281,10 +310,10 @@ impl SettingsCategoryState {
             },
             SpeechSpec {
                 label: dyn_label(|s| {
-                    format!("Speak river crossings: {}", on_off(s.chatter_rivers))
+                    format!("Speak rivers and bridges: {}", on_off(s.chatter_rivers))
                 }),
                 action: adjust(|s, ctx, _d| s.toggle_chatter(ctx, "chatter_rivers")),
-                help: "Callouts crossing a named river.",
+                help: "Callouts crossing a named river or a big bridge.",
             },
             SpeechSpec {
                 label: dyn_label(|s| {
@@ -316,7 +345,7 @@ impl SettingsCategoryState {
                 help: "Place names along the road. Sparse speaks only the town \
                        names that explain a speed limit change, like Entering \
                        Strawberry before its 35. All adds the towns the route \
-                       passes. Off silences place names; speed limits are never \
+                       passes. Off silences place names. Speed limits are never \
                        affected.",
             },
             SpeechSpec {
@@ -344,34 +373,49 @@ impl SettingsCategoryState {
                        starts. Never keeps it quiet. Backups keep going either \
                        way, and a refused backup is always spoken.",
             },
-            SpeechSpec {
-                label: dyn_label(|s| format!("Driving event voice: {}", event_voice_label(s))),
-                action: adjust(|s, ctx, d| s.cycle_event_voice(ctx, d)),
-                help: if cfg!(target_os = "ios") {
-                    "Road events through the main voice or a separate system \
-                     voice that VoiceOver cannot cut off. The rate, pitch, \
-                     volume, and voice rows below appear only when the voice \
-                     supports them; with VoiceOver running, set those in \
-                     VoiceOver."
-                } else {
-                    "Road events through the main voice or a separate SAPI or \
-                     OneCore voice a screen reader cannot cut off. The rate, \
-                     pitch, volume, and voice rows below appear only when the \
-                     voice supports them; with a screen reader running, set \
-                     those in the screen reader."
-                },
-            },
         ];
-        // Braille only needs NVDA or JAWS, which iPhone and iPad do not have.
-        if !cfg!(target_os = "ios") {
+        // Android always speaks through its text to speech voice: the game's
+        // gestures need TalkBack paused, and a paused TalkBack says nothing,
+        // so there is no other main voice to offer.
+        if !cfg!(target_os = "android") {
+            specs.push(SpeechSpec {
+                label: Label::dynamic(|_s, ctx| {
+                    let options = ctx.speech.main_backend_options();
+                    format!(
+                        "Main voice: {}",
+                        main_voice_label(&ctx.settings.main_backend, &options)
+                    )
+                }),
+                action: adjust(|s, ctx, d| s.cycle_main_voice(ctx, d)),
+                help: "The voice that reads menus and readouts. Automatic uses \
+                       your screen reader when one is running, and a system \
+                       voice when none is. A screen reader is listed only while \
+                       it is running.",
+            });
+        }
+        specs.push(SpeechSpec {
+            label: Label::dynamic(|_s, ctx| {
+                let main_name = ctx.speech.backend_name();
+                let options = ctx.speech.event_backend_options();
+                format!(
+                    "Driving event voice: {}",
+                    event_voice_label(&ctx.settings, &main_name, &options)
+                )
+            }),
+            action: adjust(|s, ctx, d| s.cycle_event_voice(ctx, d)),
+            help: event_voice_help(),
+        });
+        // Braille only needs NVDA or JAWS, which phones and tablets do not
+        // have.
+        if !crate::device::phone() {
             specs.push(SpeechSpec {
                 label: dyn_label(|s| format!("Output: {}", output_label(s))),
                 action: adjust(|s, ctx, d| s.toggle_braille_only(ctx, d)),
                 help: "Speech and braille speaks every line and, with NVDA or JAWS, \
                        shows it on your braille display too. Braille only puts \
                        every line on the display and speaks nothing: menus, \
-                       readouts, and road events alike. It needs NVDA or JAWS; \
-                       with any other voice the game keeps speaking and says so.",
+                       readouts, and road events alike. Braille only needs NVDA or \
+                       JAWS. With any other voice, the game keeps speaking.",
             });
         }
         if speech.backend_name().eq_ignore_ascii_case("jaws") {
@@ -413,14 +457,16 @@ impl SettingsCategoryState {
                 help: "Loudness of the game's voice, separate from sound volume.",
             });
         }
-        if !speech.voice_names().is_empty() {
+        let voices = speech.voice_names();
+        // Android lists every engine's voices; there they are browsed by
+        // engine and language first.
+        if cfg!(target_os = "android") && voice_groups::grouped(&voices) {
+            specs.extend(voice_groups::specs());
+        } else if !voices.is_empty() {
             specs.push(SpeechSpec {
-                label: dyn_label(|s| {
-                    let voice = if s.speech_voice.is_empty() {
-                        "default"
-                    } else {
-                        s.speech_voice.as_str()
-                    };
+                label: Label::dynamic(|_s, ctx| {
+                    let voices = ctx.speech.voice_names();
+                    let voice = speech_voice_label(&ctx.settings.speech_voice, &voices);
                     format!("Speech voice: {voice}")
                 }),
                 action: adjust(|s, ctx, d| s.cycle_voice(ctx, d)),
@@ -443,6 +489,7 @@ impl SettingsCategoryState {
                 .collect(),
             "difficulty" => vec![
                 adjust(|s, ctx, d| s.cycle_pace(ctx, d)),
+                adjust(|s, ctx, d| s.cycle_driving_physics(ctx, d)),
                 adjust(|s, ctx, d| s.cycle_hos(ctx, d)),
                 adjust(|s, ctx, d| s.toggle_hos_planning_hints(ctx, d)),
             ],
@@ -454,18 +501,18 @@ impl SettingsCategoryState {
                 adjust(|s, ctx, d| s.toggle_live_weather_calendar(ctx, d)),
                 adjust(|s, ctx, d| s.toggle_facility_streets(ctx, d)),
             ],
-            "controls" => vec![
-                adjust(|s, ctx, d| s.toggle_units(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_transmission(ctx, d)),
-                adjust(|s, ctx, d| s.cycle_automatic_direction_changes(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_controller(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_haptics(ctx, d)),
-                #[cfg(feature = "visuals")]
-                adjust(|s, ctx, d| s.toggle_visual_display(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_menu_accelerator_keys(ctx, d)),
-            ],
+            // A row with no value to step (a screen it opens) does nothing.
+            "controls" => self
+                .controls_rows(ctx)
+                .into_iter()
+                .map(|(_, action)| action.unwrap_or_else(|| adjust(|_s, _ctx, _d| {})))
+                .collect(),
             "assistance" => {
-                let mut actions = vec![adjust(|s, ctx, d| s.cycle_assist_preset(ctx, d))];
+                let mut actions = vec![
+                    adjust(|s, ctx, d| s.cycle_assist_preset(ctx, d)),
+                    adjust(|s, ctx, d| s.cycle_steering_assist(ctx, d)),
+                    adjust(|s, ctx, d| s.cycle_speed_assist(ctx, d)),
+                ];
                 for (field, _, _) in DRIVING_ASSIST_SPECS {
                     actions.push(adjust(move |s, ctx, d| {
                         s.toggle_driving_assist(ctx, field, d)
@@ -480,26 +527,38 @@ impl SettingsCategoryState {
                 actions.push(adjust(|s, ctx, d| s.cycle_acc_gap(ctx, d)));
                 actions
             }
-            "audio" => vec![
-                adjust(|s, ctx, d| s.volume(ctx, "master_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.volume(ctx, "sfx_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.cycle_cue_loudness(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_steering_guide_inverted(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_lane_guide_tone(ctx, d)),
-                adjust(|s, ctx, d| s.volume(ctx, "weather_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.volume(ctx, "engine_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.toggle_engine_voice(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_jake_voice(ctx, d)),
-                adjust(|s, ctx, d| s.volume(ctx, "music_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.toggle_music_source(ctx, d)),
-                adjust(|s, ctx, d| s.roll_music_seed(ctx, d)),
-                adjust(|s, ctx, d| s.volume(ctx, "radio_volume", 0.1 * d as f64)),
-                adjust(|s, ctx, d| s.toggle_radio_streamer_safe(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_radio_shuffle_playlists(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_radio_cab_speakers(ctx, d)),
-                adjust(|s, ctx, d| s.toggle_duck_for_speech(ctx, d)),
-                adjust(|s, ctx, d| s.volume(ctx, "ui_volume", 0.1 * d as f64)),
-            ],
+            "audio" => {
+                let mut actions = vec![
+                    adjust(|s, ctx, d| s.volume(ctx, "master_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.volume(ctx, "sfx_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.cycle_cue_loudness(ctx, d)),
+                    adjust(|s, ctx, d| s.toggle_steering_guide_inverted(ctx, d)),
+                    adjust(|s, ctx, d| s.toggle_lane_guide_tone(ctx, d)),
+                    adjust(|s, ctx, d| s.volume(ctx, "weather_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.volume(ctx, "outside_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.volume(ctx, "road_surface_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.volume(ctx, "engine_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.toggle_engine_voice(ctx, d)),
+                    adjust(|s, ctx, d| s.volume(ctx, "music_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.toggle_music_source(ctx, d)),
+                    adjust(|s, ctx, d| s.roll_music_seed(ctx, d)),
+                    adjust(|s, ctx, d| s.volume(ctx, "radio_volume", 0.1 * d as f64)),
+                    adjust(|s, ctx, d| s.toggle_radio_streamer_safe(ctx, d)),
+                ];
+                // Phones have no personal playlists to shuffle.
+                if crate::device::personal_playlists() {
+                    actions.push(adjust(|s, ctx, d| s.toggle_radio_shuffle_playlists(ctx, d)));
+                }
+                actions.extend([
+                    adjust(|s, ctx, d| s.toggle_radio_cab_speakers(ctx, d)),
+                    // Radio stations: Enter opens the list of station
+                    // packs, so Left and Right leave it alone.
+                    adjust(|_s, _ctx, _d| {}),
+                    adjust(|s, ctx, d| s.toggle_duck_for_speech(ctx, d)),
+                    adjust(|s, ctx, d| s.volume(ctx, "ui_volume", 0.1 * d as f64)),
+                ]);
+                actions
+            }
             "updates" => {
                 let mut actions = vec![
                     adjust(|s, ctx, d| s.toggle_update_channel(ctx, d)),
@@ -512,7 +571,10 @@ impl SettingsCategoryState {
             }
             // Reading the log's location is an action, not a value to
             // step through, so left/right does nothing on that row.
-            "reports" => vec![adjust(|_s, _ctx, _d| {})],
+            "reports" => vec![
+                adjust(|s, ctx, d| s.toggle_crash_report_offer(ctx, d)),
+                adjust(|_s, _ctx, _d| {}),
+            ],
             _ => Vec::new(),
         }
     }
@@ -525,16 +587,35 @@ impl SettingsCategoryState {
                 row(
                     dyn_label(|s| format!("Driving mode: {}", pace_label(s))),
                     adjust(|s, ctx, d| s.cycle_pace(ctx, d)),
-                    "Pacing and pressure. Relaxed passes about ten minutes of \
-                     road and clock each real minute, with wider hazard windows, \
-                     gentler damage and fatigue, calmer speech, and the most \
-                     time to respond. Standard keeps balanced pressure and moves \
-                     twice as fast, about twenty minutes each real minute. Real time keeps Standard's \
-                     pressure and runs the driving clock at the speed of a real \
-                     clock, lined up with your computer's date and time; delivery \
-                     time remaining and hours of service do not move. Changeable \
-                     mid-drive from the pause menu; the new pacing starts when \
-                     the truck next stops.",
+                    if crate::device::phone() {
+                        "How fast the clock runs and how hard the road pushes. \
+                     Relaxed passes about ten minutes of road and clock each \
+                     real minute, with more time to react to hazards, gentler \
+                     damage and fatigue, and calmer speech. Standard keeps \
+                     normal pressure at about twenty minutes each real minute. \
+                     Real time keeps Standard's pressure and runs the clock at \
+                     real speed, matched to this device's date and time. \
+                     Switching never changes your hours of service or the time \
+                     left on a delivery. You can also switch from the pause \
+                     menu during a drive. The change starts when the truck next stops."
+                    } else {
+                        "How fast the clock runs and how hard the road pushes. \
+                     Relaxed passes about ten minutes of road and clock each \
+                     real minute, with more time to react to hazards, gentler \
+                     damage and fatigue, and calmer speech. Standard keeps \
+                     normal pressure at about twenty minutes each real minute. \
+                     Real time keeps Standard's pressure and runs the clock at \
+                     real speed, matched to your computer's date and time. \
+                     Switching never changes your hours of service or the time \
+                     left on a delivery. You can also switch from the pause \
+                     menu during a drive. The change starts when the truck next stops."
+                    },
+                ),
+                row(
+                    dyn_label(|s| format!("Driving physics: {}", driving_physics_label(s))),
+                    adjust(|s, ctx, d| s.cycle_driving_physics(ctx, d)),
+                    "Chill lets the truck and its freight take harder bends, stops and slick \
+                     roads, and severe fatigue only warns you. Realistic is the full simulation.",
                 ),
                 row(
                     dyn_label(|s| format!("Hours of service: {}", hos_label(s))),
@@ -544,15 +625,27 @@ impl SettingsCategoryState {
                      30-minute break, with lighter fines, fewer inspections, and \
                      rare road hazards.",
                 ),
-                row(
-                    dyn_label(|s| {
-                        format!(
-                            "Hours of service planning hints: {}",
-                            if s.hos_planning_hints { "On" } else { "Off" }
-                        )
-                    }),
-                    adjust(|s, ctx, d| s.toggle_hos_planning_hints(ctx, d)),
-                    "Optional early advice for a break or sleep stop with time to spare. If an earlier stop fits, the hint also names the last legally reachable fallback. While rolling, use the Rest control to select the recommended stop; use it again to cancel. Standard driving speech speaks one suggestion before the next hours warning. The driving time readout gives full hours and route details. Quiet and Urgent only keep the automatic hint silent. Your required hours warnings and readout controls still work when this is off. It also reminds you before a chain-law road if you have no chains: on the dispatch board when the load crosses a road where trucks must carry chains this season, or where live weather or a weather alert puts a chain law in effect for your truck, while the terminal garage can still sell you a set, and on the road when a posted chain law requires chains on your truck. It never buys anything.",
+                touch_help::with_touch(
+                    row(
+                        dyn_label(|s| {
+                            format!(
+                                "Hours of service planning hints: {}",
+                                if s.hos_planning_hints { "On" } else { "Off" }
+                            )
+                        }),
+                        adjust(|s, ctx, d| s.toggle_hos_planning_hints(ctx, d)),
+                        "Early advice to stop for a break or sleep while you still have time, \
+                     plus the last stop you can legally reach. While rolling, {{rest}} \
+                     plans the recommended stop, and pressing it again cancels. With \
+                     Driving speech on Standard, one hint comes before the next hours \
+                     warning. On Quiet or Urgent only, there is no hint. It also warns \
+                     about chain laws. At the dispatch board, it warns when the load \
+                     crosses a road that needs chains and the terminal garage can still \
+                     sell you a set. On the road, it warns when a posted chain law covers \
+                     your truck. It never buys anything. Hours warnings and readout keys \
+                     work whether this is on or off.",
+                    ),
+                    touch_help::hos_hints,
                 ),
                 // The overspeed warning no longer has a row. It armed at the
                 // same 5-over pace predictive cruise itself holds, so it
@@ -575,10 +668,10 @@ impl SettingsCategoryState {
                         )
                     }),
                     adjust(|s, ctx, d| s.toggle_real_weather(ctx, d)),
-                    "Real world uses live city conditions when available, and reads \
-                     the Weather Service's active warnings along your route: dispatch \
-                     plans around a blizzard, ice storm, hurricane or tornado warning, \
-                     and the cab reads a warning out as you drive into it.",
+                    "Real world uses live city conditions when available. It also \
+                     uses active weather warnings along your route. \
+                     Dispatch plans around a blizzard, ice storm, hurricane or \
+                     tornado warning, and you hear a warning as you drive into it.",
                 ),
                 row(
                     dyn_label(|s| {
@@ -592,8 +685,8 @@ impl SettingsCategoryState {
                         )
                     }),
                     adjust(|s, ctx, d| s.toggle_real_traffic(ctx, d)),
-                    "Real time uses live traffic incidents from state 511 \
-                     services when available.",
+                    "Real time uses live incident reports from state road \
+                     information services when available.",
                 ),
                 row(
                     dyn_label(|s| {
@@ -623,8 +716,8 @@ impl SettingsCategoryState {
                         )
                     }),
                     adjust(|s, ctx, d| s.toggle_real_parking(ctx, d)),
-                    "Real time uses live truck parking availability from \
-                     TPIMS when available.",
+                    "Real time uses live truck parking from state parking \
+                     systems when available.",
                 ),
                 row(
                     dyn_label(|s| {
@@ -641,262 +734,84 @@ impl SettingsCategoryState {
                 row(
                     dyn_label(|s| format!("Facility streets: {}", on_off(s.facility_streets))),
                     adjust(|s, ctx, d| s.toggle_facility_streets(ctx, d)),
-                    "On, you drive the real streets between the highway and a \
-                     facility, turn by turn. Off, as in version 1.8, the exit ramp \
-                     ends at the facility gate, no exit has a light or stop sign, \
-                     a loaded run leaves straight onto the highway, and a pickup \
-                     in town is one stretch of road. \
-                     Applies from your next drive.",
+                    if crate::device::phone() {
+                        "On, you drive the real streets between the highway and a \
+                     facility, turn by turn. Off, the exit \
+                     ramp ends at the facility gate, and no exit has a light or \
+                     stop sign. A loaded run leaves straight onto the highway, \
+                     and a pickup in town is one stretch of road. \
+                     The change applies from your next drive."
+                    } else {
+                        "On, you drive the real streets between the highway and a \
+                     facility, turn by turn. Off works as in version 1.8. The exit \
+                     ramp ends at the facility gate, and no exit has a light or \
+                     stop sign. A loaded run leaves straight onto the highway, \
+                     and a pickup in town is one stretch of road. \
+                     The change applies from your next drive."
+                    },
                 ),
                 back_row(),
             ],
-            "controls" => vec![
-                row(
-                    dyn_label(|s| {
-                        format!(
-                            "Units: {}",
-                            if s.imperial_units {
-                                "imperial, miles"
-                            } else {
-                                "metric, kilometers"
-                            }
-                        )
-                    }),
-                    adjust(|s, ctx, d| s.toggle_units(ctx, d)),
-                    "Distance and speed in miles or kilometers.",
-                ),
-                row(
-                    dyn_label(|s| {
-                        format!(
-                            "Transmission: {}",
-                            if s.automatic_transmission {
-                                "automatic"
-                            } else {
-                                "manual"
-                            }
-                        )
-                    }),
-                    adjust(|s, ctx, d| s.toggle_transmission(ctx, d)),
-                    "Automatic shifts for you. Manual uses the clutch \
-                     with W and Q to shift up and down.",
-                ),
-                row(
-                    dyn_label(|s| {
-                        format!(
-                            "Automatic direction changes: {}",
-                            s.automatic_direction_changes
-                        )
-                    }),
-                    adjust(|s, ctx, d| s.cycle_automatic_direction_changes(ctx, d)),
-                    "Both styles change direction with a fresh press at a \
-                     standstill; a brake held through a stop just holds the \
-                     truck. Deliberate requires the release and press \
-                     everywhere. Automatic transmission only.",
-                ),
-                row(
-                    Label::dynamic(|_s, ctx| controller_label(ctx)),
-                    adjust(|s, ctx, d| s.toggle_controller(ctx, d)),
-                    "Game-controller input alongside the keyboard, which \
-                     always stays active. The first connected controller is \
-                     used.",
-                ),
-                row(
-                    dyn_label(|s| {
-                        format!(
-                            "Haptics: {}",
-                            if s.haptics_enabled {
-                                "enabled"
-                            } else {
-                                "disabled"
-                            }
-                        )
-                    }),
-                    adjust(|s, ctx, d| s.toggle_haptics(ctx, d)),
-                    "Controller rumble for hazards, hard braking, the rumble \
-                     strip, and road seams. Needs a controller connected.",
-                ),
-                // A build without the visual display has nothing to turn off.
-                #[cfg(feature = "visuals")]
-                row(
-                    dyn_label(|s| format!("Visual display: {}", on_off(s.visual_display))),
-                    adjust(|s, ctx, d| s.toggle_visual_display(ctx, d)),
-                    "Draws the road, the dashboard, menus and captions of what \
-                     is spoken in the game window, for sighted and low-vision \
-                     players. Off keeps the window dark and saves battery. \
-                     Speech and sound are the same either way.",
-                ),
-                row(
-                    dyn_label(|s| format!("Menu accelerator keys: {}", on_off(s.menu_accelerator_keys))),
-                    adjust(|s, ctx, d| s.toggle_menu_accelerator_keys(ctx, d)),
-                    "When on, typing a unique first letter immediately activates that menu item. Shared initials only move between matches; press Enter to activate. Off only moves the selection.",
-                ),
-                // Enter opens each; Left and Right have nothing to step through,
-                // and the adjust table above stops before these rows.
-                MenuItem::new(
-                    "Keyboard shortcuts",
-                    |_s: &mut SettingsCategoryState, ctx| {
-                        ctx.push_state(ShortcutsState::new(ShortcutDevice::Keyboard))
-                    },
-                )
-                .help(
-                    "Move any driving key to another key. Enter on a control, then \
-                     press the key you want for it.",
-                ),
-                MenuItem::new(
-                    "Controller buttons",
-                    |_s: &mut SettingsCategoryState, ctx| {
-                        ctx.push_state(ShortcutsState::new(ShortcutDevice::Controller))
-                    },
-                )
-                .help(
-                    "Move any driving control to another pad button, plain or with \
-                     the right bumper held.",
-                ),
-                // The speed keeper moved to Driving assistance: it holds a speed
-                // for you, which is what every other row on that screen does.
-                // Controls is the keyboard, the controller, and the units the
-                // numbers arrive in.
-            ]
-            .into_iter()
-            .chain(cfg!(target_os = "ios").then(touch_gestures_row))
-            .chain([back_row()])
-            .collect(),
+            "controls" => self
+                .controls_rows(ctx)
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect(),
             "audio" => self.audio_items(),
             "speech" => {
                 let mut items: Vec<Row> = self
                     .speech_control_specs(ctx)
                     .into_iter()
-                    .map(|spec| row(spec.label, spec.action, spec.help))
+                    .map(|spec| {
+                        let touch = speech_touch_help(spec.help);
+                        let row = row(spec.label, spec.action, spec.help);
+                        match touch {
+                            Some(touch) => row.touch_help(touch),
+                            None => row,
+                        }
+                    })
                     .collect();
                 items.push(back_row());
                 items
             }
-            "reports" => vec![
-                MenuItem::new(
-                    "Where the game log is saved",
-                    |s: &mut SettingsCategoryState, ctx| s.say_log_location(ctx),
-                )
-                .help(
-                    "The session log records everything the game said out \
-                     loud. Send it with a bug report.",
-                ),
-                back_row(),
-            ],
-            _ => {
-                let mut items = vec![
-                    row(
+            "reports" => {
+                let mut items = vec![row(
                     dyn_label(|s| {
                         format!(
-                            "Update channel: {}",
-                            if update_channel(s) == "dev" {
-                                "developer snapshots"
-                            } else {
-                                "stable releases"
-                            }
+                            "Ask to report a problem after a crash: {}",
+                            on_off(s.crash_report_offer)
                         )
                     }),
-                    adjust(|s, ctx, d| s.toggle_update_channel(ctx, d)),
-                    "Stable releases or developer snapshots.",
-                    ),
-                    row(
-                        dyn_label(|s| {
-                            format!(
-                                "Use GitHub mirror for updates: {}",
-                                on_off(s.update_mirror_enabled)
-                            )
-                        }),
-                        adjust(|s, ctx, d| s.toggle_update_mirror(ctx, d)),
-                        "Checks for and downloads updates through a GitHub mirror. Turn it on, then enter the mirror's address in GitHub mirror prefix, just below.",
-                    ),
-                ];
-                if ctx.settings.update_mirror_enabled {
+                    adjust(|s, ctx, d| s.toggle_crash_report_offer(ctx, d)),
+                    if crate::device::phone() {
+                        "On, the main menu offers to send a report if the game stopped while \
+                         you were playing last time, with that run's log attached."
+                    } else {
+                        "On, the main menu offers to send a report when the game closed \
+                         without quitting the last time, with that run's log attached."
+                    },
+                )];
+                if !crate::device::iphone() {
                     items.push(
                         MenuItem::new(
-                            dyn_label(|s| {
-                                if s.update_mirror_prefix.is_empty() {
-                                    "GitHub mirror prefix: not set".to_string()
-                                } else {
-                                    format!("GitHub mirror prefix: {}", s.update_mirror_prefix)
-                                }
-                            }),
-                            |_s: &mut SettingsCategoryState, ctx| {
-                                let prefix = ctx.settings.update_mirror_prefix.clone();
-                                ctx.push_state(SettingsCategoryState::update_mirror_entry(
-                                    &prefix,
-                                ))
-                            },
+                            "Where the game log is saved",
+                            |s: &mut SettingsCategoryState, ctx| s.say_log_location(ctx),
                         )
                         .help(
-                            "The mirror's address, put in front of every GitHub link. Use a mirror you trust: updates download through it.",
+                            "The session log records everything the game said out \
+                             loud. Report a problem attaches it for you.",
                         ),
                     );
                 }
-                items.push(MenuItem::new(
-                    "Check for updates",
-                    |_s: &mut SettingsCategoryState, ctx| ctx.push_state(UpdateCheckState::new()),
-                )
-                .help("Look for a new version now."));
                 items.push(back_row());
                 items
             }
+            _ => self.update_items(ctx),
         }
-    }
-
-    fn assistance_items(&self) -> Vec<Row> {
-        let mut items = vec![row(
-            dyn_label(|s| format!("Driving assistance preset: {}", assist_preset_label(s))),
-            adjust(|s, ctx, d| s.cycle_assist_preset(ctx, d)),
-            "Realistic is modern truck safety support. Balanced adds partial lane keeping, a firmer hand on descents, and stopping at your destination. All assists turns on every assist and sets lane keeping to full: the truck holds the lane, a tap changes lanes, and your destination exit is taken for you. Changing one assist makes this Custom. You still choose routes and handle yards and docks. Presets never change pacing, hours rules, transmission, weather, or hazards.",
-        )];
-        for (field, label, help_text) in DRIVING_ASSIST_SPECS {
-            items.push(row(
-                dyn_label(move |s| format!("{label}: {}", assist_value_text(s, field))),
-                adjust(move |s, ctx, d| s.toggle_driving_assist(ctx, field, d)),
-                help_text,
-            ));
-        }
-        items.push(row_dyn_help(
-            dyn_label(|s| format!("Lane keeping: {}", lane_keeping_label(s))),
-            adjust(|s, ctx, d| s.cycle_lane_keeping(ctx, d)),
-            |s| {
-                "How much of the lane-holding work the truck does. Full \
-                 holds the lane, turns {{steer_left}} and {{steer_right}} into tap lane \
-                 changes, moves out of a lane a work zone closes, and takes \
-                 your exits and open weigh stations, including the destination \
-                 exit, without a signal. Partial steers the truck through \
-                 the road's bends and drifts gently, with generous steering \
-                 help; lane changes and speed are yours. Off drifts like a \
-                 real wheel; bends are yours unless curve assistance is \
-                 on, and every exit needs its signal and its exit lane. On \
-                 partial or off {lean}. The road sound only says where you \
-                 sit in your lane, and the road edge answers: a stutter \
-                 clipping the rumble strip, a buzz fully on it, gravel off \
-                 the pavement. Steering guide and Lane guide sound, under \
-                 Audio, change which way to steer and what leans. \
-                 Realistic sets this off, Balanced partial, All assists \
-                 full."
-                    .replace("{lean}", &steering_lean_text(s))
-            },
-        ));
-        items.push(row(
-            dyn_label(|s| format!("Following gap: {}", acc_gap_label(s))),
-            adjust(|s, ctx, d| s.cycle_acc_gap(ctx, d)),
-            "How much room adaptive cruise leaves to the vehicle \
-             ahead. Close is two and a half seconds, normal three, far \
-             three and a half. Weather widens the gap whichever you \
-             pick. All three stay clear of a following-too-close \
-             citation. The preset above never changes it.",
-        ));
-        // Lane and edge cue volume moved to Audio, next to the Gameplay
-        // cues volume it scales. It is a volume, and a second volume
-        // control hiding in the assists list is how it came to be a row
-        // nobody could explain.
-        items.push(back_row());
-        items
     }
 
     fn audio_items(&self) -> Vec<Row> {
-        vec![
+        let mut rows = vec![
             row(
                 dyn_label(|s| format!("Master volume: {} percent", pct(s.master_volume))),
                 adjust(|s, ctx, d| s.volume(ctx, "master_volume", 0.1 * d as f64)),
@@ -907,16 +822,16 @@ impl SettingsCategoryState {
                 adjust(|s, ctx, d| s.volume(ctx, "sfx_volume", 0.1 * d as f64)),
                 "Horn, alerts, road, facility, and gameplay cue sounds.",
             ),
-            row(
+            touch_help::with_touch(row(
                 dyn_label(|s| format!("Lane and edge cue volume: {}", cue_loudness_label(s))),
                 adjust(|s, ctx, d| s.cycle_cue_loudness(ctx, d)),
                 "How loud the lane and edge cues are next to everything \
-                 else: the rumble-strip and shoulder textures, the lane \
-                 locator on I, and the warning bars before a hairpin. It \
-                 rides on the Gameplay cues volume above and moves those \
-                 cues alone. Quieter sits under the engine, standard \
-                 matches it, louder cuts through.",
-            ),
+                 else: the rumble strip, the gravel off the pavement, the lane \
+                 locator on {{lane_locator}}, and the transverse strips before a \
+                 dangerous bend. It adjusts only these cues, on top of Gameplay \
+                 cues volume. Quieter sits under the engine, standard matches \
+                 it, louder cuts through.",
+            ), |_| touch_help::CUE_VOLUME.to_string()),
             row(
                 dyn_label(|s| {
                     format!(
@@ -944,9 +859,8 @@ impl SettingsCategoryState {
                 }),
                 adjust(|s, ctx, d| s.toggle_lane_guide_tone(ctx, d)),
                 "What leans toward the side to steer. The engine is the \
-                 default: the engine you already hear, moving toward the \
-                 side you need and coming back to the middle once you are \
-                 through. Tone plays a soft note instead, panned the same \
+                 default: the engine sound moves toward the side you need \
+                 and comes back to the middle once you are through. Tone plays a soft note instead, panned the same \
                  way, for setups where the engine is hard to place. A held \
                  note is tiring over a long haul.",
             ),
@@ -954,6 +868,18 @@ impl SettingsCategoryState {
                 dyn_label(|s| format!("Weather sounds volume: {} percent", pct(s.weather_volume))),
                 adjust(|s, ctx, d| s.volume(ctx, "weather_volume", 0.1 * d as f64)),
                 "Rain, wind, thunder, snow, and fog sounds.",
+            ),
+            row(
+                dyn_label(|s| format!("Outside sounds volume: {} percent", pct(s.outside_volume))),
+                adjust(|s, ctx, d| s.volume(ctx, "outside_volume", 0.1 * d as f64)),
+                "Birds by day, insects at night, and the rivers you pass.",
+            ),
+            row(
+                dyn_label(|s| {
+                    format!("Road surface volume: {} percent", pct(s.road_surface_volume))
+                }),
+                adjust(|s, ctx, d| s.volume(ctx, "road_surface_volume", 0.1 * d as f64)),
+                "The thump of pavement seams and bridge joints under the wheels, and the tires' hum on steel grate decks.",
             ),
             row(
                 dyn_label(|s| format!("Engine sounds volume: {} percent", pct(s.engine_volume))),
@@ -965,18 +891,6 @@ impl SettingsCategoryState {
                 adjust(|s, ctx, d| s.toggle_engine_voice(ctx, d)),
                 "Real is the engine recorded from a working truck cab, \
                  following the rpm. Classic is the original engine sound. \
-                 Changes apply at once, even while driving.",
-            ),
-            row(
-                dyn_label(|s| {
-                    format!(
-                        "Engine brake sound: {}",
-                        if s.jake_voice == "real" { "recorded" } else { "classic" }
-                    )
-                }),
-                adjust(|s, ctx, d| s.toggle_jake_voice(ctx, d)),
-                "Recorded is the real engine brake growl, the jake. \
-                 Classic is the synthesized growl from earlier versions. \
                  Changes apply at once, even while driving.",
             ),
             row(
@@ -1007,7 +921,8 @@ impl SettingsCategoryState {
             .help(
                 "Enter types a seed, a whole number. Left or Right rolls a new one. \
                  Every synthesized piece changes with it.",
-            ),
+            )
+            .touch_help(touch_help::MUSIC_SEED),
             row(
                 dyn_label(|s| format!("In-cab radio volume: {} percent", pct(s.radio_volume))),
                 adjust(|s, ctx, d| s.volume(ctx, "radio_volume", 0.1 * d as f64)),
@@ -1018,13 +933,16 @@ impl SettingsCategoryState {
                     format!("Radio streamer-safe mode: {}", on_off(s.radio_streamer_safe))
                 }),
                 adjust(|s, ctx, d| s.toggle_radio_streamer_safe(ctx, d)),
-                "Off plays the full dial, including real public streams and \
-                 personal playlists. On keeps the radio to built-in safe \
-                 stations, for streaming or recording. With Music source set to \
-                 Synthesized, On keeps the radio on the Roadhouse and station \
-                 keys do nothing.",
+                if crate::device::personal_playlists() {
+                    STREAMER_SAFE_HELP
+                } else {
+                    STREAMER_SAFE_HELP_PHONE
+                },
             ),
-            row(
+        ];
+        // Phones have no personal playlists to shuffle.
+        if crate::device::personal_playlists() {
+            rows.push(row(
                 dyn_label(|s| {
                     format!(
                         "Shuffle personal playlists: {}",
@@ -1034,7 +952,9 @@ impl SettingsCategoryState {
                 adjust(|s, ctx, d| s.toggle_radio_shuffle_playlists(ctx, d)),
                 "On plays each of your playlists in a random order, every track \
                  once before any repeats. Off plays the file top to bottom.",
-            ),
+            ));
+        }
+        rows.extend([
             row(
                 dyn_label(|s| {
                     let sound = radio_sound_name(s.radio_cab_speakers);
@@ -1045,16 +965,17 @@ impl SettingsCategoryState {
                  speakers in the small cab, and lowering the driver window \
                  brightens it. Clean plays it exactly as the station sends it.",
             ),
+            Self::radio_stations_row(),
             row(
                 dyn_label(|s| {
                     format!(
-                        "Game sounds step back for speech: {}",
+                        "Lower game sounds during speech: {}",
                         on_off(s.duck_audio_for_speech)
                     )
                 }),
                 adjust(|s, ctx, d| s.toggle_duck_for_speech(ctx, d)),
-                "While the road voice speaks, the engine, weather, and \
-                 radio drop to half volume, then come back.",
+                "While the road voice speaks, the engine, weather, outside \
+                 sounds, and radio drop to half volume, then come back.",
             ),
             row(
                 dyn_label(|s| format!("Menu and UI sounds volume: {} percent", pct(s.ui_volume))),
@@ -1062,6 +983,7 @@ impl SettingsCategoryState {
                 "Menu movement, selection, warning, and cash sounds.",
             ),
             back_row(),
-        ]
+        ]);
+        rows
     }
 }

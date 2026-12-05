@@ -128,7 +128,19 @@ pub const MAGIC: &[u8; 8] = b"FFDATA\0\0";
 ///
 /// 14: a crossing names the classes it allows only in small amounts
 /// (`limited_classes`, `limited_text`).
-pub const FORMAT_VERSION: u32 = 14;
+///
+/// 15: a corridor carries the county each stretch runs through (`counties`).
+///
+/// 16: a corridor carries its HPMS surface runs and structures (`pavement`).
+///
+/// 17: a stop says how its vehicle access was decided
+/// (`vehicle_access_basis`).
+///
+/// 18: a pavement run carries its HPMS build and improvement years, and a
+/// structure its National Bridge Inventory deck, record and grating span.
+///
+/// 19: a corridor carries its named bridges (`bridges`).
+pub const FORMAT_VERSION: u32 = 19;
 
 const HEADER_LEN: usize = 32;
 
@@ -157,9 +169,11 @@ pub const TEXT_FILES: &[&str] = &[
     "buffs.json",
     "carriers.json",
     "border_yards.json",
+    "ferries.json",
     "channel3000.json",
     "radio_catalog.json",
     "radio_imported.json",
+    "radio_imported_canada.json",
     "radio_community.json",
 ];
 

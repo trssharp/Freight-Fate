@@ -156,7 +156,7 @@ fn continue_latest_career(harness: &mut PlaytestHarness) {
     let labels = harness.menu_labels();
     let row = labels
         .iter()
-        .find(|row| row.starts_with("Continue latest career"))
+        .find(|row| row.starts_with("Continue "))
         .cloned()
         .unwrap_or_else(|| panic!("no continue row on the title screen: {labels:?}"));
     harness.select_menu_item(&row);
@@ -250,13 +250,10 @@ fn test_active_drive_snapshot_restores_paused_speed_control_session() {
     let lines = harness.app.speech().lines();
     let resume_message = lines
         .iter()
-        .find(|line| line.contains("Automatic speed control paused."))
+        .find(|line| line.contains("Cruise paused."))
         .unwrap_or_else(|| panic!("no paused-cruise line: {lines:#?}"));
     // Just the state: the target is on Space and Tab, the key in the help.
-    assert!(
-        !resume_message.contains("open-road target"),
-        "{resume_message}"
-    );
+    assert!(!resume_message.contains("cruise speed"), "{resume_message}");
 }
 
 #[test]
@@ -679,11 +676,16 @@ fn test_old_map_snapshot_still_resumes() {
         .downcast_ref::<DrivingState>()
         .expect("the old save resumes at the wheel");
     assert!(drive.resumed);
-    // the old display names canonicalize to the stable slug keys...
+    // the old display names canonicalize to the stable slug keys, and the
+    // Chicago to St. Louis hop, split at Joliet, Bloomington and Springfield
+    // by the Great Lakes roads (2026-11-22), resumes on its pieces...
     assert_eq!(
         drive.route.cities,
         vec![
             "chicago_il_us".to_string(),
+            "joliet_il_us".to_string(),
+            "bloomington_il_us".to_string(),
+            "springfield_il_us".to_string(),
             "st_louis_mo_us".to_string(),
             "kansas_city_mo_us".to_string(),
             "denver_co_us".to_string(),

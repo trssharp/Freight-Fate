@@ -43,6 +43,8 @@ const SKIP_CALLS: &[&str] = &[
     "args", "header", "query", "pointer", "target",
     // SDL hints (sdl2::hint::set) are configuration values, never spoken.
     "set",
+    // A damage hit's cause goes to the log only.
+    "add_damage_from",
 ];
 
 const FORMAT_MACROS: &[&str] = &["format", "write", "writeln", "format_args"];
@@ -63,7 +65,25 @@ const SKIP_PATH_PARTS: &[&str] = &[
     "profile_integrity_invariants", "profile_invariants", "cloud_save_integrity",
     "/cloud_saves/api", "/settings/migrate", "/settings/paths", "/net.rs", "/net/",
     "/updater", "/online_presence", "discord_presence", "single_instance", "/app/logging",
-    "/app/boot_timing", "/app/loop_watch",
+    "/app/boot_timing", "/app/loop_watch", "/audio/youtube", "/src/android.rs",
+    "/controller/bumpers.rs",
+    // The road journal's payload and the tally it reports: JSON keys sent to
+    // orinks.net, never spoken.
+    "/online_journal.rs", "/sim/road_tally.rs",
+    // The drivers-board duty machine: state names for the agent server.
+    "/online_duty",
+    // Load-time map screens: record fields and patterns, never spoken.
+    "/data/stop_bounds",
+    // The sign-law table: jurisdiction names and statute citations, never spoken.
+    "/data/billboard_law",
+    // The climate table: station names and normals sources, never spoken.
+    "/data/climate",
+    // The default-limit table: province names and statute citations, never spoken.
+    "/data/province_limits",
+    // The carry-over state machine: save keys, never spoken.
+    "/models/carryover.rs",
+    // The profile's test modules: fixture names and keys.
+    "/profile/tests_",
 ];
 
 /// The hole an English plural ending ("s", "es") fills; a translation may
@@ -83,7 +103,7 @@ static PATHISH: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static HELP_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\{\{(?:(pad|key):)?([a-z_][a-z0-9_]*)\}\}"));
+    LazyLock::new(|| re(r"\{\{(?:(pad|key|do):)?([a-z_][a-z0-9_]*)\}\}"));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {

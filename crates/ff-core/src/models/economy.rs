@@ -4,12 +4,50 @@
 use crate::pyfmt::{fmt_grouped, round_py_n};
 use crate::pyrandom::PyRandom;
 
-/// 2025 annual average diesel prices from Statistics Canada table
-/// 18-10-0001-01, "Diesel fuel at self service filling stations":
-/// Vancouver for British Columbia and Whitehorse for Yukon.
+/// Diesel prices in Canadian cents per liter, after the consumer carbon tax
+/// ended on April 1, 2025, from Statistics Canada table 18-10-0001-01,
+/// "Diesel fuel at self service filling stations".
+///
+/// - Yukon, read: Whitehorse's April to December 2025 average, 162.9
+///   (162.9 every month from May; 163.3 in April).
+/// - British Columbia, derived: Vancouver's April to December 2025 average
+///   (174.1) with Metro Vancouver's extra motor fuel tax taken out, so the
+///   price stands for the province rather than the TransLink region. B.C.
+///   charges 27.50 cents a liter on clear diesel in the Vancouver area and
+///   15.00 elsewhere; taking the 12.50 difference out of 174.1 gives 161.6.
+/// - Ontario, read: Toronto's April to December 2025 average, 138.1 (table
+///   read 2026-11-22; Ottawa's Ontario part averaged 140.6).
+/// - Quebec, read: Québec City's April to December 2025 average, 172.2
+///   (table read 2026-11-22; Montréal averaged 172.8).
+/// - Alberta, derived: the mean of Calgary's (138.2) and Edmonton's (135.2)
+///   April to December 2025 averages, 136.7.
+/// - Saskatchewan, derived: the mean of Regina's (139.1) and Saskatoon's
+///   (141.6) April to December 2025 averages, 140.4.
+/// - Manitoba, read: Winnipeg's April to December 2025 average, 144.8.
+/// - Northwest Territories, read: Yellowknife's April to December 2025
+///   average, 155.8 (table read 2026-11-22).
+/// - New Brunswick, read: Saint John's April to December 2025 average, 154.4
+///   (the table's only New Brunswick city).
+/// - Nova Scotia, read: Halifax's April to December 2025 average, 153.9 (the
+///   table's only Nova Scotia city).
+/// - Prince Edward Island, read: the April to December 2025 average of the
+///   table's Charlottetown and Summerside row, 160.2.
+///
+/// Alberta, Saskatchewan and Manitoba read from the table's CSV as
+/// downloaded 2026-11-22 (data through October 2026); New Brunswick, Nova
+/// Scotia and Prince Edward Island from the same CSV, read 2026-11-22.
 pub const CANADA_DIESEL_CENTS_PER_L: &[(&str, &str, f64)] = &[
-    ("BC", "British Columbia", 178.475),
-    ("YT", "Yukon", 168.433),
+    ("BC", "British Columbia", 161.6),
+    ("YT", "Yukon", 162.9),
+    ("AB", "Alberta", 136.7),
+    ("SK", "Saskatchewan", 140.4),
+    ("MB", "Manitoba", 144.8),
+    ("ON", "Ontario", 138.1),
+    ("QC", "Quebec", 172.2),
+    ("NT", "Northwest Territories", 155.8),
+    ("NB", "New Brunswick", 154.4),
+    ("NS", "Nova Scotia", 153.9),
+    ("PE", "Prince Edward Island", 160.2),
 ];
 
 /// Litres in one US gallon.
@@ -59,7 +97,7 @@ pub fn canada_diesel_usd_per_gal(jurisdiction: &str) -> Option<f64> {
         })
 }
 
-/// Canadian dollars per litre for a USD-per-US-gallon price.
+/// Canadian dollars per liter for a USD-per-US-gallon price.
 pub fn cad_per_litre(usd_per_gal: f64) -> f64 {
     usd_per_gal * crate::models::enforcement::CAD_PER_USD / LITRES_PER_US_GALLON
 }

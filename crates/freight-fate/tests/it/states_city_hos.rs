@@ -231,6 +231,251 @@ fn test_city_sleep_resets_hours_and_advances_the_clock() {
 }
 
 #[test]
+fn test_a_terminal_in_canada_sleeps_the_10_hour_night() {
+    // Brief 2 review, 2026-11-25: the terminal has no trip to read the road
+    // ahead from, so its night is 10 hours everywhere, which clears the US
+    // and the Canadian counts alike.
+    let mut app = TestApp::new();
+    career(&mut app, "Port Lands", "Toronto");
+    let city = CityMenuState::new(&app.ctx, false);
+    app.push_state(city);
+    let before = {
+        let p = profile_mut(&mut app);
+        p.hos.drive(600.0);
+        p.fatigue = 75.0;
+        p.game_hours
+    };
+    app.clear_speech();
+    select::<CityMenuState>(&mut app, "Sleep 10 hours");
+    let p = profile(&app);
+    assert!(approx(p.game_hours, before + 10.0), "{}", p.game_hours);
+    assert_eq!(p.hos.driving_min, 0.0);
+    assert_eq!(p.hos.ca_driving_min, 0.0);
+    assert!(
+        app.main_lines()
+            .iter()
+            .any(|l| l.starts_with("Slept 10 hours.")),
+        "{:?}",
+        app.main_lines()
+    );
+}
+
+#[test]
+fn test_the_sleep_that_finishes_a_restart_says_the_cycle_reset() {
+    // R1 review, 2026-11-22: four nights in the bunk room cleared a spent
+    // 70-hour week without a word.
+    let mut app = TestApp::new();
+    career(&mut app, "Long Week", "Austin");
+    let city = CityMenuState::new(&app.ctx, false);
+    app.push_state(city);
+    {
+        let p = profile_mut(&mut app);
+        p.hos.drive(600.0);
+        p.hos.cycle_entries = vec![ff_core::sim::hos::CycleEntry {
+            end_min: p.hos.cycle_clock_min,
+            on_duty_min: 70.0 * 60.0,
+        }];
+        p.fatigue = 60.0;
+    }
+    let mut cycle_lines = Vec::new();
+    let mut used_up_lines = Vec::new();
+    for night in 1..=4 {
+        app.clear_speech();
+        select::<CityMenuState>(&mut app, "Sleep 10 hours");
+        // Rested after the first night: the second Enter sleeps anyway.
+        if !app
+            .main_lines()
+            .iter()
+            .any(|l| l.starts_with("Slept 10 hours"))
+        {
+            key(&mut app, Key::Return);
+        }
+        let said: Vec<String> = app
+            .main_lines()
+            .into_iter()
+            .filter(|l| l.starts_with("Slept 10 hours"))
+            .collect();
+        assert_eq!(said.len(), 1, "night {night}: {:?}", app.main_lines());
+        cycle_lines.push(said[0].ends_with("Cycle clock reset."));
+        used_up_lines.push(said[0].contains("Your cycle is still used up."));
+    }
+    // 34 hours off finish on the fourth night, and only that night says so;
+    // the nights before it say the cycle is still used up.
+    assert_eq!(cycle_lines, vec![false, false, false, true]);
+    assert_eq!(used_up_lines, vec![true, true, true, false]);
+    assert_eq!(profile(&app).hos.cycle_used_min(), 0.0);
+}
+
+/// A career at Austin's terminal with `used_h` hours on its cycle and a
+/// worked shift, the terminal menu open on it.
+fn a_terminal_with_cycle(name: &str, city: &str, used_h: f64) -> TestApp {
+    let mut app = TestApp::new();
+    career(&mut app, name, city);
+    {
+        let p = profile_mut(&mut app);
+        p.hos.drive(600.0);
+        p.hos.cycle_entries = vec![ff_core::sim::hos::CycleEntry {
+            end_min: p.hos.cycle_clock_min,
+            on_duty_min: used_h * 60.0,
+        }];
+        p.fatigue = 60.0;
+    }
+    let city = CityMenuState::new(&app.ctx, false);
+    app.push_state(city);
+    app
+}
+
+fn has_row(app: &TestApp, row: &str) -> bool {
+    labels::<CityMenuState>(app).iter().any(|r| r == row)
+}
+
+fn restart_rows(app: &TestApp) -> Vec<String> {
+    labels::<CityMenuState>(app)
+        .into_iter()
+        .filter(|r| r.contains("restart") || r.contains("hours off"))
+        .collect()
+}
+
+#[test]
+fn test_the_terminal_offers_no_restart_on_a_fresh_career_or_with_a_day_left() {
+    let mut app = TestApp::new();
+    career(&mut app, "Fresh Week", "Austin");
+    let city = CityMenuState::new(&app.ctx, false);
+    app.push_state(city);
+    assert!(
+        restart_rows(&app).is_empty(),
+        "{:?}",
+        labels::<CityMenuState>(&app)
+    );
+    drop(app);
+
+    let app = a_terminal_with_cycle("Forty Hours", "Austin", 40.0);
+    assert!(
+        restart_rows(&app).is_empty(),
+        "{:?}",
+        labels::<CityMenuState>(&app)
+    );
+}
+
+#[test]
+fn test_the_terminal_restart_rests_the_whole_restart_in_one_pick() {
+    let mut app = a_terminal_with_cycle("Spent Week", "Austin", 70.0);
+    let rows = labels_and_help::<CityMenuState>(&app);
+    let sleep_at = rows
+        .iter()
+        .position(|(r, _)| r == "Sleep 10 hours")
+        .expect("the sleep row");
+    assert_eq!(
+        rows[sleep_at + 1],
+        (
+            "Take a 34-hour restart".to_string(),
+            "A fresh cycle and fresh hours of service. Sleep takes off 8 points of fatigue an \
+             hour. Clock advances 34 hours."
+                .to_string()
+        )
+    );
+    let before = profile(&app).game_hours;
+    let log_before = profile(&app).duty_log.segments.len();
+    app.clear_speech();
+    select::<CityMenuState>(&mut app, "Take a 34-hour restart");
+    let said = app.main_lines();
+    assert!(
+        said.iter().any(
+            |l| l.starts_with("Rested 34 hours. It is ") && l.ends_with(". Cycle clock reset.")
+        ),
+        "{said:?}"
+    );
+    let p = profile(&app);
+    assert!(approx(p.game_hours, before + 34.0), "{}", p.game_hours);
+    assert_eq!(p.hos.cycle_used_min(), 0.0);
+    assert!(p.hos.restart_complete());
+    assert_eq!(p.hos.driving_min, 0.0);
+    assert_eq!(p.fatigue, 0.0);
+    assert_eq!(p.duty_log.segments.len(), log_before + 1);
+    let entry = p.duty_log.segments.last().expect("the restart's entry");
+    assert_eq!(entry.status, "sleeper_berth");
+    assert_eq!(entry.note, "cycle restart");
+    assert!(p.achievements.iter().any(|a| a == "restart_34"));
+    assert!(
+        restart_rows(&app).is_empty(),
+        "{:?}",
+        labels::<CityMenuState>(&app)
+    );
+}
+
+#[test]
+fn test_a_night_at_a_spent_cycle_counts_toward_the_restart_row() {
+    let mut app = a_terminal_with_cycle("Night First", "Austin", 70.0);
+    app.clear_speech();
+    select::<CityMenuState>(&mut app, "Sleep 10 hours");
+    let said = app.main_lines();
+    assert!(
+        said.iter().any(|l| l.starts_with("Slept 10 hours. It is ")
+            && l.ends_with(". Your cycle is still used up. Rest 24 hours more to restart it.")),
+        "{said:?}"
+    );
+    assert!(
+        has_row(&app, "Rest 24 hours more to finish a 34-hour restart"),
+        "{:?}",
+        labels::<CityMenuState>(&app)
+    );
+    let before = profile(&app).game_hours;
+    app.clear_speech();
+    select::<CityMenuState>(&mut app, "Rest 24 hours more");
+    let said = app.main_lines();
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("Rested 24 hours more. It is ")
+                && l.ends_with(". Cycle clock reset.")),
+        "{said:?}"
+    );
+    assert!(approx(profile(&app).game_hours, before + 24.0));
+    assert!(profile(&app).hos.restart_complete());
+    assert!(restart_rows(&app).is_empty());
+}
+
+#[test]
+fn test_canadian_rules_at_the_terminal_read_36_hours_off() {
+    let mut app = TestApp::new();
+    career(&mut app, "North Week", "Toronto");
+    {
+        let p = profile_mut(&mut app);
+        p.hos.set_rules(ff_core::sim::hos::HosRules::CanadaSouth60);
+        p.hos.drive(600.0);
+        p.hos.cycle_entries = vec![ff_core::sim::hos::CycleEntry {
+            end_min: p.hos.cycle_clock_min,
+            on_duty_min: 70.0 * 60.0,
+        }];
+    }
+    let city = CityMenuState::new(&app.ctx, false);
+    app.push_state(city);
+    assert!(
+        has_row(&app, "Take 36 hours off"),
+        "{:?}",
+        labels::<CityMenuState>(&app)
+    );
+    let before = profile(&app).game_hours;
+    select::<CityMenuState>(&mut app, "Take 36 hours off");
+    assert!(approx(profile(&app).game_hours, before + 36.0));
+    assert!(profile(&app).hos.restart_complete());
+}
+
+#[test]
+fn test_waiting_out_a_long_suspension_restarts_the_cycle() {
+    let mut app = a_terminal_with_cycle("Long Wait", "Austin", 70.0);
+    {
+        let p = profile_mut(&mut app);
+        let now = p.game_hours;
+        p.driving_record.suspended_until_h = now + 60.0 * 24.0;
+    }
+    with_state_mut::<CityMenuState, _>(&mut app, |s, ctx| s.wait_out_suspension(ctx));
+    let p = profile(&app);
+    assert_eq!(p.hos.cycle_used_min(), 0.0);
+    assert!(p.hos.restart_complete());
+    assert_eq!(p.hos.driving_min, 0.0);
+}
+
+#[test]
 fn test_city_sleep_when_already_rested_needs_a_second_enter() {
     // Pressing Enter on Sleep right after a reset used to quietly burn another
     // 10 hours; a rested driver now gets a warning first.
@@ -293,11 +538,42 @@ fn test_dispatch_warns_before_accepting_job_that_exceeds_current_hos() {
         "{:?}",
         app.main_lines()
     );
+    // The warning is about hours; the ELD status sentence was noise there.
+    assert!(!app.main_lines().last().unwrap().contains("ELD status"));
     assert!(profile(&app).active_trip.is_none());
 
     board.accept(&mut app.ctx, 0);
     app.ctx.run_deferred();
 
+    assert!(profile(&app).active_trip.is_some());
+}
+
+#[test]
+fn test_dispatch_does_not_warn_for_a_team_load_on_spent_hours() {
+    // Issue 590: a team load accepted near the end of a shift was warned
+    // about an extra rest, though the co-driver can take the first shift.
+    let mut app = TestApp::new();
+    app.record_audio();
+    app.ctx.profile = Some(Profile::named_in("HOS Team", "Austin"));
+    app.ctx.settings.hos_mode = "realistic".to_string();
+    let drive_limit = limits("realistic").expect("realistic has limits").0;
+    profile_mut(&mut app).hos.drive(drive_limit - 30.0);
+    let jobs = austin_offers(&app);
+    let mut job = job_with_supported_route(&app, "Austin", 2, &jobs);
+    job.team = true;
+    let mut board = JobBoardState::new(&app.ctx, vec![job]);
+
+    app.clear_speech();
+    board.accept(&mut app.ctx, 0);
+    app.ctx.run_deferred();
+
+    assert!(
+        !app.main_lines()
+            .iter()
+            .any(|line| line.contains("extra rest")),
+        "{:?}",
+        app.main_lines()
+    );
     assert!(profile(&app).active_trip.is_some());
 }
 
@@ -472,9 +748,15 @@ fn warn_sleep_and_reopen(app: &mut TestApp, xp: f64) -> (Job, i64, i64) {
 
     open_freight_market(&mut app.ctx);
     app.ctx.run_deferred();
-    let count = with_state::<JobBoardState, _>(app, |b, _| b.jobs.len());
+    // Only a load posted on the tired clock draws the warning; any other
+    // is taken on Enter and leaves the board.
+    let mut order: Vec<usize> = with_state::<JobBoardState, _>(app, |b, _| {
+        (0..b.jobs.len())
+            .filter(|i| b.jobs[*i].deadline_covers_rest)
+            .collect()
+    });
     let mut warned = None;
-    for index in 0..count {
+    for index in order.drain(..) {
         app.clear_speech();
         with_state_mut::<JobBoardState, _>(app, |b, ctx| b.accept(ctx, index));
         app.ctx.run_deferred();
@@ -604,4 +886,95 @@ fn test_a_load_staged_at_the_home_yard_opens_the_pickup_without_a_deadhead() {
     let said = app.main_lines().join(" ");
     assert!(said.contains("The load is here in the yard."), "{said}");
     assert!(!said.contains("Deadhead"), "{said}");
+}
+
+/// What `start_loaded_drive` says leaving Austin at local hour `hour`, and
+/// the night-hours line the run should carry.
+fn austin_departure_at(hour: f64) -> (String, Option<String>) {
+    let mut app = TestApp::new();
+    app.ctx.profile = Some(Profile::named_in("Night Departure", "Austin"));
+    app.ctx.settings.hos_mode = "realistic".to_string();
+    let job = job_with_supported_route(&app, "Austin", 2, &austin_offers(&app));
+    let route = app
+        .ctx
+        .world
+        .supported_route(&job.origin, &job.destination, None)
+        .unwrap()
+        .unwrap();
+    // Austin keeps Central time, an hour behind the reference clock.
+    app.ctx.profile.as_mut().unwrap().game_hours = 48.0 + hour + 1.0;
+    let drive_h = plan_hos(route.miles(), Some(&route), Some(app.ctx.world), None).drive_h;
+    let expected = ff_core::sim::hos::night_driving_line(hour, drive_h);
+    start_loaded_drive(&mut app.ctx, job, route, LoadedDriveOptions::default());
+    (app.main_lines().join(" "), expected)
+}
+
+#[test]
+fn the_departure_line_says_how_much_of_the_run_falls_at_night() {
+    let (said, expected) = austin_departure_at(23.0);
+    let expected = expected.expect("a run leaving at 11 PM drives at night");
+    assert!(said.contains(&expected), "{expected:?} missing from {said}");
+}
+
+#[test]
+fn the_departure_line_says_nothing_of_night_on_a_daytime_run() {
+    let (said, expected) = austin_departure_at(8.0);
+    assert_eq!(expected, None);
+    assert!(!said.contains("night driving"), "{said}");
+}
+
+/// Under Canadian rules a load into the United States plans from the US
+/// counts, so the accept confirm reads the US hours line in place of the
+/// Canadian readout; a load that stays in Canada reads the Canadian one
+/// (director, 2026-11-25).
+#[test]
+fn test_dispatch_confirm_reads_the_counts_the_plan_started_from() {
+    use ff_core::models::jobs::cargo_type;
+    use ff_core::sim::hos::HosRules;
+    for (destination, driven_h, us) in [
+        ("grand_forks_nd_us", 10.5, true),
+        ("portage_la_prairie_mb_ca", 12.75, false),
+    ] {
+        let mut app = TestApp::new();
+        app.record_audio();
+        app.ctx.profile = Some(Profile::named_in("Border Confirm", "Winnipeg"));
+        app.ctx.settings.hos_mode = "realistic".to_string();
+        {
+            let p = profile_mut(&mut app);
+            p.carrier_key = "longspur_transport".to_string();
+            p.hos.set_rules(HosRules::CanadaSouth60);
+            p.hos.drive(driven_h * 60.0);
+        }
+        let job = Job::new(
+            cargo_type("general").expect("general freight"),
+            12.0,
+            "winnipeg_mb_ca",
+            "Winnipeg Cross-Dock",
+            destination,
+            100.0,
+            900.0,
+            24.0,
+        );
+        let mut board = JobBoardState::new(&app.ctx, vec![job]);
+        app.clear_speech();
+        board.accept(&mut app.ctx, 0);
+        app.ctx.run_deferred();
+        let line = app.main_lines().last().cloned().unwrap_or_default();
+        assert!(
+            line.starts_with("Needs an extra rest on this shift's hours."),
+            "{line}"
+        );
+        if us {
+            assert_eq!(
+                line,
+                "Needs an extra rest on this shift's hours. US hours rules. 30 minutes of \
+                 driving and 3.5 hours on duty left. Enter again to accept."
+            );
+        } else {
+            assert!(line.contains("Canadian hours rules."), "{line}");
+            assert!(!line.contains("US hours rules."), "{line}");
+        }
+        drop(board);
+        drop(app);
+    }
 }

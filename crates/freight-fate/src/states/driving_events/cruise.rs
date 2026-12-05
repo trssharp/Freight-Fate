@@ -2,6 +2,7 @@
 //! keeper, and the keeper's own snubs.
 
 use ff_core::pyfmt::round_py;
+use ff_core::sim::keeper_follow::FollowEvent;
 use ff_core::sim::trip::is_highway_zone_reason;
 use ff_core::speech_pacing::SpeechCategory;
 use ff_core::speech_text::SpokenMessage;
@@ -50,7 +51,7 @@ impl DrivingState {
         }
         if self.speed_control_armed || self.keeper_mph.is_some() || self.cruise_mph.is_some() {
             self.disarm_speed_control(ctx);
-            self.say_plain(ctx, "Automatic speed control off.");
+            self.say_plain(ctx, "Cruise off.");
             return;
         }
         let position = self.trip.position_mi;
@@ -68,12 +69,23 @@ impl DrivingState {
             let minimum = ctx.settings.speed_text(CRUISE_MIN_MPH);
             self.say_plain(
                 ctx,
-                format!("Adaptive cruise needs the engine running and at least {minimum}."),
+                format!("Cruise needs the engine running and at least {minimum}."),
             );
             return;
         }
         let speed = self.trip.truck.speed_mph();
         self.engage_cruise(ctx, speed, false);
+    }
+
+    /// The number an automatic handoff sets cruise to when the driver set
+    /// none: the limit here, or, on the town streets at a leg's end, the
+    /// first limit past them. Cruise set to a town limit stayed at it on the
+    /// highway out of town; set past it, cruise's own limit cap holds the
+    /// truck in town and lets it build once the town ends.
+    pub fn handoff_cruise_target(&self, limit: f64) -> f64 {
+        self.trip
+            .limit_past_town(self.trip.position_mi)
+            .map_or(limit, |past| past.max(limit))
     }
 
     /// Start adaptive cruise as part of the armed speed-control session.
@@ -84,6 +96,32 @@ impl DrivingState {
 
     fn engage_departure_cruise(&mut self, ctx: &mut GameContext, target_mph: f64) {
         self.engage_cruise_with_transition(ctx, target_mph, Some("Acceleration lane"));
+    }
+
+    /// Why cruise holds a posted cap below its set speed, as the resume
+    /// line says it: " through the construction zone", " for the 30 limit".
+    pub(crate) fn limit_cap_note(
+        &mut self,
+        ctx: &GameContext,
+        reason: Option<&str>,
+        posted: f64,
+    ) -> String {
+        match reason {
+            Some("construction" | "construction merge") => {
+                " through the construction zone".to_string()
+            }
+            Some("heavy traffic") => " through the heavy traffic".to_string(),
+            // Which limit, and whether it is in force yet: "for the lower
+            // limit" in a 70 read as cruise ignoring the road (owner,
+            // 2026-10-25).
+            // "ahead" is kept on purpose: it is the only word saying the
+            // limit is not in force yet, the exception the no-ahead rule
+            // allows (director, R1 follow-up, 2026-11-22).
+            _ if posted < self.trip.speed_limit_at(self.trip.position_mi).0 => {
+                format!(" for the {} limit ahead", ctx.settings.speed_value(posted))
+            }
+            _ => format!(" for the {} limit", ctx.settings.speed_value(posted)),
+        }
     }
 
     fn engage_cruise_with_transition(
@@ -133,8 +171,6 @@ impl DrivingState {
         self.acc_following = false;
         self.acc_weather_gap_said = false;
         self.acc_limit_capped = false;
-        self.acc_limit_cap_said = None;
-        self.acc_limit_hold = None;
         self.acc_weather_cap_said = None;
         let mut effective_mph = match self.cruise_exit_mph {
             Some(exit) => set.min(exit),
@@ -148,6 +184,17 @@ impl DrivingState {
         } else {
             String::new()
         };
+        // The exit's number never sits over the posting the truck is in. At
+        // the Blue Water Bridge approach, posted 50 km/h, cruise set 56 "for
+        // the exit" and the game then warned the driver about a speed it chose
+        // itself (agent drive, 2026-11-22).
+        if self.cruise_exit_mph.is_some() {
+            let (here, _) = self.trip.speed_limit_at(self.trip.position_mi);
+            if here < effective_mph {
+                effective_mph = here;
+                exit_note = format!(" for the {} limit", ctx.settings.speed_value(here));
+            }
+        }
         // Name the number the truck will actually hold. The resume line used
         // to speak the SET speed while a zone cap silently pinned the working
         // target far below it: clear of the visible queue in a heavy-traffic
@@ -164,20 +211,20 @@ impl DrivingState {
             posted + ACC_LIMIT_OFFSET_MPH
         };
         if cap_mph < effective_mph {
+            // The line below names this cap, so the loop must not announce
+            // it again as news.
+            self.acc_limit_cap_said = Some(
+                self.acc_limit_cap_said
+                    .map_or(cap_mph, |said| said.min(cap_mph)),
+            );
+            if !restricted {
+                self.trip.note_limit_preannounced(cap_mph);
+            }
             effective_mph = cap_mph;
-            exit_note = match limit_reason.as_deref() {
-                Some("construction" | "construction merge") => {
-                    " through the construction zone".to_string()
-                }
-                Some("heavy traffic") => " through the heavy traffic".to_string(),
-                // Which limit, and whether it is in force yet: "for the lower
-                // limit" in a 70 read as cruise ignoring the road (owner,
-                // 2026-10-25).
-                _ if posted < self.trip.speed_limit_at(self.trip.position_mi).0 => {
-                    format!(" for the {} limit ahead", ctx.settings.speed_value(posted))
-                }
-                _ => format!(" for the {} limit", ctx.settings.speed_value(posted)),
-            };
+            exit_note = self.limit_cap_note(ctx, limit_reason.as_deref(), posted);
+        } else if self.acc_limit_hold.is_none() && self.construction_slowdown.is_none() {
+            // Nothing ahead is being slowed for: the next drop is news.
+            self.acc_limit_cap_said = None;
         }
         let effects = self.trip.weather.effects();
         if effects.is_adverse() && effects.safe_speed_mph < effective_mph {
@@ -195,7 +242,7 @@ impl DrivingState {
             ctx.audio.play_with("ui/notify", 0.5, 0.0);
         }
         let message = format!(
-            "Adaptive cruise {} at {}{exit_note}.",
+            "Cruise {} at {}{exit_note}.",
             if transition_label.is_some() {
                 "resuming"
             } else {
@@ -203,6 +250,19 @@ impl DrivingState {
             },
             ctx.settings.speed_text(effective_mph)
         );
+        // The open-road bridge already said this resume, its number and why.
+        let bridge_said = self.bridge_resume_said.take();
+        let already_said = transition_label == Some("Open road")
+            && bridge_said.is_some_and(|(said, note)| {
+                // "for the 30 limit ahead" said at the bridge is the same
+                // news as "for the 30 limit" once the truck is in it.
+                let same_reason = note == exit_note
+                    || (note.starts_with(" for the ") && exit_note.starts_with(" for the "));
+                (said - round_py(effective_mph)).abs() < 0.5 && same_reason
+            });
+        if already_said {
+            return;
+        }
         if transition_label.is_some() {
             // ROUTE: automation retaking the pedals after a zone, the same
             // handoff as the keeper's resume line (driving_speed_control 291,
@@ -245,7 +305,7 @@ impl DrivingState {
         // below. Telling a paused driver to press K sent them to the key that
         // switches it off (2026-09-28).
         if self.cruise_mph.is_none() && self.keeper_mph.is_none() && !self.speed_control_armed {
-            self.say_plain(ctx, "Adaptive cruise off.");
+            self.say_plain(ctx, "Cruise off.");
             return;
         }
         let base = match self.speed_control_target_mph {
@@ -256,7 +316,7 @@ impl DrivingState {
                 CRUISE_MIN_MPH.max(limit)
             }
         };
-        let target = cruise_step_target(base, direction, fine);
+        let target = cruise_step_target_in(base, direction, fine, ctx.settings.imperial());
         self.speed_control_target_mph = Some(target);
         if self.cruise_mph.is_some() {
             self.cruise_mph = Some(target);
@@ -264,7 +324,7 @@ impl DrivingState {
                 let ramp_target = target.min(exit);
                 let message = SpokenMessage::with_terse(
                     format!(
-                        "Open-road cruise target {}. Ramp approach target {}.",
+                        "Cruise speed {}. Ramp approach {}.",
                         ctx.settings.speed_text(target),
                         ctx.settings.speed_text(ramp_target)
                     ),
@@ -281,17 +341,14 @@ impl DrivingState {
                 // control they are holding, so a sentence per press is the
                 // unit repeated, not information (owner, 2026-08-17).
                 let message = SpokenMessage::with_terse(
-                    format!("Adaptive cruise {}.", ctx.settings.speed_text(target)),
+                    format!("Cruise {}.", ctx.settings.speed_text(target)),
                     format!("{}.", self.speed_number(ctx, target)),
                 );
                 ctx.say_with(message, Say::new().category(SpeechCategory::Confirmation));
             }
         } else {
             let message = SpokenMessage::with_terse(
-                format!(
-                    "Open-road cruise target {}.",
-                    ctx.settings.speed_text(target)
-                ),
+                format!("Cruise speed {}.", ctx.settings.speed_text(target)),
                 format!("{}.", self.speed_number(ctx, target)),
             );
             ctx.say_with(message, Say::new().category(SpeechCategory::Confirmation));
@@ -342,7 +399,7 @@ impl DrivingState {
         if !self.trip.truck.engine_on || (target_mph.is_none() && speed < KEEPER_MIN_MPH) {
             self.say_plain(
                 ctx,
-                "The speed keeper needs the engine running and the truck rolling.",
+                "Cruise needs the engine running and the truck rolling.",
             );
             return;
         }
@@ -382,7 +439,7 @@ impl DrivingState {
             // throttle, and a driver who assumed it still held speed needs to
             // hear that (automation-handoff sweep, 2026-08-20, the deferred
             // 2026-08-15 audit).
-            self.say_route_confirmation(ctx, "Speed keeper off.");
+            self.say_route_confirmation(ctx, "Cruise off.");
             return;
         }
         let position = self.trip.position_mi;
@@ -398,7 +455,9 @@ impl DrivingState {
             // keeper bridged the crawl -- so this runs ahead of the manual
             // override below, which would otherwise hold the handoff until
             // the key lifted.
-            let target_mph = self.speed_control_target_mph.unwrap_or(limit);
+            let target_mph = self
+                .speed_control_target_mph
+                .unwrap_or_else(|| self.handoff_cruise_target(limit));
             self.cancel_keeper(ctx, true);
             self.engage_cruise(ctx, target_mph, true);
             return;
@@ -465,7 +524,9 @@ impl DrivingState {
             zone_reason = Some(KEEPER_OPEN_ROAD_BRIDGE.to_string());
         }
         let Some(zone_reason) = zone_reason else {
-            let target_mph = self.speed_control_target_mph.unwrap_or(limit);
+            let target_mph = self
+                .speed_control_target_mph
+                .unwrap_or_else(|| self.handoff_cruise_target(limit));
             self.cancel_keeper(ctx, true);
             self.engage_cruise(ctx, target_mph, true);
             return;
@@ -484,7 +545,7 @@ impl DrivingState {
                 target_mph = KEEPER_MIN_MPH.max(*ahead_mph - KEEPER_EASE_UNDERSHOOT_MPH);
                 // "Easing" is a line about slowing down. A truck already
                 // under the number, building speed from a stop, is not being
-                // eased: it heard "speed keeper easing to 15" while climbing
+                // eased: it heard "cruise easing to 15" while climbing
                 // from 9 (agent drive A, 2026-09-24). Nor is one inside the
                 // keeper's own ripple over it, which the snub threshold
                 // polices. Left unmarked, so the line still comes if the
@@ -499,8 +560,8 @@ impl DrivingState {
                 if !matches!(ahead_reason.as_str(), "turn" | "curve") && fresh {
                     self.keeper_ease_said = Some(*ahead_mph);
                     let reason = match ahead_reason.as_str() {
-                        "construction" => "Construction zone ahead",
-                        "heavy traffic" => "Heavy traffic ahead",
+                        "construction" => "Construction zone",
+                        "heavy traffic" => "Heavy traffic",
                         _ => "Posted limit lower",
                     };
                     // ROUTE, not the ambient default: same family as the adaptive
@@ -513,11 +574,8 @@ impl DrivingState {
                     self.say_route_confirmation(
                         ctx,
                         SpokenMessage::with_terse(
-                            format!("{reason}; speed keeper easing to {eased}."),
-                            format!(
-                                "Speed keeper easing to {}.",
-                                ctx.settings.speed_value(*ahead_mph)
-                            ),
+                            format!("{reason}, cruise easing to {eased}."),
+                            format!("Cruise easing to {}.", ctx.settings.speed_value(*ahead_mph)),
                         ),
                     );
                     // This line already named the number for a plain posted-limit
@@ -532,21 +590,41 @@ impl DrivingState {
             _ => {}
         }
         let context = self.trip.traffic_context();
+        let follow = match context.as_ref() {
+            None => FollowEvent::NoLead,
+            Some(context) => {
+                let scale = self.trip.effective_time_scale();
+                let ease_mi = self.keeper_ease_mi(context.lead.speed_mph, scale);
+                FollowEvent::Lead {
+                    key: &context.lead.key,
+                    slower: context.lead.speed_mph < target_mph,
+                    // Once there is a reason to shed for it, on the keeper's
+                    // own ease law. Matching a slower vehicle the moment it is
+                    // visible meant matching one two and a half miles off (the
+                    // traffic bubble's whole reach), so a car doing 35 in a 45
+                    // work zone put the truck at 35 from the far end of the
+                    // zone with nothing said. The stopped-queue case still
+                    // lands here: a standstill lead prices out at zero, and
+                    // the gap to it is inside anybody's window.
+                    in_window: context.gap_mi <= ease_mi,
+                }
+            }
+        };
+        // The window only STARTS the follow. It is priced from the truck's
+        // speed now, so it shrank back past the car the moment the snub took
+        // a few miles an hour off, and the keeper let go, throttled up and
+        // braked again: a fresh application every cycle, and the spring
+        // brakes behind a car doing 21 in a work zone (issue 520).
+        let prev_follow = self.keeper_follow.clone();
+        self.keeper_follow = self.keeper_follow.next(follow);
+        if ff_core::sim::keeper_follow::KeeperFollow::locked_on_from(
+            &prev_follow,
+            &self.keeper_follow,
+        ) {
+            ctx.audio.play(assist_cues::KEEPER_LOCK_KEY);
+        }
         if let Some(context) = context.as_ref() {
-            let scale = self.trip.effective_time_scale();
-            let ease_mi = self.keeper_ease_mi(context.lead.speed_mph, scale);
-            if context.gap_seconds() <= KEEPER_GAP_SECONDS
-                || (context.lead.speed_mph < target_mph
-                    // Once there is a reason to shed for it, on the keeper's own
-                    // ease law. Matching a slower vehicle the moment it is visible
-                    // meant matching one two and a half miles off (the traffic
-                    // bubble's whole reach), so a car doing 35 in a 45 work zone
-                    // put the truck at 35 from the far end of the zone with
-                    // nothing said. The stopped-queue case still lands here: a
-                    // standstill lead prices out at zero, and the gap to it is
-                    // inside anybody's window.
-                    && context.gap_mi <= ease_mi)
-            {
+            if self.keeper_follow.following() || context.gap_seconds() <= KEEPER_GAP_SECONDS {
                 // Creep along with the queue, all the way down to a stop, and roll
                 // again when it moves -- gates and work zones are queue country.
                 target_mph = target_mph.min(context.lead.speed_mph);
@@ -554,7 +632,7 @@ impl DrivingState {
         }
         // Publish what the keeper is really holding and why, for the status
         // keys, the way the cruise loop does. A slow car held the truck at 51
-        // through twenty miles of a 58 zone while Space answered "speed keeper
+        // through twenty miles of a 58 zone while Space answered "cruise
         // holding 58" every time, with no reason: the number was the set one
         // and nothing named the car (agent drive, I-35, 2026-09-11).
         self.keeper_held_mph = Some(target_mph);
@@ -562,7 +640,7 @@ impl DrivingState {
             .as_ref()
             .is_some_and(|c| (target_mph - c.lead.speed_mph).abs() < 0.01)
         {
-            "for the traffic ahead".to_string()
+            "for the traffic".to_string()
         } else {
             String::new()
         };
@@ -574,10 +652,24 @@ impl DrivingState {
                     && self.trip.truck.speed_mph() >= CRUISE_MIN_MPH
             })
         {
-            let target_mph = self.speed_control_target_mph.unwrap_or(limit);
+            let target_mph = self
+                .speed_control_target_mph
+                .unwrap_or_else(|| self.handoff_cruise_target(limit));
             self.cancel_keeper(ctx, true);
             self.engage_departure_cruise(ctx, target_mph);
             return;
+        }
+        if let ff_core::sim::predictive_cruise::PredictiveCruiseState::ResumingSmooth {
+            ramp_mph_per_s,
+            ..
+        } = self.predictive_cruise
+        {
+            let floor = self
+                .cruise_working_mph
+                .unwrap_or_else(|| self.trip.truck.speed_mph());
+            let ramped = (floor + ramp_mph_per_s * dt).min(target_mph);
+            self.cruise_working_mph = Some(ramped);
+            target_mph = target_mph.min(ramped);
         }
         let error = target_mph - self.trip.truck.speed_mph();
         // Feed-forward first, exactly as adaptive cruise does: the truck's own
@@ -638,8 +730,66 @@ impl DrivingState {
                 applied = 0.0;
             }
         }
+        // Never more than the drive wheels can put down: on ice a keeper at
+        // full throttle spun them (`TruckState::assist_throttle_cap`).
+        let applied = applied.min(self.trip.truck.assist_throttle_cap());
         self.trip.truck.throttle = applied;
         self.say_keeper_out_of_truck(ctx, dt, error, applied);
+        // Grade-aware jake anticipation for speed keeper: stage the retarder
+        // before service brakes when descending or cresting into a downgrade.
+        let keeper_stalk_open = ctx.settings.predictive_cruise
+            && ctx.settings.descent_speed_control != "off"
+            && self.assist_jake_allowed(ctx);
+        let keeper_ceiling = JAKE_STAGES.min(0.max(self.auto_jake_max_stage()));
+        let preview_grade = self.preview_grade_ahead().map(|(g, _)| g).unwrap_or(0.0);
+        let climb_ahead = preview_grade.max(0.0);
+        let descent_ahead = preview_grade.min(0.0);
+        let crest_preview = if self.trip.truck.grade > 0.01 && descent_ahead < 0.0 {
+            descent_ahead
+        } else {
+            0.0
+        };
+        let jake_warranted_or_steep = self.retarder_warranted()
+            || self.descent_safe_mph.is_some()
+            || descent_ahead <= -ff_core::sim::predictive_cruise::JAKE_ANTICIPATE_STEEP_GRADE;
+        if self.cruise_mph.is_none() {
+            if ctx.settings.predictive_cruise {
+                self.predictive_cruise = self.predictive_cruise.next(
+                    ff_core::sim::predictive_cruise::PredictiveCruiseEvent::Update {
+                        speed_mph: self.trip.truck.speed_mph(),
+                        target_mph,
+                        grade_here: self.trip.truck.grade,
+                        climb_ahead,
+                        descent_ahead,
+                        crest_preview,
+                        jake_available: keeper_stalk_open && jake_warranted_or_steep,
+                        jake_ceiling: keeper_ceiling,
+                    },
+                );
+            } else {
+                self.predictive_cruise = self
+                    .predictive_cruise
+                    .next(ff_core::sim::predictive_cruise::PredictiveCruiseEvent::Disengaged);
+            }
+        }
+        let driver_owns_jake = self.auto_jake
+            || (self.keeper_jake_stage == 0
+                && self.cruise_jake_stage == 0
+                && self.trip.truck.engine_brake_stage > 0);
+        if !driver_owns_jake {
+            let wanted_keeper_jake =
+                if keeper_stalk_open && jake_warranted_or_steep && -error > -1.0 {
+                    self.predictive_cruise
+                        .anticipated_jake_stage()
+                        .min(keeper_ceiling)
+                } else {
+                    0
+                };
+            if wanted_keeper_jake != self.keeper_jake_stage {
+                self.keeper_jake_stage = wanted_keeper_jake;
+                self.trip.truck.engine_brake_stage = wanted_keeper_jake;
+            }
+        }
         self.keeper_snub_brakes(ctx, dt, -error, target_mph);
         self.keeper_corner_brakes();
     }
@@ -735,7 +885,12 @@ impl DrivingState {
         applied: f64,
     ) {
         self.keeper_droop_cue_s = 0.0f64.max(self.keeper_droop_cue_s - dt);
+        // Losing speed, too: a target that has just gone up (a cap let go)
+        // floors the pedal on a climb the truck is still gaining on, and
+        // "Cruise down to 59 on this grade" there was heard as cruise's new
+        // number while it built to 77 (agent drive, Oshawa, 2026-11-25).
         let beaten = applied >= CRUISE_FLOORED_THROTTLE
+            && self.trip.truck.net_accel_mph_per_s() <= 0.0
             && self.trip.truck.grade * 100.0 >= CRUISE_GRADE_BEATEN_PCT
             && error > KEEPER_DROOP_MPH;
         if !beaten {
@@ -760,7 +915,7 @@ impl DrivingState {
         let held = ctx.settings.speed_text(self.trip.truck.speed_mph());
         let mut opts = SayEvent::queued();
         opts.category = Some(SpeechCategory::Status);
-        ctx.say_event_with(format!("Speed keeper down to {held} on this grade."), opts);
+        ctx.say_event_with(format!("Cruise down to {held} on this grade."), opts);
     }
 
     /// Hand the keeper back up to street speed when the street changes.
@@ -805,9 +960,9 @@ impl DrivingState {
         // handoff sweep, 2026-08-20, the deferred 2026-08-15 audit).
         let held = ctx.settings.speed_text(limit);
         let spoken = if zone_reason == "acceleration lane" {
-            format!("Speed keeper building to {held} for the merge.")
+            format!("Cruise building to {held} for the merge.")
         } else if zone_reason == KEEPER_OPEN_ROAD_BRIDGE {
-            format!("Speed keeper building to {held}.")
+            format!("Cruise building to {held}.")
         } else {
             keeper_holding_line(&held, zone_reason)
         };
@@ -838,7 +993,11 @@ impl DrivingState {
         // when it started, holds that pedal onto a steepening hill and simply
         // accelerates against it.
         let gravity_mps2 = 0.0f64.max(-self.trip.truck.grade) * G;
-        let wanted = KEEPER_SNUB_MAX_BRAKE.min(KEEPER_SNUB_MIN_BRAKE.max(
+        // The ceiling is a dry-road pedal; on ice the same ceiling is a
+        // seventh of the stop, so it is carried to the grip under the wheels.
+        // The sizing below already divides by this road's full stop.
+        let max_brake = self.trip.truck.assist_brake_pedal(KEEPER_SNUB_MAX_BRAKE);
+        let wanted = max_brake.min(KEEPER_SNUB_MIN_BRAKE.max(
             (KEEPER_SNUB_DECEL_MPS2 + gravity_mps2) / assist_full_decel_mps2(&self.trip.truck),
         ));
         if self.keeper_corner_braking {
@@ -871,7 +1030,7 @@ impl DrivingState {
         // Pressing everything it has and still riding well over the number:
         // say so. An assist that quietly holds the wrong speed is the one
         // thing a driver who cannot see the speedometer cannot catch.
-        let maxed = self.keeper_snub >= KEEPER_SNUB_MAX_BRAKE - 1e-6;
+        let maxed = self.keeper_snub >= max_brake - 1e-6;
         if maxed && over > KEEPER_OVERRUN_MPH {
             self.keeper_overrun_s += dt;
         } else {
@@ -891,10 +1050,7 @@ impl DrivingState {
                 ""
             };
             let held = ctx.settings.speed_text(target_mph);
-            self.say_safety_interrupt(
-                ctx,
-                &format!("Speed keeper can't hold {held}{because}. Brake."),
-            );
+            self.say_safety_interrupt(ctx, &format!("Cruise can't hold {held}{because}. Brake."));
         }
     }
 
@@ -933,11 +1089,11 @@ impl DrivingState {
     }
 }
 
-/// "Speed keeper holding 30 miles per hour through the work zone", or no
+/// "Cruise holding 30 miles per hour through the work zone", or no
 /// zone at all on a street, which is just a street (`spoken_zone`).
 pub(crate) fn keeper_holding_line(held: &str, zone_reason: &str) -> String {
     match ff_core::sim::trip::spoken_zone(zone_reason) {
-        Some(zone) => format!("Speed keeper holding {held} through {zone}."),
-        None => format!("Speed keeper holding {held}."),
+        Some(zone) => format!("Cruise holding {held} through {zone}."),
+        None => format!("Cruise holding {held}."),
     }
 }

@@ -455,7 +455,9 @@ fn test_the_bar_tone_lapses_the_moment_the_terminal_is_done() {
 fn test_the_bar_milestones_stay_outside_the_tick_range() {
     let mut app = TestApp::new();
     let d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
 
     let standard = d.ramp_bar_milestones(&app.ctx);
     assert!(!standard.is_empty());
@@ -469,7 +471,9 @@ fn test_quiet_keeps_the_far_call_and_the_handoff_to_the_tick() {
     // the stop bar beeps come in, so the sound will do the guiding".
     let mut app = TestApp::new();
     let d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
     app.ctx.settings.driving_speech = "quiet".to_string();
 
     let quiet = d.ramp_bar_milestones(&app.ctx);
@@ -1020,6 +1024,49 @@ fn test_a_landmark_keeps_its_place_in_the_queue() {
 }
 
 #[test]
+fn test_bridge_and_river_calls_do_not_wait_in_the_scenery_queue() {
+    let mut app = TestApp::new();
+    let mut d = a_real_drive(&mut app);
+    app.ctx.settings.chatter_rivers = true;
+    d.ambient_event_cooldown_s = 5.0;
+    app.clear_speech();
+
+    for (category, name) in [("bridge", "Test Bridge"), ("river", "Test River")] {
+        d.handle_trip_event(
+            &mut app.ctx,
+            &an_event(
+                TripEventKind::Landmark,
+                &format!("Crossing the {name}."),
+                TripEventData {
+                    category: Some(category.to_string()),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    let spoken = app.event_lines().join(" ");
+    assert!(spoken.contains("Test Bridge."), "{spoken}");
+    assert!(spoken.contains("Test River."), "{spoken}");
+    assert!(d.pending_ambient_events.is_empty());
+
+    app.ctx.settings.chatter_rivers = false;
+    app.clear_speech();
+    d.handle_trip_event(
+        &mut app.ctx,
+        &an_event(
+            TripEventKind::Landmark,
+            "Crossing the Muted Bridge.",
+            TripEventData {
+                category: Some("bridge".to_string()),
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(app.event_lines().is_empty());
+    assert!(d.pending_ambient_events.is_empty());
+}
+
+#[test]
 fn test_a_planned_stop_never_rides_the_ambient_channel() {
     // Tester Darren, 2026-08-11: the stop the player PLANNED is the drive,
     // not a notice.
@@ -1272,7 +1319,9 @@ fn test_exit_traffic_is_news_only_to_a_driver_taking_that_exit() {
 fn test_the_dial_answers_with_the_figure_alone_at_quiet() {
     let mut app = TestApp::new();
     let d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
     assert_eq!(d.speed_number(&app.ctx, 62.0), "62");
 }
 
@@ -1328,7 +1377,7 @@ fn test_the_dial_with_cruise_off_says_it_is_off() {
     d.adjust_cruise(&mut app.ctx, 1, false);
 
     let spoken = app.main_lines().join(" ");
-    assert_eq!(spoken, "Adaptive cruise off.");
+    assert_eq!(spoken, "Cruise off.");
 }
 
 #[test]
@@ -1430,7 +1479,7 @@ fn test_the_keeper_owns_up_when_it_cannot_hold_the_number() {
 
     assert!(d.keeper_overrun_said);
     let spoken = app.event_lines().join(" ");
-    assert!(spoken.contains("Speed keeper can't hold"), "{spoken}");
+    assert!(spoken.contains("Cruise can't hold"), "{spoken}");
     assert!(spoken.contains("on this grade"), "{spoken}");
 }
 
@@ -1463,7 +1512,7 @@ fn test_the_limit_lookahead_grows_with_the_speed_to_shed() {
 
 /// The working setpoint walks down in REAL seconds, so under time
 /// compression the truck covers more road while cruise eases than the
-/// physics alone says (roadmap, "Adaptive cruise's own limit lookahead
+/// physics alone says (roadmap, "Cruise's own limit lookahead
 /// ignores time compression").
 #[test]
 fn test_the_limit_lookahead_opens_up_with_time_compression() {
@@ -1550,6 +1599,8 @@ fn test_the_acceleration_lane_closes_with_a_merge_line() {
     // anything, so the line names the gap you need.
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
+    // Staged at the end of the facility streets, on the on-ramp.
+    d.trip.join_highway_after_streets();
     d.departure_ramp_mi = Some(0.05);
     d.trip.truck.start_engine();
     d.trip.truck.velocity_mps = mph_to_mps(20.0);
@@ -1593,6 +1644,8 @@ fn test_a_loaded_yard_mule_keeps_the_merge_handoff_on_the_real_clock() {
     d.trip.truck.transmission.automatic = true;
     d.trip.truck.trailer_attached = true;
     d.weather_mut().current = WeatherKind::Clear;
+    // Staged at the end of the facility streets, on the on-ramp.
+    d.trip.join_highway_after_streets();
     d.departure_ramp_mi = Some(0.05);
     d.trip.truck.start_engine();
     let position = d.trip.position_mi;
@@ -1622,6 +1675,8 @@ fn test_a_loaded_yard_mule_keeps_the_merge_handoff_on_the_real_clock() {
 fn test_a_truck_up_to_speed_gets_the_plain_merge_line() {
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
+    // Staged at the end of the facility streets, on the on-ramp.
+    d.trip.join_highway_after_streets();
     d.departure_ramp_mi = Some(0.05);
     d.trip.truck.start_engine();
     let position = d.trip.position_mi;
@@ -1663,14 +1718,20 @@ fn test_the_gate_query_answers_only_at_a_finished_trip() {
 fn test_the_creep_line_names_the_place_once() {
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
+    d.trip.finished = true;
+    d.destination_exit_taken = true;
+    d.trip.truck.engine_on = true;
+    d.trip.truck.parking_brake = false;
+    d.trip.truck.velocity_mps = 2.0 / 2.23694;
     app.clear_speech();
 
-    d.handle_arrival_creep(&mut app.ctx);
-    assert!(d.arrival_full_stop_said);
+    d.handle_arrival_gate(&mut app.ctx);
+    assert!(d.gate.stop_prompted());
     let first = app.event_lines().len();
+    assert!(first > 0, "the creep line");
 
     app.clear_speech();
-    d.handle_arrival_creep(&mut app.ctx);
+    d.handle_arrival_gate(&mut app.ctx);
     assert!(app.event_lines().is_empty(), "said once ({first} before)");
 }
 
@@ -1754,7 +1815,9 @@ fn test_a_ramp_terminal_call_never_speaks_a_limit_it_does_not_have() {
     for control in ["signal", "stop", "yield", "roundabout"] {
         let mut app = TestApp::new();
         let mut d = a_real_drive(&mut app);
-        app.ctx.settings.imperial_units = true;
+        app.ctx
+            .settings
+            .set_units_mode(ff_core::units::UnitsMode::Imperial);
         app.ctx.settings.driving_speech = "quiet".to_string();
         d.trip.position_mi = 50.0;
         d.trip.zones.clear();
@@ -1831,7 +1894,9 @@ fn test_the_upcoming_readout_never_says_zero_miles() {
     // did not.
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
     d.trip.position_mi = 50.0;
     d.trip.zones.clear();
     d.trip.curves.clear();
@@ -1859,7 +1924,9 @@ fn test_the_upcoming_readout_leaves_highway_stops_on_the_highway() {
     // truck had left the road for, and a ramp end it was already at.
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
     d.trip.position_mi = 50.0;
     d.trip.zones.clear();
     d.trip.curves.clear();
@@ -1886,7 +1953,9 @@ fn test_the_upcoming_readout_moves_as_the_truck_closes() {
     // minutes at a time, which reads as a readout that has stopped working.
     let mut app = TestApp::new();
     let mut d = a_real_drive(&mut app);
-    app.ctx.settings.imperial_units = true;
+    app.ctx
+        .settings
+        .set_units_mode(ff_core::units::UnitsMode::Imperial);
     d.trip.position_mi = 50.0;
     d.trip.zones.clear();
     d.trip.curves.clear();

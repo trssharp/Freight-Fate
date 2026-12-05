@@ -71,6 +71,114 @@ fn parse_key(name: &str) -> Option<(Key, Option<char>)> {
     Some((key, None))
 }
 
+/// The `scenario` tool's fields: one `json!` for the whole tool list would
+/// pass the macro's recursion limit, so the co-driver's counters, the chain
+/// fields and the assist states are added to the rest here.
+fn scenario_properties() -> Value {
+    let mut properties = json!({
+        "name": {"type": "string"},
+        "city": {"type": "string"},
+        "level": {"type": "integer"},
+        "deliveries": {"type": "integer"},
+        "money": {"type": "number"},
+        "reputation": {"type": "number"},
+        "business": {"type": "string", "enum": ["company", "leased", "independent"]},
+        "business_stage": {"type": "string", "enum": ["company_driver", "company_by_choice", "leased_on", "leased_on_prepared", "own_authority"], "description": "the ownership ladder stage; wins over business"},
+        "owned_trucks": {"type": "array", "items": {"type": "string"}, "description": "truck catalog keys the career owns, replacing what it held; the first is driven"},
+        "endorsements": {"type": "array", "items": {"type": "string"}},
+        "hour": {"type": "number"},
+        "date": {"type": "string", "description": "the calendar date the career shows, MM-DD (05-01): dated rules such as spring weight limits and tunnel seasons read it; career time and hours do not move"},
+        "fuel_pct": {"type": "number"},
+        "window": {"type": "string", "enum": ["up", "down"]},
+        "road_surface": {"type": "string", "enum": ["jointed", "smooth"]},
+        "tire_song": {"type": "string", "enum": ["quiet", "hum"]},
+        "weather": {"type": "string", "description": "the simulated sky every drive starts under, forced: snow, ice, cloudy, clear, rain, heavy_rain, thunderstorm, fog or wind; free unlocks it"},
+        "damage_pct": {"type": "number"},
+        "tire_wear_pct": {"type": "number"},
+        "brake_wear_pct": {"type": "number"},
+        "citations": {"type": "integer"},
+        "out_of_service_events": {"type": "integer"},
+        "rested": {"type": "boolean"},
+        "first_run": {"type": "boolean"},
+        "touch_gestures": {"type": "boolean"},
+        "tilt_steering": {"type": "boolean"},
+        "phone": {"type": "boolean", "description": "true plays this run as an iPhone with no hardware keyboard: the phone's menus, settings rows and help, and prompts that name gestures; false goes back to the desktop"},
+        "fatigue": {"type": "number", "description": "0 to 100; 40 worn, 60 drowsy, 80 severe"},
+        "hos_driving_min": {"type": "number"},
+        "hos_duty_min": {"type": "number"},
+        "hos_since_break_min": {"type": "number"},
+        "hos_cycle_min": {"type": "number", "description": "on-duty minutes on the 70-hour, 8-day cycle, all ending now"},
+        "hos_restart_off_min": {"type": "number", "description": "off-duty minutes already rested in a row toward the cycle restart, set after hos_cycle_min"},
+        "clear_load": {"type": "boolean"},
+        "market_seed": {"type": "integer"},
+        "board_seed": {"type": "integer"},
+        "board_load_to": {"type": "string", "description": "a city or a facility by name (SCI Cross Dock): the next dispatch board adds a load delivered there as its last row"},
+        "came_from": {"type": "string"},
+        "newspaper": {"type": "string", "description": "a file holding a driver newspaper issue in the site's body (crates/ff-core/src/newspaper/fixture_issue.json is a made-up one) for the game to hold, or none for no issue"},
+        "settings": {"type": "object"},
+    });
+    for key in [
+        "co_driver_driving_min",
+        "co_driver_duty_min",
+        "co_driver_since_break_min",
+        "co_driver_rest_min",
+    ] {
+        properties[key] = json!({"type": "number"});
+    }
+    properties["wipers"] =
+        json!({"type": "string", "enum": ["off", "intermittent", "low", "high"]});
+    properties["fan"] = json!({"type": "string", "enum": ["off", "low", "medium", "high"]});
+    properties["climate_mode"] = json!({"type": "string", "enum": ["heat", "ac"]});
+    properties["glass"] = json!({"type": "string", "enum": ["clear", "hazy", "blocked"]});
+    properties["clarity"] = json!({"type": "number", "description": "starting windshield clarity from 0.0 (blocked) to 1.0 (clear)"});
+    properties["glass_issue"] =
+        json!({"type": "string", "enum": ["clear", "wet", "fogging", "frosting"]});
+    properties["frost"] = json!({"type": "number", "description": "starting windshield frost level from 0.0 (clear) to 1.0 (thick frost)"});
+    properties["fog"] = json!({"type": "number", "description": "starting windshield interior fog level from 0.0 (clear) to 1.0 (dense fog)"});
+    properties["radio_packs_notice"] = json!({"type": "boolean"});
+    properties["radio_packs"] = json!({"type": "object", "description": "station packs by slug (roadhouse, country, classic-rock, blues, jazz, oldies, gospel, tejano, synthwave, rap, channel3000): \"installed\", \"absent\" (also for a pack still inside music.pak: the dial and the fallback treat it as missing), or a local pack file to install (only the pinned file counts); nothing is downloaded", "additionalProperties": {"type": "string"}});
+    properties["rap_pack"] = json!({"type": "string", "description": "a local radio-rap.pak to install as the rap station's pack (only the pinned file counts), or none for no pack and an unanswered choice; nothing is downloaded"});
+    properties["trailer_programs"] = json!({"type": "array", "items": {"type": "string"}, "description": "trailer program keys the career runs (dry_van, reefer, flatbed, ...), replacing what it held"});
+    properties["carrier"] = json!({"type": "string", "description": "a carriers.json key (prairie_link, northstar, ...): the career drives for it, or is leased to it as an owner-operator; the home terminal is re-derived, the truck stays"});
+    properties["home_city"] = json!({"type": "string", "description": "the driver's home city; empty string for a blank home, as on a 1.9 save"});
+    properties["first_delivery_city"] = json!({"type": "string", "description": "the city the first delivery loaded in, as a 1.9 save records it; empty string clears the record"});
+    properties["copied_from_1_9"] = json!({"type": "boolean", "description": "true runs the 1.9 copy's carry-over on the career as staged (home fix and carryover state), after carrier, home_city and first_delivery_city"});
+    properties["border_authority"] = json!({"type": "string", "enum": ["not_held", "pending", "held"], "description": "an independent's Canadian (or US) authority; a scenario that sets business or business_stage without it stages not_held"});
+    properties["cdl_suspended_h"] = json!({"type": "number", "description": "hours the CDL stays suspended from now (0 clears a suspension)"});
+    properties["cdl_status"] = json!({"type": "string", "enum": ["suspended", "disqualified", "lifetime", "clear"], "description": "why the CDL is held, with cdl_suspended_h for the dated two: suspended (serious-violation ladder), disqualified (a major offense), lifetime (no date); clear lifts all"});
+    properties["border_authority_ready_in_h"] = json!({"type": "number", "description": "hours until a pending border_authority is approved (default 240)"});
+    properties["carryover"] = json!({"type": "string", "enum": ["native", "settled", "carrier_choice_due"], "description": "the carry-over state, set directly, last"});
+    properties["xp"] =
+        json!({"type": "number", "description": "exact career experience; wins over level"});
+    properties["banked_levels_heard"] = json!({"type": "boolean", "description": "false leaves the one-time terminal line for experience past level 30 owed"});
+    properties["chains"] = json!({"type": "boolean"});
+    properties["chain_wear_pct"] = json!({"type": "number"});
+    properties["chain_repair_links"] = json!({"type": "integer"});
+    properties["abs"] = json!({"type": "string", "enum": ["inactive", "modulating"]});
+    properties["drive_traction"] = json!({"type": "string", "enum": ["grip", "spinning"]});
+    properties["trailer_sway"] =
+        json!({"type": "string", "enum": ["steady", "swaying", "off_tracking"]});
+    properties["mirror_glance"] = json!({"type": "string", "enum": ["forward", "left", "right"]});
+    properties["predictive_cruise"] = json!({
+        "type": "string",
+        "enum": ["cruising", "building_for_climb", "holding_crest", "jake_anticipating", "resuming_smooth"]
+    });
+    properties["assisted_lane_change"] = json!({
+        "type": "string",
+        "enum": ["idle", "blind_spot_left", "blind_spot_right", "waiting_for_gap_left", "waiting_for_gap_right", "gliding_left", "gliding_right"]
+    });
+    properties["lane_keep_availability"] = json!({
+        "type": "string",
+        "enum": ["off", "active", "dropped_out_snow"]
+    });
+    properties["driving_physics"] = json!({
+        "type": "string",
+        "enum": ["chill", "realistic"],
+        "description": "override Settings driving_physics (chill default, realistic strict sim)"
+    });
+    properties
+}
+
 fn tools_list() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
@@ -137,6 +245,83 @@ fn tools_list() -> Value {
             &["key", "seconds"],
         ),
         tool(
+            "gesture",
+            "Send an iPhone touch gesture by name, through the same translator and \
+             dispatch the touch screen uses, then reply with what was heard. Names: tap, \
+             double_tap, flick_up/down/left/right, two_finger_tap, two_finger_double_tap, \
+             two_finger_scrub, two_finger_flick_up/down/left/right, two_finger_hold, \
+             two_finger_turn_right/left, three_finger_tap, three_finger_flick_up/down/\
+             left/right, gas_hold, brake_hold, steer_left_hold, steer_right_hold, \
+             deep_swipe, still_hold, lift, gas_hold_tap, gas_hold_double_tap, \
+             gas_hold_flick_up/down/left/right, the same six for brake_hold_, \
+             second_finger_steer_left/right, second_finger_lift, and keyboard_disconnected \
+             (spoken hints then name gestures, as on a phone) or keyboard_connected. A \
+             hold stays down until \
+             lift, or give seconds and the game lifts it, as pedal does. A deep swipe \
+             grows out of a brake hold, so send brake_hold first, then deep_swipe. \
+             status reports the touch mode and, at the wheel, what a double tap answers. \
+             length (points) on a timed one-finger hold, a deep_swipe or a lift sends \
+             how far the finger travelled as it lifts, which Practice gestures reads.",
+            json!({
+                "name": {"type": "string"},
+                "seconds": {"type": "number", "description": "for a hold: real seconds before the game lifts it, 0.05 to 30"},
+                "length": {"type": "integer", "description": "for a one-finger hold, deep_swipe or lift: points travelled, sent as the finger lifts"},
+            }),
+            &["name"],
+        ),
+        tool(
+            "fingers",
+            "Touch the screen with raw fingers, read by the shared gesture recognizer \
+             (Android's, and the iPhone's with Touch gestures, New gesture reading on), \
+             then reply with what was heard. events is a list of {finger, kind, x, y, \
+             at_ms}: finger is any id that stays the same from down to up; kind is down, \
+             move, up or cancel; x and y are points (y grows downwards, an iPhone screen \
+             is about 390 by 844); at_ms is milliseconds from the start of the call, in \
+             order. Each event is handed over at its own time and the recognizer ticks \
+             every frame, so a stroke held past the flick window becomes a hold. Moves \
+             are not filled in: send one every 16 ms or so for a stroke. A finger left \
+             down stays down until a later call lifts it. In lockstep the clock runs \
+             only inside calls. A desktop run, phone: true included, has no native \
+             recognizer, so this tool always uses the shared one, whatever the setting \
+             says; gesture sends a recognized gesture by name instead. status reports \
+             the recognizer's phase on the STATE line.",
+            json!({
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "finger": {"type": "integer"},
+                            "kind": {"type": "string", "enum": ["down", "move", "up", "cancel"]},
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "at_ms": {"type": "number"},
+                        },
+                        "required": ["finger", "kind", "at_ms"],
+                    },
+                },
+            }),
+            &["events"],
+        ),
+        tool(
+            "tilt",
+            "Hold the phone at an angle, standing in for its motion sensor the way \
+             gesture stands in for the screen: degrees from flat, right edge down \
+             positive, for seconds (0.05 to 30), then back to where it was, or to \
+             then. silent sends no readings for the seconds instead. The phone is \
+             held level (0) from the start. With tilt steering on (scenario \
+             tilt_steering), level is taken from the pose when the drive starts or \
+             resumes, and status reports the tilt state, level and angle. Replies \
+             with what was heard once the time is up.",
+            json!({
+                "degrees": {"type": "number", "description": "angle from flat, -90 to 90; right edge down is positive"},
+                "seconds": {"type": "number", "description": "real seconds to hold it, 0.05 to 30"},
+                "then": {"type": "number", "description": "the angle to hold afterwards; default: where it was before"},
+                "silent": {"type": "boolean", "description": "send no readings for the seconds"},
+            }),
+            &["seconds"],
+        ),
+        tool(
             "wait_for",
             "Let the game run until something arrives: a spoken line or sound whose \
              text contains `text` (case-insensitive), or a menu on screen when `menu` \
@@ -164,11 +349,11 @@ fn tools_list() -> Value {
         ),
         tool(
             "cruise",
-            "Adaptive cruise, the way a player sets it: K to engage if nothing is \
+            "Cruise, the way a player sets it: K to engage if nothing is \
              holding speed, then the dial walked one mile per hour at a time to the \
              target -- a number, \"limit\" for the posted limit enforcement is \
              reading, or \"off\". Replies with what was heard once the dial settles. \
-             In a zone the speed keeper holds instead, and the reply says so.",
+             In a zone the cruise holds instead, and the reply says so.",
             json!({"target": {"description": "a number in miles per hour, \"limit\", or \"off\""}}),
             &["target"],
         ),
@@ -176,9 +361,101 @@ fn tools_list() -> Value {
             "status",
             "The wheel's readouts in one call -- speed, speed limit, grade, what is \
              coming up, route status, the clock, fuel -- pressed as a player would \
-             and returned together with anything else heard meanwhile.",
+             and returned together with anything else heard meanwhile; with a menu \
+             on screen nothing is pressed. Also reports \
+             CLOUD RESUME: Off, Idle, Checking, Cancelling, Done with counts, or Failed. At the wheel \
+             it ends with one STATE line, not spoken: alertness (the fatigue band: \
+             rested, worn, drowsy or severe), nod (awake, nodding or recovering, \
+             with its timer), nod_misses (missed nods in a row toward the forced \
+             stop), lift_owed (fatigue a coffee or energy drink will take back, \
+             and when), rest_call (this load's call to dispatch for rest: \
+             available, used, or none with no load on) and, while the trip has \
+             ended at a facility gate, gate (arriving, rolling, \
+             rolling_after_creep, creeping, stopped, stopped_told, holding or \
+             open), on a load with a co-driver co_driver_shift (bunk, driving, \
+             ending_rested, ending_last_lot, ending_hours_short or shoulder: where \
+             their shift stands) and co_driver_left (the driving time or duty \
+             window their own logbook has left, in minutes, or hours off) and off_wheel_restart_rest_left (the off-duty minutes the restart still needs on the logbook off the wheel), off_wheel_rules (us, alaska, canada_south_60 or canada_north_60: the rules that logbook is under) and, once the co-driver has handed back, co_driver_handback (why: gate, hours up, ...), and jake_zone (what the driver has heard about the no \
+             engine brake zone ahead or under the truck: untold, heads_up, \
+             inside_untold or inside_told), touch_mode (menu, field, wheel or \
+             practice: how a gesture is read on this screen), road_offer (what a \
+             double tap answers: none, exit, pull_over or arrival) and touch_clutch \
+             (out, shifting, or neutral once it has taken neutral for an engine \
+             lugging in a tall gear: the clutch a touch shift works in a manual \
+             truck), wipers (off, intermittent, low or high), fan (off, low, \
+             medium or high, with heat or ac), glass (clear, hazy or blocked, \
+             with clarity 0.00 to 1.00, issue clear/wet/fogging/frosting, and \
+             frost/fog 0.00 to 1.00), chain_control (clear, level_1 or level_2: the chain law posted \
+             at the truck, which follows snow or ice on the road), full_night \
+             (ten_hours or eight_hours: the full night a rest stop offers, 8 hours \
+             only under Canadian rules on a road that stays in Canada) and chains \
+             (stowed, on_snow, on_bare inside the 2 mile bare-road grace, on_bare_wearing past it, or broken), chain_worker (driver, assist \
+             or co_driver: who does the chain work, whoever holds the wheel) and \
+             chain_stop (none, install, remove, tighten or repair: the roadside \
+             chain stop the assist or the co-driver is making), chain_wear (the set's \
+             wear in percent, at the truck's exact speed in mph), air (the air supply in psi), weather_service (nws, eccc or none: the live weather service for the truck's position), weather_station (the live report's station, its distance and how the condition was decided, or none), \
+             brake (the service brake demand, 0 to 1, with \"cruise snubbing\" while \
+             cruise holds the drums on), jake (the engine brake stage, 0 for off), and app (active, inactive or \
+             background: where a phone app is, moved by app_event, with \
+             sound_taken after it while an interruption holds the sound). \
+             Off the wheel the \
+             STATE line carries touch_mode and app, and on the dispatch board also \
+             board_mode (assigned or browse), board_offer (the row dispatch \
+             assigned or recommends, or none), board_reason (assigned, none, \
+             training, best_pay_for_hours, best_net_for_hours, \
+             most_deadline_room, load_back or plain), board_gate (clear, or \
+             hours_heard or chains_heard with the row whose warning was heard) \
+             and board_away (yes when the truck stands outside its carrier's \
+             home states, in its base country); there it presses \
+             no keys, since they are menu keys. A SPEECH line follows it \
+             everywhere: main_backend (the saved Main voice choice, automatic \
+             when none), main (the voice bound now) and event (the event \
+             voice bound now, or main voice when events share it). A BUSINESS line \
+             gives business_stage (company_driver, company_by_choice, leased_on, \
+             leased_on_prepared or own_authority), buy_in_paid (what the buy-in \
+             paid for the first tractor, 0 when none is on record), border_authority \
+             (not_held, pending with the hours left, or held) and base (US or CA). \
+             A CARRYOVER line \
+             gives the carry-over state of a career copied from 1.9 (native, settled \
+             or carrier_choice_due), the carrier key, home_city (blank when none is \
+             saved) and home_terminal_city. An HOURS line gives cycle_left (cycle \
+             minutes left, or unenforced), restart_offer (none, fresh or finish: the \
+             restart row on offer) and restart_rest_left (off-duty minutes the cycle \
+             restart still needs) and hos_rules (the rules the driver's logbook is under). Under a \
+             load or reposition that rides a ferry, a FERRY LOAD line gives the passage \
+             (booked, waiting, aboard, landed), the port codes, the sailing's check-in, \
+             departure and docking in career hours, the fare and whether it is a \
+             reposition. An INPUT line \
+             ends it: phone (whether this run plays as a phone), device (keyboard, \
+             controller or touch: the input prompts name), last_used, and keyboard \
+             and controller (connected or none). A DUTY line follows: the \
+             drivers-board duty state (off, on, pause_held, paused, at_terminal, \
+             leaving or away; it moves whether or not online presence is on) and \
+             its clocks in seconds: quiet (since the last sign of life, the truck \
+             covering ground or the drive's line changing; 30 minutes of it is away), \
+             paused (since the pause menu opened; one minute is paused) and \
+             at_terminal (since the terminal after a drive; 30 minutes is away). \
+             duty_clocks sets them.",
             json!({}),
             &[],
+        ),
+        tool(
+            "app_event",
+            "Send a phone app's lifecycle notification, as an iPhone delivers it, then \
+             reply with what was heard. Names: will_resign_active (a call, Siri, \
+             Control Center, the app switcher, the lock button; the window's focus is \
+             lost with it), did_enter_background, will_enter_foreground, \
+             did_become_active (focus comes back with it), audio_interruption_began, \
+             audio_interruption_ended, output_device_lost (headphones out) and \
+             will_terminate (the system ending the app; nothing moves the place \
+             after it, so send it last). Leaving \
+             is will_resign_active then did_enter_background; coming back is \
+             will_enter_foreground then did_become_active; Control Center is \
+             will_resign_active then did_become_active. status reports app (active, \
+             inactive, background or ending, and sound_taken while an interruption \
+             holds the sound).",
+            json!({"name": {"type": "string"}}),
+            &["name"],
         ),
         tool(
             "listen",
@@ -209,7 +486,12 @@ fn tools_list() -> Value {
             "Skip the menus: stage a drive at a discovered road feature and take the \
              wheel right there -- the same finder --playtest-road --find uses. \
              feature must be one of: downgrade, upgrade, zone, limit-drop, stop, \
-             scale, curve, interchange, toll, chain-law, destination, departure. \
+             scale, curve, interchange, toll, chain-law, destination, departure, river, \
+             bridge (one with joints, longest first), jointed (road with seams, longest \
+             first), border (a customs booth at a land crossing; pass origin and \
+             destination, e.g. bellingham_wa_us and surrey_bc_ca), state-line (a state \
+             or province line, in the order driven), grooved (concrete with grooves \
+             across the lane, longest first), grating (an open steel grate deck the tires hum on). \
              Same seed, same road. pick chooses among multiple matches (1-based). \
              unit plants a staffed enforcement unit unit_ahead_mi up the road (default \
              3) so an encounter can be staged on purpose; the road's own seeded posts \
@@ -217,12 +499,17 @@ fn tools_list() -> Value {
              tons aboard, default 20); hazmat names the material a placarded load is \
              (paint, chlorine_cylinders, blasting_explosives, ...), and hour sets the \
              Eastern career clock at the start (default 9; 24 and up are later days, \
-             day 0 is a Wednesday). Listen after staging for the truck's actual \
-             starting condition.",
+             day 0 is a Wednesday). lead_mi starts the truck that many miles before \
+             the feature instead of the finder's own lead. A scenario that staged the \
+             co-driver's hours (co_driver_*) makes the staged load a team load with \
+             them aboard. Listen after staging for the truck's actual starting \
+             condition.",
             json!({
                 "feature": {"type": "string"},
                 "origin": {"type": "string", "description": "search one corridor from this city (fast and thorough)"},
                 "destination": {"type": "string", "description": "with origin: the corridor's far end"},
+                "ferry_to": {"type": "string", "description": "book the load across the water to this receiver city; the drive's destination must be a ferry port (bellingham_wa_us), and it ends at the terminal under the load"},
+                "ferry_late": {"type": "boolean", "description": "with ferry_to: book the sailing whose check-in has just closed, so the truck reaches the terminal late"},
                 "seed": {"type": "integer", "description": "default 7"},
                 "pick": {"type": "integer", "description": "1-based match index, default 1"},
                 "unit": {"type": "string", "description": "plant a staffed enforcement unit ahead of the start: one of median_crossover, roving_patrol, work_zone_post, scale_apron_post, fixed_scale, urban_unit, cmv_unit, chain_control"},
@@ -231,6 +518,9 @@ fn tools_list() -> Value {
                 "cargo_tons": {"type": "number", "description": "tons aboard, default 20"},
                 "hazmat": {"type": "string", "description": "hazardous material key, e.g. paint, chlorine_cylinders, consumer_fireworks, blasting_explosives, gasoline; sets cargo_type to match when it is not given"},
                 "hour": {"type": "number", "description": "career clock at the start, Eastern hours from day 0 (a Wednesday), default 9"},
+                "cattle": {"type": "object", "description": "with cargo_type livestock: stage the load. Fields: hours_aboard (number), footing (settled, restless, scrambling, one_down), exemption (not_in_force, near_pickup, counting, near_delivery), heat (cool, hot_moving, hot_standing)"},
+                "lead_mi": {"type": "number", "description": "miles before the feature to start, default the finder's own"},
+                "weather": {"type": "string", "description": "force the simulated sky for this and later drives: snow, ice, cloudy, clear, rain, heavy_rain, thunderstorm, fog or wind; free unlocks it"},
             }),
             &["feature"],
         ),
@@ -238,48 +528,116 @@ fn tools_list() -> Value {
             "scenario",
             "Put the sandbox career in any situation and reopen the terminal on it. \
              Every field is optional: city (any world city, the career moves there \
-             with no miles driven), level (1 to 30), deliveries, money, reputation, \
-             business (company, leased or independent), endorsements (a list of \
+             with no miles driven), level (1 to 40), xp (exact experience, wins over \
+             level), total_miles (lifetime miles on the record), banked_levels_heard (false leaves the one-time line for experience \
+             past level 30 owed; staging a level or xp marks it heard otherwise), deliveries, money, reputation, \
+             business (company, leased or independent) or business_stage \
+             (company_driver, company_by_choice, leased_on, leased_on_prepared or \
+             own_authority; wins over business), carrier (a carriers.json key), home_city \
+             and first_delivery_city (empty for blank), copied_from_1_9 (true runs the \
+             1.9 copy's carry-over on the staged career), carryover (native, settled or \
+             carrier_choice_due, set directly), owned_trucks (truck keys owned, the \
+             first driven, with fresh wear and a full tank), trailer_programs (trailer \
+             program keys run, replacing what was held), endorsements (a list of \
              credential keys bought outright, replacing what was held), hour (local \
              clock 0 to 24, moved forward to), fuel_pct, damage_pct, tire_wear_pct and \
-             brake_wear_pct (0 to 100, what a roadside inspection reads), citations and \
+             brake_wear_pct (0 to 100, what a roadside inspection reads), chains (true \
+             puts a set of snow chains aboard, false takes them away), chain_wear_pct \
+             (0 to 100, how worn the set is; near 100 a set snaps soon) and \
+             chain_repair_links (spare links for a broken chain), citations and \
              out_of_service_events (counts on the record, dated now; with damage they set the \
              safety band that decides who is pulled into the inspection lane), \
-             rested (true takes a full sleep), hos_driving_min, hos_duty_min and \
-             hos_since_break_min (sandbox HOS counters in game minutes), clear_load (true drops a load in \
+             rested (true takes a full sleep), first_run (true teaches the first-run \
+             walkthrough on the next drive), touch_gestures (true opens the iPhone \
+             Touch gestures settings screen over the terminal), radio_packs_notice \
+             (true owes the message at start about the radio stations again, takes \
+             every station pack cut from the music pack away, and opens the message), phone (true plays the \
+             run as an iPhone with no hardware keyboard, false as the desktop again; \
+             applied first), tilt_steering (true or false: the Touch gestures switch; \
+             the tilt tool is the phone's motion sensor), fatigue (0 to 100, set after rested; \
+             the next drive starts in that band and gives its cue), hos_driving_min, hos_duty_min and \
+             hos_since_break_min (sandbox HOS counters in game minutes), hos_cycle_min \
+             (on-duty minutes on the 70-hour, 8-day cycle, all ending now), \
+             hos_restart_off_min (off-duty minutes already rested in a row toward the \
+             cycle restart, set after hos_cycle_min), \
+             co_driver_driving_min, co_driver_duty_min, co_driver_since_break_min and \
+             co_driver_rest_min (the co-driver's own logbook in game minutes, rest being \
+             their unbroken sleeper time toward 10 hours: put on the load in progress \
+             when it has a co-driver, otherwise on the next co-driver paired, so a drive \
+             can start with the co-driver short of hours), clear_load (true drops a load in \
              progress first), market_seed and board_seed (the dispatch board rolls \
              from them), came_from (the city the truck delivered from to get here, \
              so the next board is shaped by where it came from), settings (an \
              object of setting name to value, for this \
-             session), and name (the career created when none is loaded; default \
-             Playtest). Nothing is refused for being unreasonable: this is the \
+             session), window (up or down: every drive from here on starts with \
+             the driver window there), wipers (off, intermittent, low or high), \
+             fan (off, low, medium or high), climate_mode (heat or ac), \
+             glass (clear, hazy or blocked), clarity (0.0 to 1.0 starting clarity), \
+             glass_issue (clear, wet, fogging or frosting), frost (0.0 to 1.0), \
+             fog (0.0 to 1.0), \
+             road_surface (jointed or smooth: every \
+             drive from here on keeps that surface the whole way, over what the \
+             pavement layer reads), tire_song (quiet or hum: every drive \
+             from here on holds that song the whole way), abs (inactive or modulating), \
+             drive_traction (grip or spinning), trailer_sway (steady, swaying or off_tracking), \
+             mirror_glance (forward, left or right), and name (the career created when none is \
+             loaded; default Playtest). Nothing is refused for being unreasonable: this is the \
              audited sandbox. Listen afterwards for the terminal.",
+            scenario_properties(),
+            &[],
+        ),
+        tool(
+            "hazard",
+            "Fire a road hazard on the drive right now, by name, instead of waiting for \
+             the road to draw one: tire debris, debris, ladder, lumber, mattress, boxes, \
+             tarp, tumbleweeds, rockfall, stopped vehicle, lane closure, stopped traffic, \
+             deer, elk, dog, and the rest of the catalog. The call, the lane answer, the \
+             assists and the seeded outcome are the drawn hazard's own. Errors when not \
+             at the wheel.",
             json!({
-                "name": {"type": "string"},
-                "city": {"type": "string"},
-                "level": {"type": "integer"},
-                "deliveries": {"type": "integer"},
-                "money": {"type": "number"},
-                "reputation": {"type": "number"},
-                "business": {"type": "string", "enum": ["company", "leased", "independent"]},
-                "endorsements": {"type": "array", "items": {"type": "string"}},
-                "hour": {"type": "number"},
-                "fuel_pct": {"type": "number"},
-                "damage_pct": {"type": "number"},
-                "tire_wear_pct": {"type": "number"},
-                "brake_wear_pct": {"type": "number"},
-                "citations": {"type": "integer"},
-                "out_of_service_events": {"type": "integer"},
-                "rested": {"type": "boolean"},
-                "hos_driving_min": {"type": "number"},
-                "hos_duty_min": {"type": "number"},
-                "hos_since_break_min": {"type": "number"},
-                "clear_load": {"type": "boolean"},
-                "market_seed": {"type": "integer"},
-                "board_seed": {"type": "integer"},
-                "came_from": {"type": "string"},
-                "settings": {"type": "object"},
+                "name": {"type": "string", "description": "the hazard's spoken name, with or without \"the\""},
             }),
+            &["name"],
+        ),
+        tool(
+            "weather",
+            "Force the simulated sky on the drive under way, and on every drive staged \
+             after it: snow, ice, cloudy, clear, rain, heavy_rain, thunderstorm, fog or \
+             wind, or free to unlock it. The change lands on the next frame the way the \
+             sky changes on its own: the weather line, the road surface, and the chain \
+             law that follows the road.",
+            json!({
+                "kind": {"type": "string", "description": "a condition, or free"},
+            }),
+            &["kind"],
+        ),
+        tool(
+            "duty_clocks",
+            "Set the drivers-board duty clocks where the player stands, without \
+             restaging anything (scenario reopens the terminal, which ends a drive): \
+             quiet_s (seconds since the last sign of life), paused_s (seconds since the \
+             pause menu opened) and terminal_s (seconds at the terminal), each \
+             optional. The state moves on the next frame as the clock would have \
+             moved it, so quiet_s 1790 with the truck parked reads away ten seconds \
+             later. Replies with the DUTY line status shows; with no fields it only \
+             reads it, and unlike status it presses no keys, so it reads safely over \
+             the pause menu or the terminal.",
+            json!({
+                "quiet_s": {"type": "number"},
+                "paused_s": {"type": "number"},
+                "terminal_s": {"type": "number"},
+            }),
+            &[],
+        ),
+        tool(
+            "nod",
+            "Make the driver nod off on the drive right now instead of waiting for \
+             severe fatigue to count one down: the reaction window opens on the next \
+             rolling frame with its warning, and steering or braking inside it catches \
+             it, exactly as a counted nod. A miss counts toward the forced stop. \
+             Errors when not at the wheel, while the co-driver drives, or under Chill \
+             driving physics, which has no nod-offs.",
+            json!({}),
             &[],
         ),
         tool(
@@ -539,6 +897,75 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
             }
             Ok(Command::Pedal { key, seconds })
         }
+        "gesture" => {
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let gesture = crate::touch::Gesture::from_name(&name).ok_or_else(|| {
+                format!(
+                    "{name:?} is not a gesture this server knows. The names are: {}.",
+                    crate::touch::Gesture::names()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            let seconds = match args.get("seconds") {
+                None | Some(Value::Null) => None,
+                Some(value) => match value.as_f64() {
+                    Some(seconds) if seconds > 0.0 => Some(seconds),
+                    _ => return Err("seconds must be a positive number".to_string()),
+                },
+            };
+            let length = match args.get("length") {
+                None | Some(Value::Null) => None,
+                Some(value) => match value.as_u64() {
+                    Some(points) => Some(
+                        u16::try_from(points)
+                            .unwrap_or(u16::MAX)
+                            .min(crate::touch::MAX_TRAVEL_POINTS),
+                    ),
+                    None => return Err("length must be a whole number of points".to_string()),
+                },
+            };
+            Ok(Command::Gesture {
+                gesture,
+                seconds,
+                length,
+            })
+        }
+        "fingers" => Ok(Command::Fingers {
+            events: fingers_arg(args)?,
+        }),
+        "tilt" => {
+            let seconds = args.get("seconds").and_then(Value::as_f64).unwrap_or(0.0);
+            if seconds <= 0.0 {
+                return Err("tilt needs a positive number of seconds".to_string());
+            }
+            let angle = |name: &str| -> Result<Option<f64>, String> {
+                match args.get(name) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(value) => match value.as_f64() {
+                        Some(degrees) if degrees.is_finite() => {
+                            Ok(Some(degrees.clamp(-90.0, 90.0)))
+                        }
+                        _ => Err(format!("{name} must be a number of degrees")),
+                    },
+                }
+            };
+            let silent = args.get("silent").and_then(Value::as_bool).unwrap_or(false);
+            let degrees = angle("degrees")?;
+            if silent == degrees.is_some() {
+                return Err("tilt needs degrees, or silent: true, but not both".to_string());
+            }
+            Ok(Command::Tilt {
+                degrees,
+                seconds,
+                then: angle("then")?,
+            })
+        }
         "wait_for" => {
             let seconds = args.get("seconds").and_then(Value::as_f64).unwrap_or(0.0);
             if seconds <= 0.0 {
@@ -596,6 +1023,25 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
             Ok(Command::Cruise { target })
         }
         "status" => Ok(Command::Status),
+        "app_event" => {
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let event = ff_core::app_lifecycle::AppEvent::from_key(&name).ok_or_else(|| {
+                format!(
+                    "{name:?} is not an app event. The names are: {}.",
+                    ff_core::app_lifecycle::AppEvent::ALL
+                        .iter()
+                        .map(|event| event.key())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            Ok(Command::AppEvent { event })
+        }
         "listen" => Ok(Command::Listen),
         "menu" => Ok(Command::Menu),
         "observe" => Ok(Command::Observe),
@@ -670,6 +1116,10 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
             if hour.is_some_and(|h| !(0.0..24.0 * 7.0).contains(&h)) {
                 return Err("hour must be from 0 up to 168, a week of career clock".to_string());
             }
+            let lead = match args.get("lead_mi").and_then(Value::as_f64) {
+                Some(mi) if mi < 0.0 => return Err("lead_mi must not be negative".to_string()),
+                lead => lead,
+            };
             let (hit, mut opts, found, picked) =
                 discover(&feature, origin, destination, seed, pick, unit)?;
             if let Some(key) = cargo {
@@ -682,18 +1132,61 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
             if let Some(material) = hazmat {
                 opts.departure_hazmat = Some(material.key.to_string());
             }
+            if lead.is_some() {
+                opts.lead = lead;
+            }
+            // The career clock at the start: 9 AM unless asked (the outside
+            // beds, night driving).
             if hour.is_some() {
                 opts.hour = hour;
             }
+            if let Some(cattle) = args.get("cattle") {
+                opts.cattle = Some(cattle_stage(cattle)?);
+            }
+            opts.ferry_to = args
+                .get("ferry_to")
+                .and_then(Value::as_str)
+                .map(|city| city.trim().to_string());
+            opts.ferry_late = args
+                .get("ferry_late")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let weather = args
+                .get("weather")
+                .and_then(Value::as_str)
+                .map(crate::playtest::scenario::parse_weather)
+                .transpose()?;
             Ok(Command::StageHit {
                 hit: Box::new(hit),
                 found,
                 picked,
                 opts: Box::new(opts),
+                weather,
             })
         }
         "scenario" => crate::playtest::scenario::Scenario::from_json(args)
             .map(|scenario| Command::Scenario(Box::new(scenario))),
+        "hazard" => match args.get("name").and_then(Value::as_str) {
+            Some(name) if !name.trim().is_empty() => Ok(Command::Hazard {
+                name: name.trim().to_string(),
+            }),
+            _ => Err("hazard needs name: the hazard's spoken name".to_string()),
+        },
+        "nod" => Ok(Command::Nod),
+        "duty_clocks" => {
+            let seconds = |key: &str| args.get(key).and_then(Value::as_f64);
+            Ok(Command::DutyClocks {
+                quiet_s: seconds("quiet_s"),
+                paused_s: seconds("paused_s"),
+                terminal_s: seconds("terminal_s"),
+            })
+        }
+        "weather" => match args.get("kind").and_then(Value::as_str) {
+            Some(kind) => {
+                crate::playtest::scenario::parse_weather(kind).map(|kind| Command::Weather { kind })
+            }
+            None => Err("weather needs kind: a condition, or free".to_string()),
+        },
         "operator_keys" => match args.get("live").and_then(Value::as_bool) {
             Some(live) => Ok(Command::OperatorKeys { live }),
             None => Err("operator_keys needs live: true or false".to_string()),
@@ -812,6 +1305,99 @@ pub(super) fn discover(
     Ok((hit, opts, found, index + 1))
 }
 
+/// The `cattle` object of `start_at`, read strictly.
+fn cattle_stage(value: &Value) -> Result<crate::playtest::road::CattleStage, String> {
+    use ff_core::sim::livestock::{Exemption, Footing, Heat};
+    let Some(map) = value.as_object() else {
+        return Err("cattle must be an object".to_string());
+    };
+    let word = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_string);
+    let footing = match word("footing") {
+        None => None,
+        Some(w) => Some(Footing::from_key(&w).ok_or_else(|| format!("unknown footing {w}"))?),
+    };
+    let exemption = match word("exemption") {
+        None => None,
+        Some(w) => Some(Exemption::from_key(&w).ok_or_else(|| format!("unknown exemption {w}"))?),
+    };
+    let heat = match word("heat") {
+        None => None,
+        Some(w) => Some(Heat::from_key(&w).ok_or_else(|| format!("unknown heat {w}"))?),
+    };
+    let hours_aboard = match map.get("hours_aboard") {
+        None => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|h| (0.0..=48.0).contains(h))
+                .ok_or("hours_aboard must be a number from 0 to 48")?,
+        ),
+    };
+    Ok(crate::playtest::road::CattleStage {
+        footing,
+        exemption,
+        heat,
+        hours_aboard,
+    })
+}
+
+/// The `fingers` tool's events, checked: known kinds, finite points, and
+/// times in order within the call's limit.
+fn fingers_arg(args: &Map<String, Value>) -> Result<Vec<super::fingers::ScriptedFinger>, String> {
+    let Some(list) = args.get("events").and_then(Value::as_array) else {
+        return Err("fingers needs events, a list of {finger, kind, x, y, at_ms}".to_string());
+    };
+    if list.is_empty() {
+        return Err("fingers needs at least one event".to_string());
+    }
+    let mut events = Vec::with_capacity(list.len());
+    let mut last_ms = 0.0;
+    for (i, event) in list.iter().enumerate() {
+        let n = i + 1;
+        let finger = event
+            .get("finger")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("event {n}: finger must be a whole number"))?;
+        let kind_name = event.get("kind").and_then(Value::as_str).unwrap_or("");
+        let kind = crate::touch::FingerKind::from_name(kind_name)
+            .ok_or_else(|| format!("event {n}: kind must be down, move, up or cancel"))?;
+        let point = |name: &str| -> Result<f32, String> {
+            match event.get(name) {
+                None | Some(Value::Null) if kind == crate::touch::FingerKind::Cancel => Ok(0.0),
+                None | Some(Value::Null) => Err(format!("event {n}: {name} is missing")),
+                Some(value) => match value.as_f64() {
+                    Some(v) if v.is_finite() => Ok(v as f32),
+                    _ => Err(format!("event {n}: {name} must be a number of points")),
+                },
+            }
+        };
+        let (x, y) = (point("x")?, point("y")?);
+        let at_ms = event
+            .get("at_ms")
+            .and_then(Value::as_f64)
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+            .ok_or_else(|| format!("event {n}: at_ms must be 0 or more"))?;
+        if at_ms < last_ms {
+            return Err(format!(
+                "event {n}: at_ms {at_ms} comes before the event ahead of it ({last_ms})"
+            ));
+        }
+        if at_ms > super::fingers::MAX_FINGERS_MS {
+            return Err(format!(
+                "event {n}: at_ms is past {} ms; split it into calls",
+                super::fingers::MAX_FINGERS_MS
+            ));
+        }
+        last_ms = at_ms;
+        events.push(super::fingers::ScriptedFinger {
+            finger,
+            kind,
+            x,
+            y,
+            at_ms,
+        });
+    }
+    Ok(events)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,4 +1,4 @@
-//! United States time zones and the local wall clock.
+//! North American time zones and the local wall clock.
 //!
 //! The career clock (`profile.game_hours`) and the trip clock
 //! (`Trip.current_hour`) are a single absolute timeline defined as Eastern
@@ -30,6 +30,13 @@ pub struct TimeZone {
     pub offset_h: f64,
 }
 
+/// New Brunswick, Nova Scotia and Prince Edward Island: an hour ahead of
+/// Eastern.
+pub const ATLANTIC: TimeZone = TimeZone {
+    key: "atlantic",
+    name: "Atlantic Time",
+    offset_h: 1.0,
+};
 pub const EASTERN: TimeZone = TimeZone {
     key: "eastern",
     name: "Eastern Time",
@@ -61,8 +68,11 @@ pub const HAWAII: TimeZone = TimeZone {
     offset_h: -5.0,
 };
 
-/// Every zone, in the order the Python `ZONES` dict listed them.
-pub const ZONES: [TimeZone; 6] = [EASTERN, CENTRAL, MOUNTAIN, PACIFIC, ALASKA, HAWAII];
+/// Every zone, in the order the Python `ZONES` dict listed them, then the
+/// Canadian zone the Python game never reached.
+pub const ZONES: [TimeZone; 7] = [
+    EASTERN, CENTRAL, MOUNTAIN, PACIFIC, ALASKA, HAWAII, ATLANTIC,
+];
 
 /// `ZONES[key]`.
 pub fn zone_by_key(key: &str) -> Option<TimeZone> {
@@ -98,6 +108,18 @@ fn state_zone(state: &str) -> Option<TimeZone> {
         "California" | "Washington" => PACIFIC,
         "Alaska" => ALASKA,
         "Hawaii" => HAWAII,
+        // Canada, on the same fixed standard offsets. Saskatchewan keeps
+        // Central Standard Time all year, which is what a fixed offset says.
+        "Alberta" | "AB" => MOUNTAIN,
+        // The Northwest Territories keep Mountain time (Hay River,
+        // Yellowknife); the road in comes from Alberta on the same clock.
+        "Northwest Territories" | "NT" => MOUNTAIN,
+        "Saskatchewan" | "SK" | "Manitoba" | "MB" => CENTRAL,
+        // Yukon keeps UTC-7 all year (since November 2020): plain Mountain.
+        "Yukon" | "YT" => MOUNTAIN,
+        // Quebec west of the Lower North Shore, which is all the map reaches.
+        "Quebec" | "QC" => EASTERN,
+        "New Brunswick" | "NB" | "Nova Scotia" | "NS" | "Prince Edward Island" | "PE" => ATLANTIC,
         _ => return None,
     })
 }
@@ -221,8 +243,37 @@ fn nevada(_lat: f64, lon: f64) -> TimeZone {
     }
 }
 
+/// British Columbia is Pacific except two corners on Mountain Standard Time:
+/// the East Kootenay (Golden, Cranbrook, Creston; the line crosses Highway 1
+/// at the east side of Glacier National Park and Highway 3 at Kootenay Pass)
+/// and the Peace and Northern Rockies country (Chetwynd, Dawson Creek, Fort
+/// St. John, Fort Nelson), which keep Mountain Standard Time all year.
+fn british_columbia(lat: f64, lon: f64) -> TimeZone {
+    if lat < 52.5 && lon >= -117.2 {
+        return MOUNTAIN;
+    }
+    if lat >= 55.5 && lon >= -123.5 {
+        return MOUNTAIN;
+    }
+    PACIFIC
+}
+
+/// Ontario is Eastern except the northwest, where Kenora, Dryden and Ignace
+/// keep Central time; the line runs near the 90th meridian, between Upsala
+/// and Ignace on Highway 17, so Thunder Bay is Eastern. (Atikokan, west of
+/// it, keeps Eastern Standard Time all year; no city there is on the map.)
+fn ontario(_lat: f64, lon: f64) -> TimeZone {
+    if lon < -90.5 {
+        CENTRAL
+    } else {
+        EASTERN
+    }
+}
+
 fn split_state_zone(state: &str) -> Option<fn(f64, f64) -> TimeZone> {
     Some(match state {
+        "British Columbia" | "BC" => british_columbia,
+        "Ontario" | "ON" => ontario,
         "Florida" => florida,
         "Indiana" => indiana,
         "Kentucky" => kentucky,
@@ -345,9 +396,9 @@ pub fn appointment_text(now_game_hours: f64, hours_from_now: f64, zone: TimeZone
 
 #[cfg(test)]
 mod tests {
-    //! Ported from `tests/test_timezones.py`. The trip-crossing, world-data
-    //! and dispatch-board cases need `sim::trip`, `data::world` and the app
-    //! shell and are ignored until those land.
+    //! Ported from `tests/test_timezones.py`. The two cases that need the
+    //! game's states live in the game crate's tests, as noted where they
+    //! would have been.
     use super::*;
 
     // --- zone derivation ----------------------------------------------------------
@@ -388,6 +439,78 @@ mod tests {
     }
 
     #[test]
+    fn canadian_towns_keep_their_own_clocks() {
+        let cases = [
+            ("Surrey", 49.18, -122.73, "British Columbia", PACIFIC),
+            ("Prince George", 53.87, -122.74, "British Columbia", PACIFIC),
+            ("Dawson Creek", 55.76, -120.23, "British Columbia", MOUNTAIN),
+            (
+                "Fort St. John",
+                56.24,
+                -120.81,
+                "British Columbia",
+                MOUNTAIN,
+            ),
+            ("Fort Nelson", 58.80, -122.70, "British Columbia", MOUNTAIN),
+            ("Lower Post", 59.93, -128.50, "British Columbia", PACIFIC),
+            ("Watson Lake", 60.06, -128.71, "Yukon", MOUNTAIN),
+            ("Whitehorse", 60.72, -135.05, "Yukon", MOUNTAIN),
+            ("Calgary", 51.05, -114.07, "Alberta", MOUNTAIN),
+            ("Regina", 50.45, -104.62, "Saskatchewan", CENTRAL),
+            ("Winnipeg", 49.90, -97.14, "Manitoba", CENTRAL),
+        ];
+        for (place, lat, lon, state, expected) in cases {
+            assert_eq!(zone_for(lat, lon, state), expected, "{place}");
+        }
+    }
+
+    #[test]
+    fn test_western_canada_zones() {
+        for (place, lat, lon, state, expected) in [
+            ("Vancouver", 49.28, -123.12, "British Columbia", PACIFIC),
+            ("Revelstoke", 51.0, -118.2, "British Columbia", PACIFIC),
+            ("Golden", 51.3, -116.96, "British Columbia", MOUNTAIN),
+            ("Cranbrook", 49.51, -115.77, "British Columbia", MOUNTAIN),
+            ("Castlegar", 49.32, -117.66, "British Columbia", PACIFIC),
+            ("Prince George", 53.92, -122.75, "British Columbia", PACIFIC),
+            ("Dawson Creek", 55.76, -120.24, "British Columbia", MOUNTAIN),
+            ("Windsor", 42.31, -83.04, "Ontario", EASTERN),
+            ("Thunder Bay", 48.38, -89.25, "Ontario", EASTERN),
+            ("Kenora", 49.77, -94.49, "Ontario", CENTRAL),
+            ("Montreal", 45.50, -73.57, "Quebec", EASTERN),
+            ("Rouyn-Noranda", 48.24, -79.02, "Quebec", EASTERN),
+            ("Edmundston", 47.37, -68.33, "New Brunswick", ATLANTIC),
+            ("Halifax", 44.65, -63.58, "Nova Scotia", ATLANTIC),
+            (
+                "Charlottetown",
+                46.24,
+                -63.13,
+                "Prince Edward Island",
+                ATLANTIC,
+            ),
+            ("Chetwynd", 55.70, -121.63, "British Columbia", MOUNTAIN),
+            ("Jasper", 52.88, -118.08, "Alberta", MOUNTAIN),
+            ("Grande Prairie", 55.17, -118.8, "Alberta", MOUNTAIN),
+            ("Swift Current", 50.29, -107.79, "Saskatchewan", CENTRAL),
+            ("Regina", 50.45, -104.61, "Saskatchewan", CENTRAL),
+            ("Winnipeg", 49.9, -97.14, "Manitoba", CENTRAL),
+            ("Fort McMurray", 56.73, -111.38, "Alberta", MOUNTAIN),
+            (
+                "Hay River",
+                60.82,
+                -115.80,
+                "Northwest Territories",
+                MOUNTAIN,
+            ),
+            ("Yellowknife", 62.45, -114.37, "NT", MOUNTAIN),
+            ("Prince Rupert", 54.32, -130.32, "British Columbia", PACIFIC),
+            ("Dease Lake", 58.44, -129.99, "British Columbia", PACIFIC),
+        ] {
+            assert_eq!(zone_for(lat, lon, state), expected, "{place}");
+        }
+    }
+
+    #[test]
     fn test_unknown_state_falls_back_to_longitude() {
         assert_eq!(zone_for(40.0, -75.0, ""), EASTERN);
         assert_eq!(zone_for(40.0, -95.0, ""), CENTRAL);
@@ -405,13 +528,14 @@ mod tests {
     #[test]
     fn test_every_world_city_resolves_to_a_known_us_zone() {
         // CONUS cities stay on the four continental clocks; Phase A ALCAN
-        // Fairbanks/Tok land on Alaska Time (already modeled). Hawaii is
-        // listed for completeness even though no HI cities ship yet.
+        // Fairbanks/Tok land on Alaska Time (already modeled); the Maritimes
+        // on Atlantic Time. Hawaii is listed for completeness even though no
+        // HI cities ship yet.
         let world = crate::data::world::World::load().expect("the shipped world loads");
         for (key, city) in world.cities.iter() {
             let zone = zone_for(city.lat, city.lon, &city.state);
             assert!(
-                [EASTERN, CENTRAL, MOUNTAIN, PACIFIC, ALASKA, HAWAII].contains(&zone),
+                ZONES.contains(&zone),
                 "{key} in {} landed outside the known US zones",
                 city.state
             );
@@ -661,11 +785,8 @@ mod tests {
         assert_eq!(events[0], "Crossing into Eastern Time. It is now 12 PM.");
     }
 
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- states::driving_core::timezone_crossing_message"]
-    fn test_terse_speech_says_only_the_zone() {
-        // TODO(port): terse crossing message is "Central Time."
-    }
+    // test_terse_speech_says_only_the_zone lives in the game crate's
+    // tests/it/states_driving_core.rs, beside timezone_crossing_message.
 
     #[test]
     fn test_local_hour_follows_the_truck_across_the_boundary() {
@@ -761,9 +882,8 @@ mod tests {
         assert!(keys.contains(&("eastern", "central")));
     }
 
-    #[test]
-    #[ignore = "wrong crate: ff-core cannot see the game crate, so this case belongs in crates/freight-fate/tests/ -- JobBoardState detail lines"]
-    fn test_dispatch_detail_quotes_the_local_appointment() {
-        // TODO(port): the F1 detail says "deliver by about" and names a zone.
-    }
+    // test_dispatch_detail_quotes_the_local_appointment is covered in the
+    // game crate by tests/it/dispatch_relay.rs
+    // (test_a_relayed_loads_appointment_counts_from_the_loaded_departure),
+    // which reads the F1 deadline line and its zone-named appointment.
 }

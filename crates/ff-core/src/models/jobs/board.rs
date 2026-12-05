@@ -6,31 +6,67 @@ use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
-use crate::data::lcv_turnpikes::cargo_requires_lcv_turnpike;
+use crate::data::lcv_turnpikes::{cargo_requires_lcv_turnpike, filter_lcv_turnpike_routes};
+use crate::data::national_network::{cargo_requires_national_network, filter_staa_doubles_routes};
 use crate::data::seasonal_weight::{seasonal_gvw_cap_kg, strictest_on_route};
 use crate::data::world::{max_alternate_miles, World};
-use crate::data::world_models::{City, CrossingLoad, Location};
+use crate::data::world_models::{City, CrossingLoad, Location, Route};
 use crate::models::business_constants::DIRECT_FREIGHT_PAY_MULT;
 use crate::models::carriers::carrier;
 use crate::models::co_driver::{load_seed, team_load_drawn, TEAM_LOAD_PAY_MULT};
-use crate::models::jobs::team_deadline_hours;
+use crate::models::jobs::cross_border::{self, LaneAuthority};
 use crate::models::jobs::{
     cargo_type, dispatch_deadline_hours, market_tag_cargo_bonus, minimum_pay_for_level, plan_hos,
-    CargoType, Job, SeasonalWeightLimit, DEADLINE_DISPATCH_SLACK_RANGE, FACILITY_SELECTION_WEIGHTS,
-    HELD_CREDENTIAL_CARGO_WEIGHT, HELD_CREDENTIAL_FACILITY_BONUS, HOOKUP_FEE, LEVEL_DISTANCE_CAPS,
-    LEVEL_DISTANCE_CAP_STEP_MI, MAX_DISPATCH_DISTANCE_MI, MIN_JOB_DISTANCE_MI, PREMIUM_LANE_LEVEL,
-    PREMIUM_LANE_LONG_HAUL_BIAS, SPECIALIZED_FREIGHT_LEVEL, SPECIALIZED_FREIGHT_WEIGHT,
-    THIN_OUTBOUND_ORIGIN_WEIGHT,
+    CargoType, Job, LoadUrgency, SeasonalWeightLimit, CANADIAN_BORDER_WEIGHT,
+    DEADLINE_DISPATCH_SLACK_RANGE, FACILITY_SELECTION_WEIGHTS, HELD_CREDENTIAL_CARGO_WEIGHT,
+    HELD_CREDENTIAL_FACILITY_BONUS, HOOKUP_FEE, LEVEL_DISTANCE_CAPS, LEVEL_DISTANCE_CAP_STEP_MI,
+    MAX_DISPATCH_DISTANCE_MI, MIN_JOB_DISTANCE_MI, PREMIUM_LANE_LEVEL, PREMIUM_LANE_LONG_HAUL_BIAS,
+    SPECIALIZED_FREIGHT_LEVEL, SPECIALIZED_FREIGHT_WEIGHT, THIN_OUTBOUND_ORIGIN_WEIGHT,
 };
+use crate::models::jobs::{required_hours, team_deadline_hours};
 use crate::models::jobs::{BEHIND_HEADING_PENALTY, RETURN_LANE_MIN_POOL, RETURN_LANE_SHARE};
 use crate::models::market::Market;
-use crate::models::start_options::{start_option, DEFAULT_START_KEY};
+use crate::models::start_options::{start_option, DispatchProfile, DEFAULT_START_KEY};
 use crate::pyfmt::round_py_n;
 use crate::pyrandom::PyRandom;
 use crate::sim::hos::HosClock;
+use crate::sim::livestock::{livestock_lane_ok, LIVESTOCK_CARGO_KEY};
 use crate::sim::vehicle::{
     combination_tare_kg, TrailerSet, TruckSpecs, TruckState, KG_PER_TON, TRAILER_TARE_KG,
 };
+use lanes::SHIPS_IN_STATE;
+
+mod cattle;
+mod ferry;
+mod lanes;
+
+/// A team load's deadline stays this far short of the solo driver's legal
+/// hours, whatever its urgency, so it never leaves room for the 10-hour
+/// sleep a team load skips. A design margin, not a measurement.
+pub(crate) const TEAM_SOLO_MARGIN_H: f64 = 0.5;
+
+/// A team load's deadline in hours, before rounding: the team's honest
+/// hours with the shipper's `slack` and the carrier's `carrier_slack`, never
+/// wide enough for the 10-hour sleep a team load skips, and never tighter
+/// than the tightest team window.
+///
+/// The cap covers every urgency. A standard window's slack, or the
+/// carrier's, used to pass a solo driver's legal hours on a run with one
+/// sleep (Chicago to Lamar: 33.3 hours against a solo 32.0), so a solo
+/// driver could take the team's pay with a full night's sleep.
+pub(crate) fn team_load_deadline_hours(
+    miles: f64,
+    slack: f64,
+    carrier_slack: f64,
+    route: Option<&Route>,
+    world: &World,
+) -> f64 {
+    let team_hours = |slack: f64| team_deadline_hours(miles, slack, route, Some(world));
+    let solo = required_hours(miles, route, Some(world), None);
+    (team_hours(slack) * carrier_slack)
+        .min(solo - TEAM_SOLO_MARGIN_H)
+        .max(team_hours(DEADLINE_DISPATCH_SLACK_RANGE.0))
+}
 
 /// `(destination, route miles, route leg count)`.
 pub type Candidate = (String, f64, usize);
@@ -40,14 +76,55 @@ pub type Candidate = (String, f64, usize);
 // the city hub and the tests spin up many fresh boards, and recomputing a
 // supported route to every city each time scaled terribly as the network grew
 // to 160+.
-type CandidateCache = HashMap<usize, HashMap<String, Vec<Candidate>>>;
+type CandidateCache = HashMap<usize, HashMap<String, std::sync::Arc<CandidateSet>>>;
+
+/// What the cache holds for one origin: facts that do not depend on the
+/// carrier, so every carrier's board shares them. The lane kind is worked
+/// out per carrier when a board filters (`JobBoard::lane`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CandidateSet {
+    /// Every city in the United States or Canada with a supported route.
+    pub(crate) all: Vec<Candidate>,
+    /// The destinations in the origin's own country whose supported route
+    /// leaves that country on the way.
+    pub(crate) through: std::collections::HashSet<String>,
+}
 static CANDIDATES_CACHE: Lazy<Mutex<CandidateCache>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Every other city reachable from `city`, from the same cache the boards
 /// fill: one supported route per city on the map, so the first ask in a city
 /// is the expensive part of opening its board.
+///
+/// Every city a carrier of either country could run to: the lane depends on
+/// the carrier, so a relay or a reposition asks the lane table for its own
+/// carrier (`RelayRequest::may_run`), and a bobtail list uses
+/// [`reachable_cities_for`].
 pub fn reachable_cities(world: &World, city: &str) -> Vec<Candidate> {
-    JobBoard::new(world, Some(0), None).candidates(&world.resolve_city_key(city))
+    let board = JobBoard::new(world, Some(0), None);
+    let city = world.resolve_city_key(city);
+    board.candidates(&city)
+}
+
+/// The reachable cities on lanes this carrier may run (a key with no
+/// carrier record runs as a US carrier).
+pub fn reachable_cities_for(world: &World, city: &str, carrier_key: &str) -> Vec<Candidate> {
+    reachable_cities_with(world, city, LaneAuthority::for_carrier(carrier_key))
+}
+
+/// The reachable cities on lanes this authority may run: what a driver's
+/// own profile answers (`Profile::lane_authority`).
+pub fn reachable_cities_with(
+    world: &World,
+    city: &str,
+    authority: LaneAuthority,
+) -> Vec<Candidate> {
+    let board = JobBoard::new(world, Some(0), None).with_lane_authority(Some(authority));
+    let city = world.resolve_city_key(city);
+    board
+        .candidates(&city)
+        .into_iter()
+        .filter(|c| board.carrier_may_haul("", &city, &c.0))
+        .collect()
 }
 
 /// The keyword arguments of `JobBoard.offers` / `offer_to`, each with its
@@ -66,6 +143,9 @@ pub struct OfferOptions<'a> {
     /// away from cities behind the truck; without it (the default, and
     /// every board built for a relay) the spread is what it always was.
     pub came_from: Option<&'a str>,
+    /// The driver's own answer to the lane law (`Profile::lane_authority`).
+    /// `None` asks the carrier key, as a start picker or probe does.
+    pub lane_authority: Option<LaneAuthority>,
 }
 
 impl<'a> OfferOptions<'a> {
@@ -115,6 +195,19 @@ pub struct JobBoard<'w> {
     // burned, the way a real dispatcher asks what you have left.
     pub hos: Option<HosClock>,
     calendar_hours: Option<f64>,
+    /// Post every load standard: a relay brings a nearby load as it is,
+    /// with no hot or flexible terms.
+    pub standard_only: bool,
+    /// `CANADIAN_BORDER_WEIGHT`, unless a calibration run sets another.
+    border_weight: f64,
+    /// The career hour and the player's calendar a ferry load books its
+    /// sailing on (`with_ferry_clock`).
+    ferry_clock: Option<(f64, crate::sim::ferry::FerryClock)>,
+    /// No ferry lanes: the board as it was before loads rode a ferry, for
+    /// the before-and-after measurements. Not for play.
+    ferries_off: bool,
+    /// The driver's answer to the lane law; `None` asks the carrier key.
+    lane_authority: Option<LaneAuthority>,
     rng: PyRandom,
 }
 
@@ -125,6 +218,11 @@ impl<'w> JobBoard<'w> {
             world,
             hos: hos.cloned(),
             calendar_hours: None,
+            standard_only: false,
+            border_weight: CANADIAN_BORDER_WEIGHT,
+            ferry_clock: None,
+            ferries_off: false,
+            lane_authority: None,
             rng: match seed {
                 Some(seed) => PyRandom::new_from_i64(seed),
                 None => PyRandom::new_unseeded(),
@@ -135,6 +233,71 @@ impl<'w> JobBoard<'w> {
     /// `JobBoard(world, seed=seed)`.
     pub fn seeded(world: &'w World, seed: i64) -> Self {
         Self::new(world, Some(seed), None)
+    }
+
+    /// A board drawn with another border weight: the calibration of
+    /// `CANADIAN_BORDER_WEIGHT` and its guard tests use it. Not for play.
+    #[doc(hidden)]
+    pub fn with_border_weight(mut self, weight: f64) -> Self {
+        self.border_weight = weight;
+        self
+    }
+
+    /// A board that asks the driver's own answer to the lane law instead of
+    /// the carrier key's (`None` leaves it asking the key).
+    pub fn with_lane_authority(mut self, authority: Option<LaneAuthority>) -> Self {
+        self.lane_authority = authority;
+        self
+    }
+
+    /// The lane law's answer for this board: the driver's own when one was
+    /// given, else the carrier key's.
+    pub(crate) fn authority_for(&self, carrier_key: &str) -> LaneAuthority {
+        self.lane_authority
+            .unwrap_or_else(|| LaneAuthority::for_carrier(carrier_key))
+    }
+
+    /// The carrier record this board's rules read for `carrier_key`: none
+    /// for a driver on their own authority, who finds their own freight
+    /// (no run band, no highway home state, no favored freight).
+    pub(crate) fn carrier_record(
+        &self,
+        carrier_key: &str,
+    ) -> Option<&'static crate::models::carriers::Carrier> {
+        if self.authority_for(carrier_key).own_authority {
+            None
+        } else {
+            carrier(carrier_key)
+        }
+    }
+
+    /// The dispatch tendencies this board draws with: the carrier's, or
+    /// balanced for a driver on their own authority.
+    pub(crate) fn dispatch_profile(&self, carrier_key: &str) -> DispatchProfile {
+        if self.authority_for(carrier_key).own_authority {
+            DispatchProfile::BALANCED
+        } else {
+            start_option(Some(carrier_key)).dispatch_profile()
+        }
+    }
+
+    /// The carrier's extra weight on this cargo; none on own authority.
+    fn cargo_bonus(&self, carrier_key: &str, cargo_key: &str) -> f64 {
+        if self.authority_for(carrier_key).own_authority {
+            0.0
+        } else {
+            start_option(Some(carrier_key)).cargo_weight_bonus_for(cargo_key)
+        }
+    }
+
+    /// The level cap and the run band of the carrier record this board
+    /// reads (the level cap alone on own authority).
+    fn distance_cap_for_board(&self, level: i64, carrier_key: &str) -> f64 {
+        let level_cap = Self::level_distance_cap_only(level);
+        match self.carrier_record(carrier_key) {
+            Some(c) => c.effective_distance_cap(level_cap),
+            None => level_cap,
+        }
     }
 
     pub fn with_calendar_hours(mut self, hours: f64) -> Self {
@@ -178,24 +341,41 @@ impl<'w> JobBoard<'w> {
         let count = opts.count_or_default();
         let level = opts.level_or_default();
         let carrier_key = opts.carrier();
+        if opts.lane_authority.is_some() {
+            self.lane_authority = opts.lane_authority;
+        }
         let mut jobs: Vec<Job> = Vec::new();
         let city = self.world.resolve_city_key(city);
         let Ok(city_obj) = self.world.city(&city) else {
             return jobs;
         };
+        // The lanes this carrier may haul (`cross_border::lane_permitted`),
+        // and posts loads on at all (`lane_cap_mi`: away from its highway
+        // home state, a carrier posts only loads home).
+        let held: Vec<&str> = endorsements.iter().map(AsRef::as_ref).collect();
         let candidates: Vec<Candidate> = self
-            .candidates(&city)
+            .candidates_for(&city, carrier_key)
             .into_iter()
             .filter(|c| c.1 >= MIN_JOB_DISTANCE_MI)
             .filter(|c| self.city_has_freight_receiver(&c.0))
+            .filter(|c| self.lane_cap_mi(level, carrier_key, &city, &c.0).is_some())
+            .filter(|c| self.run_out_has_load_home(level, carrier_key, &city, &c.0, &held))
             .collect();
-        let cap = Self::distance_cap_for_carrier(level, carrier_key);
-        // Run-band *max* is already folded into `cap` (tighter of level cap and
-        // carrier max). The run-band *min* is stored on the carrier for slice 4
-        // lane-area enforcement; applying it here would wipe short national
-        // boards (Northstar 400–3000) that rookies still need.
-        let mut reachable: Vec<Candidate> =
-            candidates.iter().filter(|c| c.1 <= cap).cloned().collect();
+        let cap = self.distance_cap_for_board(level, carrier_key);
+        // Each lane's cap is the tighter of the level cap and the carrier's
+        // run-band max, except a highway run out of or into its home state,
+        // which the level alone caps (`lane_cap_mi`). The run-band *min* is
+        // stored on the carrier for slice 4 lane-area enforcement; applying
+        // it here would wipe short national boards (Northstar 400–3000)
+        // that rookies still need.
+        let mut reachable: Vec<Candidate> = candidates
+            .iter()
+            .filter(|c| {
+                self.lane_cap_mi(level, carrier_key, &city, &c.0)
+                    .is_some_and(|lane_cap| c.1 <= lane_cap)
+            })
+            .cloned()
+            .collect();
         if reachable.is_empty() && !candidates.is_empty() {
             // remote terminals (long legs all around): offer the nearest few
             let mut sorted = candidates.clone();
@@ -203,6 +383,19 @@ impl<'w> JobBoard<'w> {
             sorted.truncate(4);
             reachable = sorted;
         }
+        // A destination no road reaches for this carrier inside the cap may
+        // be offered by ferry (`ferry_lane::lane_mode`). The spread weighs it
+        // by the miles the freight travels; the load pays its driven miles.
+        // Appended in name order, after the road candidates, so a board with
+        // no ferry lane draws exactly as before.
+        let ferry = self.ferry_offers(&city, level, carrier_key, &held);
+        let mut by_ferry: Vec<&Candidate> = ferry
+            .values()
+            .map(|(_, candidate)| candidate)
+            .filter(|candidate| !reachable.iter().any(|c| c.0 == candidate.0))
+            .collect();
+        by_ferry.sort_by(|a, b| a.0.cmp(&b.0));
+        reachable.extend(by_ferry.into_iter().cloned());
         if reachable.is_empty() {
             return jobs;
         }
@@ -224,7 +417,7 @@ impl<'w> JobBoard<'w> {
             carrier_key,
             came_from.as_deref(),
         );
-        let held: Vec<&str> = endorsements.iter().map(AsRef::as_ref).collect();
+        let mut in_state_cycle: Option<Vec<Candidate>> = None;
         let mut attempts = 0;
         while jobs.len() < count && attempts < count * 30 {
             attempts += 1;
@@ -245,7 +438,103 @@ impl<'w> JobBoard<'w> {
             if locked && !(jobs.len() == count - 1 && self.rng.random() < 0.3) {
                 continue;
             }
-            let (destination, miles, _legs) = dest_cycle[jobs.len() % dest_cycle.len()].clone();
+            // Cattle run only between a sale barn and a feed yard, or a feed
+            // yard and a beef plant, and only as far as the 28-hour limit
+            // allows: their destination is chosen for them.
+            if cargo.key == LIVESTOCK_CARGO_KEY {
+                let Some((destination, miles, dest_location)) =
+                    self.livestock_destination(&city, location, &candidates, level, carrier_key)
+                else {
+                    continue;
+                };
+                let origin_name = location.name.clone();
+                let location = location.clone();
+                if let Some(job) = self.make_job(
+                    cargo,
+                    &city,
+                    &origin_name,
+                    &destination,
+                    miles,
+                    opts.market,
+                    level,
+                    &location,
+                    &dest_location,
+                    carrier_key,
+                    opts.direct_freight,
+                ) {
+                    jobs.push(job);
+                }
+                continue;
+            }
+            // A site whose freight stays in its own state (`ships_in_state`)
+            // draws from the in-state cities instead, with the same weights,
+            // and steps past a town with no receiver for the cargo: most
+            // small Alaska towns have only a fuel stop, and a slot that kept
+            // landing on one thinned the board (Wasilla 3.6 loads to 1.7).
+            let in_state = location.traits.iter().any(|t| t == SHIPS_IN_STATE);
+            if in_state && in_state_cycle.is_none() {
+                in_state_cycle = Some(self.in_state_spread(
+                    &city,
+                    &candidates,
+                    cap,
+                    level,
+                    count,
+                    carrier_key,
+                    came_from.as_deref(),
+                ));
+            }
+            let cycle: &[Candidate] = match (&in_state_cycle, in_state) {
+                (Some(cycle), true) => cycle,
+                _ => &dest_cycle,
+            };
+            if cycle.is_empty() {
+                continue;
+            }
+            let slot = jobs.len() % cycle.len();
+            // Freight that does not fit the slot's lane (twins, cattle and
+            // placards that stay home; freight that is not road freight on a
+            // lane through the other country) takes the next destination in
+            // the spread whose lane it fits, instead of being dropped, so no
+            // board near the border thins out.
+            // A carrier with a highway home state steps past a town with no
+            // receiver too: its runs reach the Yukon and northern British
+            // Columbia, where many towns take only some freight, and a slot
+            // that kept landing on one thinned the board (Skagway 8 loads
+            // to 3.7, Haines to 1.2).
+            let highway = self
+                .carrier_record(carrier_key)
+                .is_some_and(|c| c.highway_home_state.is_some());
+            let needs_receiver = in_state || highway;
+            let fits = |board: &Self, c: &Candidate| {
+                let lane_fits = match ferry.get(&c.0) {
+                    Some((lane, _)) => {
+                        board.cargo_fits_ferry(carrier_key, &city, &c.0, lane, cargo)
+                    }
+                    None => board.cargo_fits(carrier_key, &city, &c.0, cargo),
+                };
+                lane_fits && (!needs_receiver || board.city_receives(&c.0, cargo))
+            };
+            // Such a carrier also looks past the spread to the nearest town
+            // in reach that takes the freight: away from home its board
+            // holds only loads home, and eight spread towns that take none
+            // of a shipper's freight emptied the board (Dawson City).
+            let Some((destination, miles, _legs)) = (0..cycle.len())
+                .map(|step| &cycle[(slot + step) % cycle.len()])
+                .find(|c| fits(self, c))
+                .or_else(|| {
+                    (highway && !in_state)
+                        .then(|| {
+                            reachable
+                                .iter()
+                                .filter(|c| fits(self, c))
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                        })
+                        .flatten()
+                })
+                .cloned()
+            else {
+                continue;
+            };
             // LCV freight only runs where the frozen network reaches: both
             // ends of the lane must sit in states that allow the combination.
             if cargo.lcv_lanes && !self.lcv_lane(&city, &destination) {
@@ -263,27 +552,43 @@ impl<'w> JobBoard<'w> {
             let dest_location = dest_location.clone();
             let origin_name = location.name.clone();
             let location = location.clone();
-            if let Some(job) = self.make_job(
-                cargo,
-                &city,
-                &origin_name,
-                &destination,
-                miles,
-                opts.market,
-                level,
-                &location,
-                &dest_location,
-                carrier_key,
-                opts.direct_freight,
-            ) {
+            let job = match ferry.get(&destination) {
+                Some((lane, _)) => self.make_ferry_job(
+                    lane,
+                    cargo,
+                    &city,
+                    &origin_name,
+                    &destination,
+                    opts.market,
+                    level,
+                    &location,
+                    &dest_location,
+                    carrier_key,
+                    opts.direct_freight,
+                ),
+                None => self.make_job(
+                    cargo,
+                    &city,
+                    &origin_name,
+                    &destination,
+                    miles,
+                    opts.market,
+                    level,
+                    &location,
+                    &dest_location,
+                    carrier_key,
+                    opts.direct_freight,
+                ),
+            };
+            if let Some(job) = job {
                 jobs.push(job);
             }
         }
-        jobs.sort_by(|a, b| {
-            a.distance_mi
-                .partial_cmp(&b.distance_mi)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // Posted order: a shuffle drawn from the board's own seed after
+        // every job draw, so a seed still posts the same loads and only
+        // their order is new. Shortest first made the last row the longest
+        // load, and since pay follows miles, nearly always the best one.
+        self.rng.shuffle(&mut jobs);
         jobs
     }
 
@@ -302,16 +607,27 @@ impl<'w> JobBoard<'w> {
     ) -> Option<Job> {
         let level = opts.level_or_default();
         let carrier_key = opts.carrier();
+        if opts.lane_authority.is_some() {
+            self.lane_authority = opts.lane_authority;
+        }
         let city = self.world.resolve_city_key(city);
         let destination = self.world.resolve_city_key(destination);
         let city_obj = self.world.city(&city).ok()?;
         let matches: Vec<Candidate> = self
-            .candidates(&city)
+            .candidates_for(&city, carrier_key)
             .into_iter()
             .filter(|c| c.0 == destination)
             .collect();
         if matches.is_empty() {
-            return None;
+            // No road this carrier may run: a ferry load, where one rides.
+            return self.offer_by_ferry(
+                &city,
+                &destination,
+                endorsements,
+                level,
+                carrier_key,
+                opts.market,
+            );
         }
         let (destination, miles, _legs) = matches
             .iter()
@@ -326,6 +642,14 @@ impl<'w> JobBoard<'w> {
             if !cargo.missing_credentials(endorsements).is_empty() {
                 continue;
             }
+            if !self.cargo_fits(carrier_key, &city, &destination, cargo) {
+                continue;
+            }
+            if location.traits.iter().any(|t| t == SHIPS_IN_STATE)
+                && !self.same_state(&city, &destination)
+            {
+                continue;
+            }
             if cargo.lcv_lanes && !self.lcv_lane(&city, &destination) {
                 continue;
             }
@@ -335,6 +659,11 @@ impl<'w> JobBoard<'w> {
             let Some(dest_location) = self.destination_location(&destination, cargo, level) else {
                 continue;
             };
+            if cargo.key == LIVESTOCK_CARGO_KEY
+                && !livestock_lane_ok(&location.facility_type, &dest_location.facility_type)
+            {
+                continue;
+            }
             let dest_location = dest_location.clone();
             let origin_name = location.name.clone();
             let location = location.clone();
@@ -426,9 +755,11 @@ impl<'w> JobBoard<'w> {
         let miles = *miles;
         let exponent = exponent.unwrap_or(if level <= 2 { 2.0 } else { 1.0 });
         let mut weight = 1.0 / miles.powf(exponent);
-        let option = start_option(Some(carrier_key));
-        let cap = Self::distance_cap_for_carrier(level, carrier_key).max(1.0);
-        let dispatch = option.dispatch_profile();
+        let cap = self
+            .lane_cap_mi(level, carrier_key, origin, destination)
+            .unwrap_or_else(|| self.distance_cap_for_board(level, carrier_key))
+            .max(1.0);
+        let dispatch = self.dispatch_profile(carrier_key);
         if dispatch.short_haul_bias != 0.0 {
             let short_factor = (1.0 - miles.min(cap) / cap).max(0.0);
             weight *= 1.0 + dispatch.short_haul_bias * short_factor;
@@ -451,6 +782,9 @@ impl<'w> JobBoard<'w> {
             if origin_region.is_some() && dest_region == origin_region {
                 weight *= 1.0 + dispatch.regional_bias;
             }
+        }
+        if self.is_border_draw(carrier_key, origin, destination) {
+            weight *= self.border_weight;
         }
         weight.max(1e-12)
     }
@@ -534,48 +868,61 @@ impl<'w> JobBoard<'w> {
         }
     }
 
-    /// `(destination, route miles, route leg count)` for every other city.
+    /// `(destination, route miles, route leg count)` for every other city in
+    /// the United States or Canada, whatever the carrier.
     pub(crate) fn candidates(&self, city: &str) -> Vec<Candidate> {
+        self.candidate_set(city).all.clone()
+    }
+
+    /// The shared, carrier-free facts for one origin, from the cache.
+    pub(crate) fn candidate_set(&self, city: &str) -> std::sync::Arc<CandidateSet> {
         let world_id = self.world as *const World as usize;
         {
             let cache = CANDIDATES_CACHE.lock();
             if let Some(cached) = cache.get(&world_id).and_then(|per| per.get(city)) {
-                return cached.clone();
+                return std::sync::Arc::clone(cached);
             }
         }
-        let mut computed: Vec<Candidate> = Vec::new();
-        // Phase A ALCAN: the continuous graph may reach Canada pass-through
-        // towns, but the job board must not mint CA destinations for a US
-        // carrier (through-freight corridor ≠ cabotage board). Keep offers
-        // same-country until a Canada domestic career board is an explicit cut.
-        let origin_country = self
-            .world
-            .cities
-            .get(city)
-            .map(|c| c.country.as_str())
-            .unwrap_or("US");
-        for dest in self.world.city_names() {
-            if dest == city {
-                continue;
-            }
-            let dest_country = self
-                .world
+        let mut computed = CandidateSet::default();
+        // Every city in the two countries with a supported route. Which of
+        // them a carrier may haul to is the lane table's answer, per carrier
+        // (`candidates_for`); the cache holds only what every carrier shares.
+        let country_of = |key: &str| {
+            self.world
                 .cities
-                .get(&dest)
+                .get(key)
                 .map(|c| c.country.as_str())
-                .unwrap_or("US");
-            if dest_country != origin_country {
-                continue;
-            }
-            if let Ok(Some(route)) = self.world.supported_route(city, &dest, None) {
-                computed.push((dest, route.miles(), route.legs.len()));
+                .unwrap_or("US")
+        };
+        let origin_country = country_of(city);
+        if cross_border::CarrierBase::from_code(origin_country).is_some() {
+            // One search out to every city instead of one per city: the
+            // routes are the same, and the loop below finds each cached.
+            self.world.warm_supported_routes_from(city);
+            for dest in self.world.city_names() {
+                if dest == city {
+                    continue;
+                }
+                let dest_country = country_of(&dest);
+                if cross_border::CarrierBase::from_code(dest_country).is_none() {
+                    continue;
+                }
+                if let Ok(Some(route)) = self.world.supported_route(city, &dest, None) {
+                    if origin_country.eq_ignore_ascii_case(dest_country)
+                        && cross_border::route_crossings(&route) > 0
+                    {
+                        computed.through.insert(dest.clone());
+                    }
+                    computed.all.push((dest, route.miles(), route.legs.len()));
+                }
             }
         }
+        let computed = std::sync::Arc::new(computed);
         CANDIDATES_CACHE
             .lock()
             .entry(world_id)
             .or_default()
-            .insert(city.to_string(), computed.clone());
+            .insert(city.to_string(), std::sync::Arc::clone(&computed));
         computed
     }
 
@@ -615,7 +962,9 @@ impl<'w> JobBoard<'w> {
         let weights: Vec<f64> = plausible
             .iter()
             .map(|location| {
-                let mut weight = Self::facility_weight(city, location, carrier_key);
+                let favoring =
+                    (!self.authority_for(carrier_key).own_authority).then_some(carrier_key);
+                let mut weight = Self::facility_weight(city, location, favoring);
                 // Thin-outbound cross-docks (Fairbanks Carlile): inbound should
                 // outweigh outbound, so origin selection down-weights the ship role.
                 if location.traits.iter().any(|t| t == "thin_outbound") {
@@ -667,7 +1016,7 @@ impl<'w> JobBoard<'w> {
         let weights: Vec<f64> = cargo_keys
             .iter()
             .map(|key| {
-                let weight = Self::cargo_weight(city, key, carrier_key, level);
+                let weight = self.board_cargo_weight(city, key, carrier_key, level);
                 if Self::credentialed_and_held(key, held) {
                     weight * HELD_CREDENTIAL_CARGO_WEIGHT
                 } else {
@@ -733,13 +1082,13 @@ impl<'w> JobBoard<'w> {
         }
         let weights: Vec<f64> = plausible
             .iter()
-            .map(|loc| Self::facility_weight(city_obj, loc, DEFAULT_START_KEY))
+            .map(|loc| Self::facility_weight(city_obj, loc, Some(DEFAULT_START_KEY)))
             .collect();
         let idx = self.rng.choices_indices_weighted(&weights, 1)[0];
         Some(plausible[idx])
     }
 
-    fn facility_weight(city: &City, location: &Location, carrier_key: &str) -> f64 {
+    fn facility_weight(city: &City, location: &Location, carrier_key: Option<&str>) -> f64 {
         let mut weight = FACILITY_SELECTION_WEIGHTS
             .iter()
             .find(|(k, _)| *k == location.facility_type)
@@ -757,13 +1106,20 @@ impl<'w> JobBoard<'w> {
         if location.template {
             weight *= 0.9;
         }
-        let option = start_option(Some(carrier_key));
-        if !option.cargo_weight_bonus.is_empty()
-            && option
-                .cargo_weight_bonus
-                .iter()
-                .any(|(key, _)| handled(key))
-        {
+        // The carrier's favored freight, read from `carriers.json` like the
+        // cargo weight, so a generated start leans the same way a
+        // hand-written one does.
+        // No carrier (`None`, a driver on their own authority) favors nothing.
+        let favors_here = carrier_key.is_some_and(|carrier_key| {
+            match crate::models::carriers::carrier(carrier_key) {
+                Some(c) => c.cargo_weight_bonus.iter().any(|(key, _)| handled(key)),
+                None => start_option(Some(carrier_key))
+                    .cargo_weight_bonus
+                    .iter()
+                    .any(|(key, _)| handled(key)),
+            }
+        });
+        if favors_here {
             weight += 0.2;
         }
         weight.max(0.1)
@@ -771,6 +1127,25 @@ impl<'w> JobBoard<'w> {
 
     /// `_cargo_weight(city, cargo_key, carrier_key, level)`.
     pub fn cargo_weight(city: &City, cargo_key: &str, carrier_key: &str, level: i64) -> f64 {
+        Self::cargo_weight_before_carrier(city, cargo_key, level)
+            + start_option(Some(carrier_key)).cargo_weight_bonus_for(cargo_key)
+    }
+
+    /// [`Self::cargo_weight`] as this board weighs it: no carrier bonus on
+    /// own authority.
+    fn board_cargo_weight(
+        &self,
+        city: &City,
+        cargo_key: &str,
+        carrier_key: &str,
+        level: i64,
+    ) -> f64 {
+        Self::cargo_weight_before_carrier(city, cargo_key, level)
+            + self.cargo_bonus(carrier_key, cargo_key)
+    }
+
+    /// The market and credential weight of a cargo, before any carrier's.
+    fn cargo_weight_before_carrier(city: &City, cargo_key: &str, level: i64) -> f64 {
         let mut weight = 1.0;
         for tag in &city.market_tags {
             if market_tag_cargo_bonus(tag).contains(&cargo_key) {
@@ -787,7 +1162,6 @@ impl<'w> JobBoard<'w> {
                 0.8
             };
         }
-        weight += start_option(Some(carrier_key)).cargo_weight_bonus_for(cargo_key);
         weight
     }
 
@@ -821,6 +1195,21 @@ impl<'w> JobBoard<'w> {
                 origin_facility.id, destination_facility.id
             ),
         );
+        // The lane law, for every way a load reaches here: a lane this
+        // carrier may not haul, or freight that does not fit it, is no job.
+        let lane = self.lane(carrier_key, origin, destination);
+        if !self.authority_for(carrier_key).permits(lane)
+            || !lane.is_some_and(|kind| {
+                cross_border::cargo_fits_lane(
+                    kind,
+                    self.lane_sea(origin, destination),
+                    cargo,
+                    material.is_some(),
+                )
+            })
+        {
+            return None;
+        }
         let load = CrossingLoad::standard_rig(true)
             .with_cargo(
                 cargo.key,
@@ -850,6 +1239,24 @@ impl<'w> JobBoard<'w> {
                 }
             }
             legal
+        } else if cargo_requires_national_network(cargo.key)
+            || cargo_requires_lcv_turnpike(cargo.key)
+        {
+            // Dispatch keeps only the lanes a set of doubles may run, so the
+            // board posts the miles of the lane it will send: posting the
+            // open road paid a twin load for miles it never drove.
+            let options = self
+                .world
+                .supported_route_options(origin, destination, 3)
+                .unwrap_or_default();
+            let lanes = if cargo_requires_national_network(cargo.key) {
+                filter_staa_doubles_routes(&options)
+            } else {
+                filter_lcv_turnpike_routes(&options)
+            };
+            let lane = lanes.into_iter().next()?;
+            miles = lane.miles();
+            Some(lane)
         } else {
             open_route
         };
@@ -893,29 +1300,47 @@ impl<'w> JobBoard<'w> {
         } else {
             1.0
         };
+        // A fresh driver's sleeps, planned once for the team draw and the
+        // stretch question below.
+        let fresh_sleeps = plan_hos(miles, route.as_ref(), Some(self.world), None).sleeps;
+        // A load a solo driver must sleep on the way to deliver may be booked
+        // for a team: it pays more and allows no 10-hour break. Drawn from
+        // the load itself, not the board's dice, so every other offer stays
+        // what it was.
+        let seed = load_seed(origin, destination, cargo.key, weight);
+        let livestock = cargo.key == LIVESTOCK_CARGO_KEY;
+        let team = !livestock && fresh_sleeps > 0 && team_load_drawn(&seed);
+        // How fast the shipper needs it, drawn from the load itself too.
+        // Relays stay standard, and so does a cattle run: the 28-hour limit
+        // sets its deadline.
+        let urgency = if self.standard_only || livestock {
+            LoadUrgency::Standard
+        } else {
+            LoadUrgency::drawn(&seed)
+        };
         let pay = round_py_n(
-            base_pay.max(minimum_pay_for_level(miles, level)) * mult * direct_mult,
+            base_pay.max(minimum_pay_for_level(miles, level))
+                * mult
+                * direct_mult
+                * urgency.pay_mult(),
             2,
         );
         // deadline: the honest HOS-compliant hours (driving, breaks, sleep),
         // shipper slack on top, plus a flat hour for fuel and the unexpected
-        let slack = self.rng.uniform(
+        let slack_draw = self.rng.uniform(
             DEADLINE_DISPATCH_SLACK_RANGE.0,
             DEADLINE_DISPATCH_SLACK_RANGE.1,
         );
+        let slack = urgency.slack(slack_draw, DEADLINE_DISPATCH_SLACK_RANGE);
         let deadline = dispatch_deadline_hours(
             miles,
             slack,
             route.as_ref(),
             Some(self.world),
             self.hos.as_ref(),
-        ) * start_option(Some(carrier_key))
-            .dispatch_profile()
-            .deadline_slack;
+        ) * self.dispatch_profile(carrier_key).deadline_slack;
         // Speak the stretch when the driver's current clock forces a sleep a
         // fresh clock would not have needed -- the long number is the law.
-        // A fresh driver's sleeps, planned once for both questions below.
-        let fresh_sleeps = plan_hos(miles, route.as_ref(), Some(self.world), None).sleeps;
         let covers_rest = match &self.hos {
             Some(hos) => {
                 plan_hos(miles, route.as_ref(), Some(self.world), Some(hos)).sleeps > fresh_sleeps
@@ -941,22 +1366,30 @@ impl<'w> JobBoard<'w> {
         job.origin_locality = origin_facility.locality.clone();
         job.destination_locality = destination_facility.locality.clone();
         job.deadline_covers_rest = covers_rest;
+        job.urgency = urgency;
         job.origin_spoken = self.world.spoken_city(origin, Some(true));
         job.destination_spoken = self.world.spoken_city(destination, Some(true));
-        // A load a solo driver must sleep on the way to deliver may be booked
-        // for a team: it pays more and allows no 10-hour break. Drawn from
-        // the load itself, not the board's dice, so every other offer stays
-        // what it was.
-        let seed = load_seed(origin, destination, cargo.key, job.weight_tons);
-        if fresh_sleeps > 0 && team_load_drawn(&seed) {
+        if livestock {
+            // The 28-hour limit plans a cattle run, not the dice: a run a
+            // solo driver could not make without a 10-hour break is a team
+            // load, and one that does not fit is no load at all.
+            if !self.plan_cattle_run(
+                &mut job,
+                route.as_ref(),
+                origin_facility,
+                destination_facility,
+                slack,
+                carrier_key,
+            ) {
+                return None;
+            }
+        } else if team {
             job.team = true;
             job.deadline_covers_rest = false;
             job.pay = round_py_n(job.pay * TEAM_LOAD_PAY_MULT, 2);
+            let carrier_slack = self.dispatch_profile(carrier_key).deadline_slack;
             job.deadline_game_h = round_py_n(
-                team_deadline_hours(miles, slack, route.as_ref(), Some(self.world))
-                    * start_option(Some(carrier_key))
-                        .dispatch_profile()
-                        .deadline_slack,
+                team_load_deadline_hours(miles, slack, carrier_slack, route.as_ref(), self.world),
                 1,
             );
         }

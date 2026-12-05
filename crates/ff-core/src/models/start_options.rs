@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use crate::models::business_stage::BusinessStage;
 use crate::models::career::Career;
 use crate::models::career_ladder::STARTER_CARRIER_NAME;
 use crate::models::carriers::{self, carrier};
@@ -17,6 +18,9 @@ pub const START_MODE_OWNER_OPERATOR: &str = "owner_operator";
 
 pub const DEFAULT_START_KEY: &str = "northstar";
 pub const OWNER_OPERATOR_START_KEY: &str = "roadstead_owner_operator";
+/// The owner-operator start for a home in the ten provinces: the same start,
+/// word for word, leased to Longspur Transport, which hires there.
+pub const CANADIAN_OWNER_OPERATOR_START_KEY: &str = "longspur_owner_operator";
 
 /// Carrier wage knobs for company-driver settlements.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -117,6 +121,9 @@ pub struct CareerStartOption {
     pub starting_deliveries: i64,
     pub starting_on_time_deliveries: i64,
     pub starting_total_miles: f64,
+    /// The run-band maximum a generated carrier's words name ("loads of up
+    /// to 500 miles"); 0 for a hand-written start. See [`Self::summary_in`].
+    pub run_max_mi: f64,
     pub starting_total_earnings: f64,
     pub starting_reputation: f64,
     pub company_pay: Option<CompanyPayPlan>,
@@ -182,6 +189,7 @@ const DEFAULTS: CareerStartOption = CareerStartOption {
     starting_deliveries: 0,
     starting_on_time_deliveries: 0,
     starting_total_miles: 0.0,
+    run_max_mi: 0.0,
     starting_total_earnings: 0.0,
     starting_reputation: 50.0,
     company_pay: None,
@@ -198,28 +206,65 @@ pub const NORTHSTAR_PAY: CompanyPayPlan = CompanyPayPlan {
 
 /// `START_OPTIONS`, in the Python dict's order. Look entries up with
 /// [`start_option`].
-pub const START_OPTIONS: [CareerStartOption; 5] = [
+/// The owner-operator start, leased to Northstar in the lower 48.
+const OWNER_OPERATOR_START: CareerStartOption = CareerStartOption {
+    key: OWNER_OPERATOR_START_KEY,
+    label: "Owner-operator start: higher risk, higher responsibility",
+    carrier_name: "Northstar Freight Lines",
+    mode: START_MODE_OWNER_OPERATOR,
+    menu_summary: "Leased-on owner-operator from day one: a brand-new truck of your \
+                   own, and every operating cost is yours.",
+    help_text: "The hardest way to begin. You start leased on with a brand-new \
+                truck you have just bought: full tank, no damage, nothing worn. \
+                Working capital is limited, and the operating costs of fuel, \
+                repairs, reserves, and settlement fees come out of your own \
+                cash instead of the carrier's. You still start at level one and \
+                climb the same career as everyone else: this changes who pays, \
+                not how far along you are.",
+    default_city: "Chicago",
+    // The career itself starts at zero. This option is about ECONOMICS --
+    // your truck, your costs -- and never about skipping the ladder. It
+    // used to grant level 18 with 35 deliveries, 42,000 miles and 70,000
+    // dollars of lifetime earnings, which handed the player most of a
+    // thirty-level arc and published a career history that never happened
+    // on their public profile.
+    //
+    // The truck itself is a design change of its own (owner, 2026-08-11):
+    // it used to open with 110 gallons and 4 percent damage, which read as
+    // a hand-me-down. Buying in means buying NEW, so the condition record
+    // is left pristine and the tank is filled from the model's own specs.
+    // The difficulty stays where it belongs -- in the costs and the thin
+    // cushion -- rather than in a truck that starts already worn.
+    starting_money: 18_000.0,
+    owned_trucks: &["rig"],
+    dispatch: DispatchProfile {
+        long_haul_bias: 0.25,
+        ..DispatchProfile::BALANCED
+    },
+    ..DEFAULTS
+};
+
+pub const START_OPTIONS: [CareerStartOption; 6] = [
     CareerStartOption {
         key: DEFAULT_START_KEY,
-        label: "Northstar Freight Lines: balanced company driver",
+        label: "Northstar Freight Lines: national company driver",
         carrier_name: STARTER_CARRIER_NAME,
         mode: START_MODE_COMPANY,
-        menu_summary: "Balanced company-driver start with steady wages, normal training \
-                       support, and assigned carrier equipment.",
+        menu_summary: "Steady wages and no specialty.",
         help_text: "A balanced company-driver path. The carrier assigns and maintains \
-                    the tractor, pays fuel and routine repairs, and offers steady wage \
-                    math without a sharp specialty.",
+                    the tractor, pays fuel and routine repairs, and pays steady wages \
+                    with no specialty.",
         default_city: "Chicago",
         company_pay: Some(NORTHSTAR_PAY),
         ..DEFAULTS
     },
     CareerStartOption {
         key: "great_lakes_training",
-        label: "Great Lakes Training Transport: trainer-friendly company driver",
+        label: "Great Lakes Training Transport: national company driver",
         carrier_name: "Great Lakes Training Transport",
         mode: START_MODE_COMPANY,
-        menu_summary: "Trainer-friendly company start with stronger stop pay, more short \
-                       rookie loads, and a little more appointment slack.",
+        menu_summary: "A training fleet with stronger stop pay, more short rookie loads, \
+                       and a little more appointment slack.",
         help_text: "A practical training-fleet start. Stop pay is better on short \
                     loads, and dispatch leans toward shorter training work with a \
                     little more deadline room. Equipment and routine costs stay \
@@ -241,11 +286,11 @@ pub const START_OPTIONS: [CareerStartOption; 5] = [
     },
     CareerStartOption {
         key: "prairie_link",
-        label: "Prairie Link Regional: mile-focused company driver",
+        label: "Prairie Link Regional: regional company driver",
         carrier_name: "Prairie Link Regional",
         mode: START_MODE_COMPANY,
-        menu_summary: "Regional carrier with a better per-mile floor, lower stop pay, \
-                       and more same-region grain and bulk lanes.",
+        menu_summary: "A better per-mile floor, lower stop pay, and more same-region grain \
+                       and bulk lanes.",
         help_text: "A mile-focused company start. The per-mile wage floor is higher, \
                     but stop pay is lower, so it favors steady regional mileage over \
                     very short hops. Dispatch leans toward same-region grain and \
@@ -267,11 +312,11 @@ pub const START_OPTIONS: [CareerStartOption; 5] = [
     },
     CareerStartOption {
         key: "summit_value",
-        label: "Summit Value Logistics: appointment-bonus company driver",
+        label: "Summit Value Logistics: national company driver",
         carrier_name: "Summit Value Logistics",
         mode: START_MODE_COMPANY,
         menu_summary: "Higher percentage and on-time bonus for careful freight, with a \
-                       smaller wage floor and more long-haul/high-value lanes.",
+                       smaller wage floor and more long-haul and high-value lanes.",
         help_text: "A performance-sensitive company start. Good on-time runs pay \
                     better, but the guaranteed floor is smaller. Dispatch leans \
                     toward longer and higher-value lanes. The carrier still supplies \
@@ -290,41 +335,12 @@ pub const START_OPTIONS: [CareerStartOption; 5] = [
         },
         ..DEFAULTS
     },
+    OWNER_OPERATOR_START,
     CareerStartOption {
-        key: OWNER_OPERATOR_START_KEY,
-        label: "Owner-operator start: higher risk, higher responsibility",
-        carrier_name: "Northstar Freight Lines",
-        mode: START_MODE_OWNER_OPERATOR,
-        menu_summary: "Leased-on owner-operator from day one: a brand-new truck of your \
-                       own, and every operating cost is yours.",
-        help_text: "The hardest way to begin. You start leased on with a brand-new \
-                    truck you have just bought: full tank, no damage, nothing worn. \
-                    Working capital is limited, and the operating costs of fuel, \
-                    repairs, reserves, and settlement fees come out of your own \
-                    cash instead of the carrier's. You still start at level one and \
-                    climb the same career as everyone else: this changes who pays, \
-                    not how far along you are.",
-        default_city: "Chicago",
-        // The career itself starts at zero. This option is about ECONOMICS --
-        // your truck, your costs -- and never about skipping the ladder. It
-        // used to grant level 18 with 35 deliveries, 42,000 miles and 70,000
-        // dollars of lifetime earnings, which handed the player most of a
-        // thirty-level arc and published a career history that never happened
-        // on their public profile.
-        //
-        // The truck itself is a design change of its own (owner, 2026-08-11):
-        // it used to open with 110 gallons and 4 percent damage, which read as
-        // a hand-me-down. Buying in means buying NEW, so the condition record
-        // is left pristine and the tank is filled from the model's own specs.
-        // The difficulty stays where it belongs -- in the costs and the thin
-        // cushion -- rather than in a truck that starts already worn.
-        starting_money: 18_000.0,
-        owned_trucks: &["rig"],
-        dispatch: DispatchProfile {
-            long_haul_bias: 0.25,
-            ..DispatchProfile::BALANCED
-        },
-        ..DEFAULTS
+        key: CANADIAN_OWNER_OPERATOR_START_KEY,
+        carrier_name: "Longspur Transport",
+        default_city: "Toronto",
+        ..OWNER_OPERATOR_START
     },
 ];
 
@@ -344,12 +360,6 @@ fn generated_start_options() -> &'static [CareerStartOption] {
             .filter(|c| !START_OPTIONS.iter().any(|o| o.key == c.key))
             .map(|c| {
                 let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
-                let tier = if c.is_local() { "local" } else { "regional" };
-                let area = if c.lane_area.is_empty() {
-                    "its home region".to_string()
-                } else {
-                    c.lane_area.clone()
-                };
                 let max = fmt_miles(c.run_band.max_mi);
                 let default_city = c
                     .terminal_city_keys
@@ -357,27 +367,146 @@ fn generated_start_options() -> &'static [CareerStartOption] {
                     .and_then(|k| world.cities.get(k))
                     .map(|city| city.name.clone())
                     .unwrap_or_else(|| "Chicago".to_string());
+                let (label, menu_summary, help_text) = generated_start_words(c, &max);
                 CareerStartOption {
                     key: leak(c.key.clone()),
-                    label: leak(format!("{}: {tier} company driver, {area}", c.name)),
+                    label: leak(label),
                     carrier_name: leak(c.name.clone()),
                     mode: START_MODE_COMPANY,
-                    menu_summary: leak(format!(
-                        "A {tier} carrier in {area}, with loads of up to {max} miles."
-                    )),
-                    help_text: leak(format!(
-                        "A {tier} company-driver start in {area}. Dispatch offers loads of \
-                         up to {max} miles. The carrier assigns and maintains the tractor \
-                         and pays fuel and routine repairs."
-                    )),
+                    menu_summary: leak(menu_summary),
+                    help_text: leak(help_text),
                     default_city: leak(default_city),
                     company_pay: Some(c.company_pay),
                     dispatch: c.dispatch,
+                    run_max_mi: c.run_band.max_mi,
                     ..DEFAULTS
                 }
             })
             .collect()
     })
+}
+
+/// Label, menu summary and help line of a generated start: a national names
+/// the freight it mostly hauls and what those loads need; a regional or
+/// local names its lane area.
+fn generated_start_words(c: &carriers::Carrier, max: &str) -> (String, String, String) {
+    let equipment = "The carrier assigns and maintains the tractor and pays fuel and routine \
+                     repairs.";
+    if c.is_national() && !c.specialty.is_empty() {
+        let specialty = &c.specialty;
+        let needs = specialty_credential_clause(c)
+            .map(|clause| format!(" Those loads need {clause}."))
+            .unwrap_or_default();
+        return (
+            format!("{}: national company driver", c.name),
+            format!("Mostly {specialty}, with loads of up to {max} miles."),
+            format!(
+                "A national company-driver start. Dispatch leans toward {specialty} and offers \
+                 loads of up to {max} miles.{needs} {equipment}"
+            ),
+        );
+    }
+    let tier = if c.is_national() {
+        "national"
+    } else if c.is_local() {
+        "local"
+    } else {
+        "regional"
+    };
+    let area = if c.lane_area.is_empty() {
+        "its home region".to_string()
+    } else {
+        c.lane_area.clone()
+    };
+    // The area is said once, in the summary: the start row reads the label
+    // and the summary together.
+    if let Some(state) = highway_home_state_name(c) {
+        // A carrier that runs the highway out of its home state
+        // (`Carrier::lane_cap_mi`) says so; the state comes from the field.
+        return (
+            format!("{}: {tier} company driver", c.name),
+            format!(
+                "Loads of up to {max} miles in {area}. Longer runs leave {state} by road as \
+                 your level rises."
+            ),
+            format!(
+                "A {tier} company-driver start in {area}. Dispatch offers loads of up to {max} \
+                 miles, and longer runs out of {state} and back as your level rises. {equipment}"
+            ),
+        );
+    }
+    (
+        format!("{}: {tier} company driver", c.name),
+        format!("Loads of up to {max} miles in {area}."),
+        format!(
+            "A {tier} company-driver start in {area}. Dispatch offers loads of up to {max} \
+             miles. {equipment}"
+        ),
+    )
+}
+
+/// The spoken name of the state a carrier runs the highway out of ("Alaska"),
+/// read from the map's own cities in that state. `None` for a carrier with no
+/// `highway_home_state`.
+fn highway_home_state_name(c: &carriers::Carrier) -> Option<String> {
+    let code = c.highway_home_state.as_deref()?;
+    crate::data::world::get_world()
+        .cities
+        .values()
+        .find(|city| city.country == "US" && city.state_code == code)
+        .map(|city| city.state.clone())
+}
+
+/// The generated menu summary for `c` ("Loads of up to 600 miles in the
+/// central plains around ..."), in the player's units. A carrier with a
+/// hand-written start says its loads this way where the written summary
+/// does not, as the carrier-choice stay row does.
+pub fn carrier_summary_in(c: &carriers::Carrier, settings: &crate::settings::Settings) -> String {
+    let max = fmt_miles(c.run_band.max_mi);
+    let (_, summary, _) = generated_start_words(c, &max);
+    if c.run_band.max_mi <= 0.0 {
+        return summary;
+    }
+    summary.replace(
+        &format!("{max} miles"),
+        &settings.distance_text(c.run_band.max_mi, false),
+    )
+}
+
+/// What a national's specialty freight needs, as the game speaks it ("the
+/// refrigerated certificate"): the credentials of the cargo it favors most,
+/// read from the cargo catalog. `None` when that cargo needs nothing.
+fn specialty_credential_clause(c: &carriers::Carrier) -> Option<String> {
+    let (cargo_key, _) = c
+        .cargo_weight_bonus
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))?;
+    let cargo = crate::models::jobs::cargo_type(cargo_key)?;
+    let clause = crate::models::jobs::credentials_clause(cargo.credentials);
+    (!clause.is_empty()).then_some(clause)
+}
+
+impl CareerStartOption {
+    /// `menu_summary` in the player's units: a generated carrier's run-band
+    /// maximum is written in miles and spoken in whatever the readouts use.
+    pub fn summary_in(&self, settings: &crate::settings::Settings) -> String {
+        self.in_units(self.menu_summary, settings)
+    }
+
+    /// `help_text` in the player's units, as [`Self::summary_in`].
+    pub fn help_in(&self, settings: &crate::settings::Settings) -> String {
+        self.in_units(self.help_text, settings)
+    }
+
+    fn in_units(&self, text: &str, settings: &crate::settings::Settings) -> String {
+        if self.run_max_mi <= 0.0 {
+            return text.to_string();
+        }
+        text.replace(
+            &format!("{} miles", fmt_miles(self.run_max_mi)),
+            &settings.distance_text(self.run_max_mi, false),
+        )
+    }
 }
 
 fn fmt_miles(miles: f64) -> String {
@@ -435,7 +564,7 @@ pub fn pay_plan_for_key(key: Option<&str>) -> CompanyPayPlan {
 /// What `apply_start_option` writes on a freshly created or reset `Profile`.
 /// Each method is one attribute assignment or method call the Python made,
 /// so `Profile` implements this by delegating to its own fields.
-// TODO(lead): implement for models::profile::Profile (wave 2).
+// Implemented for `Profile` in `profile/traits.rs`.
 pub trait StartProfile {
     fn set_carrier_key(&mut self, key: &str);
     fn set_home_terminal_city(&mut self, city: &str);
@@ -450,7 +579,8 @@ pub trait StartProfile {
     fn set_start_mode(&mut self, mode: &str);
     fn set_carrier_name(&mut self, name: &str);
     fn set_money(&mut self, money: f64);
-    fn set_business_status(&mut self, status: &str);
+    /// `Profile::set_business_stage`.
+    fn set_business_stage(&mut self, stage: BusinessStage);
     fn set_truck(&mut self, key: &str);
     fn set_owned_trucks(&mut self, trucks: Vec<String>);
     fn set_owned_trailers(&mut self, trailers: Vec<String>);
@@ -533,12 +663,46 @@ pub fn start_options_for_home_city(
     world: &crate::data::world::World,
     city_key: &str,
 ) -> Vec<&'static CareerStartOption> {
+    let mut options = hiring_options_in_catalog_order(world, city_key);
+    sort_for_start_picker(&mut options, |option| {
+        let carrier = hiring_carrier_for_option(option)?;
+        Some((carrier, carrier.hiring_distance_mi(world, city_key)?))
+    });
+    options
+}
+
+/// Start options whose carrier hires in `city_key`, in catalog order (the
+/// hand-written starts, then `carriers.json`, then owner-operator).
+fn hiring_options_in_catalog_order(
+    world: &crate::data::world::World,
+    city_key: &str,
+) -> Vec<&'static CareerStartOption> {
     all_start_options()
         .into_iter()
         .filter(|option| {
             hiring_carrier_for_option(option).is_some_and(|c| c.hires_in(world, city_key))
         })
         .collect()
+}
+
+/// The start picker's order: company starts by tier (locals, regionals,
+/// nationals), nearest hiring terminal first within a tier, ties by carrier
+/// key; the owner-operator start last. `hire` gives an option's carrier and
+/// the air miles to the terminal it would hire into.
+fn sort_for_start_picker(
+    options: &mut [&CareerStartOption],
+    hire: impl Fn(&CareerStartOption) -> Option<(&'static carriers::Carrier, f64)>,
+) {
+    options.sort_by_cached_key(|option| {
+        let owner = option.is_owner_operator();
+        let (rank, miles, key) = match hire(option) {
+            Some((carrier, miles)) => (carrier.tier_rank(), miles, carrier.key.as_str()),
+            None => (carriers::CARRIER_TIERS.len(), f64::INFINITY, option.key),
+        };
+        // Whole hundredths of a mile keep the key `Ord`; no two terminals a
+        // driver could pick between sit closer than that apart.
+        (owner, rank, (miles * 100.0).round() as i64, key, option.key)
+    });
 }
 
 /// How many distinct carriers hire in `city_key`. The owner-operator start
@@ -589,10 +753,10 @@ pub fn apply_start_option<P: StartProfile + ?Sized>(profile: &mut P, option: &Ca
         profile.set_parked_facility(&carrier.terminal_name(world, home).unwrap_or_default());
     }
     profile.set_money(option.starting_money);
-    profile.set_business_status(if option.is_owner_operator() {
-        "leased_owner_operator"
+    profile.set_business_stage(if option.is_owner_operator() {
+        BusinessStage::LeasedOn
     } else {
-        "company_driver"
+        BusinessStage::CompanyDriver
     });
     profile.set_truck(option.starting_truck);
     profile.set_owned_trucks(option.owned_trucks.iter().map(|k| k.to_string()).collect());
@@ -652,7 +816,7 @@ pub fn reset_start_for_no_carrier(
         .filter(|city| !city.trim().is_empty())
         .find_map(|city| {
             let key = world.resolve_city_key(city);
-            start_options_for_home_city(world, &key)
+            hiring_options_in_catalog_order(world, &key)
                 .into_iter()
                 .filter(|option| option.is_company_driver())
                 .filter_map(|option| {

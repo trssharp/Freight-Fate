@@ -21,10 +21,10 @@ use crate::states::base::{Menu, MenuCore, MenuItem};
 use crate::states::city::CityMenuState;
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::{
-    advance_rest_clock, career_citations, citation_fine, clock_text, construction_zone_fine_clause,
-    hos_mut_of, hos_of, profile_mut_of, profile_of, shut_down_engine, wake_air_instruction,
-    DRIVE_PHASE_DELIVERY, FAILURE_TO_STOP_DAMAGE_PCT, FAILURE_TO_STOP_PROCESSING_MIN,
-    INSPECTION_MIN, PULL_OVER_CLEAN_STOP_WARN_CHANCE,
+    advance_on_duty_clock, advance_rest_clock, career_citations, citation_fine, clock_text,
+    construction_zone_fine_clause, hos_mut_of, hos_of, profile_mut_of, profile_of,
+    shut_down_engine, wake_air_instruction, DRIVE_PHASE_DELIVERY, FAILURE_TO_STOP_DAMAGE_PCT,
+    FAILURE_TO_STOP_PROCESSING_MIN, INSPECTION_MIN, PULL_OVER_CLEAN_STOP_WARN_CHANCE,
 };
 use crate::states::driving_menu_states::DriveRef;
 use crate::states::driving_updates::pending::EnforcementStopParams;
@@ -102,7 +102,7 @@ pub trait RoadsideExit: Menu {
         format!(
             " The license is pulled as of now, so you cannot drive the truck another mile. \
              {load}, and a relief driver takes the truck back to {city}. You wait out the {} \
-             there; it ends {}.",
+             there. It ends {}.",
             enforcement::status_noun(record),
             enforcement::clears_text(profile)
         )
@@ -139,6 +139,26 @@ pub trait RoadsideExit: Menu {
         ctx.save_profile();
         let city = CityMenuState::new(ctx, false);
         ctx.reset_to(city);
+    }
+}
+
+/// The stop's result is settled; a severely tired driver now hears what
+/// the officer does about it, after that result. Nothing on a stop that
+/// pulled the license, which ends the run here.
+fn append_fatigue_order(
+    outcome: &mut String,
+    licence_pulled: bool,
+    ctx: &mut GameContext,
+    d: &mut DrivingState,
+    out_of_service_before: i64,
+) {
+    if licence_pulled {
+        return;
+    }
+    let line = d.officer_sees_fatigue(ctx, out_of_service_before);
+    if !line.is_empty() {
+        outcome.push(' ');
+        outcome.push_str(&line);
     }
 }
 
@@ -201,8 +221,22 @@ impl TrafficStopState {
         &self.outcome_text
     }
 
-    /// Decide the outcome and apply any ticket immediately.
+    /// Decide the outcome and apply any ticket immediately, then what the
+    /// trooper does about a severely tired driver.
     fn resolve(&mut self, ctx: &mut GameContext, d: &mut DrivingState) {
+        let out_of_service_before = d.out_of_service_count;
+        self.resolve_ticket(ctx, d);
+        let pulled = self.licence_pulled(ctx);
+        append_fatigue_order(
+            &mut self.outcome_text,
+            pulled,
+            ctx,
+            d,
+            out_of_service_before,
+        );
+    }
+
+    fn resolve_ticket(&mut self, ctx: &mut GameContext, d: &mut DrivingState) {
         let rep = profile_of(ctx).standing();
         let first = d.speeding_tickets == 0;
         // A warning for a first, marginal stop, or for a well-regarded driver
@@ -216,10 +250,18 @@ impl TrafficStopState {
         let over_text = ctx.settings.speed_text(self.over);
         let limit_text = ctx.settings.speed_text(self.limit);
         if warning {
-            self.outcome_text = format!(
-                "{over_text} over the {limit_text} limit. The trooper lets you off with a \
-                 warning."
-            );
+            // "Lets you off" cannot lead into an order to stay parked.
+            self.outcome_text = if d.fatigue_order_due(ctx) {
+                format!(
+                    "{over_text} over the {limit_text} limit. The trooper lets it go with a \
+                     warning."
+                )
+            } else {
+                format!(
+                    "{over_text} over the {limit_text} limit. The trooper lets you off with a \
+                     warning."
+                )
+            };
             return;
         }
         // A prompt, fully-compliant stop earns a small chance the trooper lets
@@ -285,6 +327,11 @@ impl RoadsideExit for TrafficStopState {
 }
 
 impl Menu for TrafficStopState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -298,18 +345,10 @@ impl Menu for TrafficStopState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let polite = if self.signaled {
-            " You signaled and pulled over promptly."
-        } else {
-            ""
-        };
         let outcome = self.outcome_text.clone();
         let current = self.current_text(ctx);
         ctx.say_with(
-            format!(
-                "You stop on the shoulder for a license and logbook check.{polite} {outcome} \
-                 {current}"
-            ),
+            format!("License and logbook check. {outcome} {current}"),
             Say::new(),
         );
     }
@@ -318,8 +357,9 @@ impl Menu for TrafficStopState {
         Some(PresenceState::new("Pulled over", &self.presence_detail))
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         self.presence(ctx)
+            .map(crate::online_presence::OnlineReport::hauling)
     }
 
     fn go_back(&mut self, ctx: &mut GameContext) {
@@ -373,6 +413,8 @@ pub struct EnforcementStopState {
     /// citation ladder does not raise it, and a new driver's warning does not
     /// wave it off.
     pub fine_is_final: bool,
+    /// The fine goes to the carrier, not out of the driver's money.
+    pub charged_to_carrier: bool,
     outcome_text: String,
     /// Whether the stop has been told once already. See `announce_entry`: the
     /// fine is charged here, in `resolve`, exactly once, and a later telling
@@ -418,6 +460,7 @@ impl EnforcementStopState {
             inspection_on_stop: params.inspection_on_stop,
             inspection_level: params.inspection_level,
             fine_is_final: params.fine_is_final,
+            charged_to_carrier: params.charged_to_carrier,
             outcome_text: String::new(),
             stop_announced: false,
             presence_detail,
@@ -430,7 +473,22 @@ impl EnforcementStopState {
         &self.outcome_text
     }
 
+    /// Settle the stop, then what the officer does about a severely tired
+    /// driver.
     fn resolve(&mut self, ctx: &mut GameContext, d: &mut DrivingState) {
+        let out_of_service_before = d.out_of_service_count;
+        self.resolve_stop(ctx, d);
+        let pulled = self.licence_pulled(ctx);
+        append_fatigue_order(
+            &mut self.outcome_text,
+            pulled,
+            ctx,
+            d,
+            out_of_service_before,
+        );
+    }
+
+    fn resolve_stop(&mut self, ctx: &mut GameContext, d: &mut DrivingState) {
         if let Some(level) = self.inspection_level {
             // The stop is the inspection: what it costs comes off the
             // report, and a clean one costs the minutes and nothing else.
@@ -450,24 +508,39 @@ impl EnforcementStopState {
             && !self.fine_is_final
         {
             self.fine = 0.0;
-            self.outcome_text = "The officer lets you go with a warning.".to_string();
+            self.outcome_text = if d.fatigue_order_due(ctx) {
+                "The officer lets it go with a warning.".to_string()
+            } else {
+                "The officer lets you go with a warning.".to_string()
+            };
             return;
         }
-        d.ticket_fines_paid += self.fine;
+        if !self.charged_to_carrier {
+            d.ticket_fines_paid += self.fine;
+        }
         let hit = self.reputation_hit * if self.signaled { 0.8 } else { 1.0 };
         {
             let p = profile_mut_of(ctx);
-            p.spend(self.fine);
+            if !self.charged_to_carrier {
+                p.spend(self.fine);
+            }
             p.career.reputation = (p.career.reputation - hit).max(0.0);
         }
         ctx.audio.play("ui/error");
         let reason = self.menu.title.clone();
         let ladder = d.log_enforcement(ctx, self.fine, self.warned, false, &reason);
-        self.outcome_text = format!(
-            "Fine: {} dollars, paid on the spot, and a reputation hit.{}",
-            fmt_grouped(self.fine, 0),
-            construction_zone_fine_clause(self.construction_zone)
-        );
+        self.outcome_text = if self.charged_to_carrier {
+            format!(
+                "Penalty: {} dollars, paid by your carrier. You take the reputation hit.",
+                fmt_grouped(self.fine, 0)
+            )
+        } else {
+            format!(
+                "Fined {} dollars and a reputation hit.{}",
+                fmt_grouped(self.fine, 0),
+                construction_zone_fine_clause(self.construction_zone)
+            )
+        };
         if !ladder.is_empty() {
             self.outcome_text.push_str(&format!(" {ladder}"));
         }
@@ -482,7 +555,14 @@ impl EnforcementStopState {
             let why = if causes.is_empty() {
                 String::new()
             } else {
-                format!(" The order stands because {}.", causes.join(" and "))
+                {
+                    let joined = causes.join(" and ");
+                    let mut chars = joined.chars();
+                    match chars.next() {
+                        Some(first) => format!(" {}{}.", first.to_uppercase(), chars.as_str()),
+                        None => String::new(),
+                    }
+                }
             };
             // Ten hours parked is a real overnight fast-forward, the same as
             // every other sleep path -- the engine must not idle through the
@@ -491,37 +571,29 @@ impl EnforcementStopState {
             // break is not overnight: leave the engine running.
             let minutes = hos_of(ctx).out_of_service_minutes(&mode);
             let break_only = minutes < hos::SLEEP_MIN;
-            let engine_off = if break_only {
-                String::new()
-            } else {
-                shut_down_engine(d, ctx)
-            };
+            // Shutting down is what the order does, not news; the wake line
+            // says the engine is off when it is.
+            if !break_only {
+                shut_down_engine(d, ctx);
+            }
             d.place_out_of_service_minutes(ctx, minutes);
-            let lead = if engine_off.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" {}", engine_off.trim())
-            };
             let oos_line = if break_only {
                 format!(
-                    "{lead}{why} Out of service: thirty minutes parked on the shoulder. It is \
-                     {}, the 30-minute break is satisfied, and the delivery deadline kept \
-                     counting.{}",
+                    "{why} It is {}. The 30-minute break is done, and the delivery deadline \
+                     kept counting.{}",
                     clock_text(d.trip.local_hour()),
                     wake_air_instruction(d)
                 )
             } else if minutes >= hos::RESTART_MIN {
                 format!(
-                    "{lead}{why} Out of service: thirty-four hours parked on the shoulder. It \
-                     is {}, your 70-hour cycle is fresh, you wake rested, and the delivery \
-                     deadline kept counting.{}",
+                    "{why} It is {}. The order is served after 34 hours, your 70-hour cycle is \
+                     fresh, and the delivery deadline kept counting.{}",
                     clock_text(d.trip.local_hour()),
                     wake_air_instruction(d)
                 )
             } else {
                 format!(
-                    "{lead}{why} Out of service: ten hours parked on the shoulder. It is {}, \
-                     driving and duty clocks reset, you wake rested, and the delivery deadline kept \
+                    "{why} It is {}. The order is served, and the delivery deadline kept \
                      counting.{}",
                     clock_text(d.trip.local_hour()),
                     wake_air_instruction(d)
@@ -532,14 +604,13 @@ impl EnforcementStopState {
         if self.inspection_on_stop {
             // Reuses the same check-in cost the scale itself would have
             // charged -- the driver dodged the lane, not the inspection.
-            advance_rest_clock(
+            advance_on_duty_clock(
                 d,
                 ctx,
                 INSPECTION_MIN,
                 Some("on_duty_not_driving"),
                 "weigh station bypass inspection",
             );
-            hos_mut_of(ctx).on_duty(INSPECTION_MIN);
             self.outcome_text.push_str(&format!(
                 " The skipped scale's full inspection runs here on the shoulder: {} minutes.",
                 fmt_f(INSPECTION_MIN, 0)
@@ -559,6 +630,11 @@ impl RoadsideExit for EnforcementStopState {
 }
 
 impl Menu for EnforcementStopState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -584,11 +660,6 @@ impl Menu for EnforcementStopState {
     /// the detail. Led in the past tense instead, so the money is plainly
     /// already spent.
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let polite = if self.signaled {
-            " You signaled and pulled over promptly."
-        } else {
-            ""
-        };
         let summary = self.summary.clone();
         let outcome = self.outcome_text.clone();
         let current = self.current_text(ctx);
@@ -600,13 +671,7 @@ impl Menu for EnforcementStopState {
             return;
         }
         self.stop_announced = true;
-        ctx.say_with(
-            format!(
-                "You stop on the shoulder for an enforcement inspection.{polite} {summary} \
-                 {outcome} {current}"
-            ),
-            Say::new(),
-        );
+        ctx.say_with(format!("{summary} {outcome} {current}"), Say::new());
     }
 
     fn presence(&self, _ctx: &GameContext) -> Option<PresenceState> {
@@ -688,6 +753,11 @@ impl RoadsideExit for LicencePulledState {
 }
 
 impl Menu for LicencePulledState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -769,7 +839,9 @@ impl FelonyStopState {
         self.standing_text = d.log_enforcement(ctx, fine, false, true, "Ran from a traffic stop");
         // add_damage, not a raw assignment: spike damage has to cross the
         // bands so a spiked truck can go out of service like any other wreck.
-        d.trip.truck.add_damage(FAILURE_TO_STOP_DAMAGE_PCT, true);
+        d.trip
+            .truck
+            .add_damage_from(FAILURE_TO_STOP_DAMAGE_PCT, true, "a spike strip");
         d.trip.truck.velocity_mps = 0.0;
         d.trip.truck.throttle = 0.0;
         d.trip.truck.brake = 1.0;
@@ -816,9 +888,8 @@ impl FelonyStopState {
         };
         self.summary = format!(
             "Troopers laid spike strips across the lane after you kept driving with lights and \
-             siren behind you. Bond: {} dollars, posted to get out, with a major \
-             reputation hit.{} Spike strips added {} percent truck damage{booking}. \
-             {load_text} You are released after booking. The truck was towed to {towed_to}.",
+             siren behind you. Bond: {} dollars, and a major reputation hit.{} Spike strips \
+             added {} percent truck damage{booking}. {load_text} You are released after booking. The truck was towed to {towed_to}.",
             fmt_grouped(fine, 0),
             construction_zone_fine_clause(zone),
             fmt_f(FAILURE_TO_STOP_DAMAGE_PCT, 0),
@@ -894,6 +965,11 @@ fn leg_city(ctx: &GameContext, d: &DrivingState) -> Option<String> {
 }
 
 impl Menu for FelonyStopState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }

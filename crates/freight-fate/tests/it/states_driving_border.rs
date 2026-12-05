@@ -1,4 +1,5 @@
 use ff_core::achievements::{increment_stat, int_stat};
+use ff_core::models::business_constants::LEASED_OWNER_OPERATOR;
 use ff_core::sim::trip_models::BorderBooth;
 
 use freight_fate::playtest::{key_event, PlaytestHarness, RouteSetup};
@@ -16,8 +17,30 @@ fn mph_to_mps(mph: f64) -> f64 {
 
 fn border_drive(origin: &str, destination: &str) -> PlaytestHarness {
     let mut harness = PlaytestHarness::new();
-    harness.start_route(origin, destination, RouteSetup::default());
+    // The Alaska Highway splits at Haines Junction (2026-11-22), so a Tok
+    // to Whitehorse run is two legs.
+    let setup = match (origin, destination) {
+        ("tok_ak_us", "whitehorse_yt_ca") | ("whitehorse_yt_ca", "tok_ak_us") => {
+            RouteSetup::default().cities(&[origin, "haines_junction_yt_ca", destination])
+        }
+        _ => RouteSetup::default(),
+    };
+    harness.start_route(origin, destination, setup);
     harness.prepare_for_driving(12.0);
+    harness
+}
+
+/// An owner-operator is his own carrier: a port-running penalty comes out of
+/// his money.
+fn owner_operator_border_drive(origin: &str, destination: &str) -> PlaytestHarness {
+    let mut harness = border_drive(origin, destination);
+    harness
+        .app
+        .ctx
+        .profile
+        .as_mut()
+        .expect("the drive has a profile")
+        .business_status = LEASED_OWNER_OPERATOR.to_string();
     harness
 }
 
@@ -126,9 +149,7 @@ fn beaver_creek_approach_and_clearance_charge_ten_on_duty_minutes() {
     harness.drive_frames(1);
     let approach = harness.transcript_text();
     assert!(
-        approach.contains(
-            "Beaver Creek Port of Entry ahead in 2.0 miles, Canada Border Services Agency"
-        ),
+        approach.contains("Beaver Creek Port of Entry in 2.0 miles, Canada Border Services Agency"),
         "{approach}"
     );
 
@@ -137,7 +158,7 @@ fn beaver_creek_approach_and_clearance_charge_ten_on_duty_minutes() {
     let opening = harness.transcript_text();
     assert!(
         opening.contains(
-            "Beaver Creek Port of Entry, Canada Border Services Agency. The officer asks for your passport and checks the eManifest your carrier filed before arrival."
+            "Beaver Creek Port of Entry, Canada Border Services Agency. The officer asks for your passport and checks the eManifest filed for this load."
         ),
         "{opening}"
     );
@@ -215,7 +236,7 @@ fn customs_secondary_referral_charges_forty_five_additional_on_duty_minutes() {
 
 #[test]
 fn running_the_alcan_port_charges_the_first_us_penalty() {
-    let mut harness = border_drive("whitehorse_yt_ca", "tok_ak_us");
+    let mut harness = owner_operator_border_drive("whitehorse_yt_ca", "tok_ak_us");
     let booth = booth_named(&harness, "Alcan Port of Entry");
     let money_before = harness
         .app
@@ -241,15 +262,105 @@ fn running_the_alcan_port_charges_the_first_us_penalty() {
         "{transcript}"
     );
     assert!(transcript.contains("5,000"), "{transcript}");
+    assert!(
+        transcript.contains("A Border Patrol vehicle is behind you with its lights on."),
+        "{transcript}"
+    );
+    assert!(!transcript.contains("your carrier pays"), "{transcript}");
     return_to_clearance(&mut harness);
     assert!(
         harness
             .transcript_text()
-            .contains("Officers walk you back to the customs booth."),
+            .contains("Officers escort you and the truck back to the port."),
         "{}",
         harness.transcript_text()
     );
     clear_booth(&mut harness);
+}
+
+#[test]
+fn a_company_drivers_carrier_pays_the_port_running_penalty() {
+    let mut harness = border_drive("whitehorse_yt_ca", "tok_ak_us");
+    let booth = booth_named(&harness, "Alcan Port of Entry");
+    let profile = harness
+        .app
+        .ctx
+        .profile
+        .as_ref()
+        .expect("the drive has a profile");
+    let (money_before, reputation_before) = (profile.money(), profile.career.reputation);
+
+    run_into_booth(&mut harness, &booth, 55.0);
+    let profile = harness
+        .app
+        .ctx
+        .profile
+        .as_ref()
+        .expect("the drive has a profile");
+    assert_eq!(profile.money(), money_before);
+    assert!(profile.career.reputation < reputation_before);
+    let transcript = harness.transcript_text();
+    assert!(
+        transcript.contains("a 5,000 US dollar civil penalty."),
+        "{transcript}"
+    );
+    assert!(
+        !transcript.contains("which your carrier pays"),
+        "{transcript}"
+    );
+    assert!(
+        transcript
+            .contains("Penalty: 5,000 dollars, paid by your carrier. You take the reputation hit."),
+        "{transcript}"
+    );
+    assert!(!transcript.contains("paid on the spot"), "{transcript}");
+    return_to_clearance(&mut harness);
+    clear_booth(&mut harness);
+}
+
+#[test]
+fn the_rcmp_follows_a_truck_that_runs_a_canadian_port() {
+    let mut harness = owner_operator_border_drive("tok_ak_us", "whitehorse_yt_ca");
+    let booth = booth_named(&harness, "Beaver Creek Port of Entry");
+    run_into_booth(&mut harness, &booth, 55.0);
+    let transcript = harness.transcript_text();
+    assert!(
+        transcript.contains("An RCMP cruiser is behind you with its lights on."),
+        "{transcript}"
+    );
+    assert!(!transcript.contains("Border Patrol"), "{transcript}");
+}
+
+#[test]
+fn northbound_blaine_trucks_stop_at_the_canadian_pacific_highway_port() {
+    let mut harness = border_drive("blaine_wa_us", "surrey_bc_ca");
+    harness.app.ctx.settings.place_callouts = "off".to_string();
+    let booth = booth_named(&harness, "Pacific Highway Port of Entry");
+    assert_eq!(booth.entering_country, "CA");
+    assert_eq!(booth.agency, "Canada Border Services Agency");
+    harness.with_drive(|drive, ctx| {
+        drive.trip.position_mi = booth.at_mi - 2.0;
+        drive.trip.truck.velocity_mps = mph_to_mps(12.0);
+        drive.check_border_approach(ctx);
+    });
+    harness.drive_frames(1);
+    let approach = harness.transcript_text();
+    assert!(
+        approach.contains("Pacific Highway Port of Entry in 2.0 miles"),
+        "{approach}"
+    );
+    assert!(
+        approach.contains("Canada Border Services Agency"),
+        "{approach}"
+    );
+    arrive_at_booth_slowly(&mut harness, &booth);
+    harness.expect_state::<BorderClearanceState>("rolling slowly into Pacific Highway");
+    clear_booth(&mut harness);
+    assert!(
+        harness.transcript_text().contains("Welcome to Canada."),
+        "{}",
+        harness.transcript_text()
+    );
 }
 
 #[test]
@@ -320,7 +431,7 @@ fn active_speeding_stop_is_preserved_and_customs_opens_afterward() {
 
 #[test]
 fn running_the_alcan_port_escalates_the_us_penalty_after_a_prior_offence() {
-    let mut harness = border_drive("whitehorse_yt_ca", "tok_ak_us");
+    let mut harness = owner_operator_border_drive("whitehorse_yt_ca", "tok_ak_us");
     increment_stat(
         harness
             .app
@@ -352,7 +463,7 @@ fn running_the_alcan_port_escalates_the_us_penalty_after_a_prior_offence() {
 
 #[test]
 fn running_into_canada_charges_the_converted_amps_penalty() {
-    let mut harness = border_drive("tok_ak_us", "whitehorse_yt_ca");
+    let mut harness = owner_operator_border_drive("tok_ak_us", "whitehorse_yt_ca");
     let booth = booth_named(&harness, "Beaver Creek Port of Entry");
     let money_before = harness
         .app
@@ -398,4 +509,154 @@ fn escape_before_customs_clearance_keeps_the_menu_open() {
     assert!(harness
         .transcript_text()
         .contains("Customs has to clear you before you drive on."));
+}
+
+/// From the half-mile reminder to the booth the clock runs real above the
+/// bypass speed, so "Stop at the booth" leaves room to stop at a compressed
+/// pacing. At ten times speed the half mile went by in three real seconds
+/// and a truck braking on the reminder ran the booth (agent drive,
+/// 2026-11-22).
+#[test]
+fn the_booth_reminder_holds_the_clock_to_real_time_until_the_booth() {
+    let mut harness = border_drive("whitehorse_yt_ca", "tok_ak_us");
+    let booth = booth_named(&harness, "Alcan Port of Entry");
+    harness.with_drive(|drive, ctx| {
+        drive.trip.time_scale = 10.0;
+        drive.trip.position_mi = booth.at_mi - 0.45;
+        drive.trip.truck.velocity_mps = mph_to_mps(55.0);
+        drive.check_border_approach(ctx);
+        assert_eq!(drive.trip.border_reminder_hold_mi, Some(booth.at_mi));
+        assert_eq!(drive.trip.real_time_override(), Some("border booth"));
+        assert!(drive.trip.effective_time_scale() <= 1.0);
+
+        // Slowed under the bypass speed the booth stops the truck anyway,
+        // so the ordinary low-speed pacing runs.
+        drive.trip.truck.velocity_mps = mph_to_mps(10.0);
+        assert_eq!(drive.trip.real_time_override(), None);
+        drive.trip.truck.velocity_mps = mph_to_mps(55.0);
+    });
+    let transcript = harness.transcript_text();
+    assert!(
+        // Still in the Yukon, so Automatic units speak the half mile in meters.
+        transcript.contains("Customs booth in 800 meters. Stop at the booth."),
+        "{transcript}"
+    );
+
+    // Past the booth the hold is gone, even at speed.
+    harness.with_drive(|drive, _| {
+        drive.trip.position_mi = booth.at_mi + 0.01;
+        assert_ne!(drive.trip.real_time_override(), Some("border booth"));
+    });
+}
+
+/// Tok to Haines runs through the Yukon: a home load in bond, with the
+/// in-transit lines at both booths, and the papers riding a save.
+fn in_bond_drive() -> PlaytestHarness {
+    let mut harness = PlaytestHarness::new();
+    harness.start_route(
+        "tok_ak_us",
+        "haines_ak_us",
+        RouteSetup::default().cities(&["tok_ak_us", "haines_junction_yt_ca", "haines_ak_us"]),
+    );
+    harness.prepare_for_driving(12.0);
+    harness
+}
+
+fn booths_in_order(harness: &PlaytestHarness) -> Vec<BorderBooth> {
+    let mut booths = harness.read_drive(|drive| drive.trip.border_booths.clone());
+    booths.sort_by(|a, b| a.at_mi.total_cmp(&b.at_mi));
+    booths
+}
+
+fn no_referral(harness: &mut PlaytestHarness, booths: &[BorderBooth]) {
+    let seed = (0..200)
+        .find(|seed| {
+            booths
+                .iter()
+                .all(|b| !border_secondary_referral(*seed, &b.key))
+        })
+        .expect("a seed with no referral at either booth");
+    harness.with_drive(|drive, _| drive.trip_seed = seed);
+}
+
+#[test]
+fn a_load_through_the_yukon_is_cleared_in_bond_and_closed_at_home() {
+    use ff_core::sim::bond::BondState;
+    let mut harness = in_bond_drive();
+    let booths = booths_in_order(&harness);
+    assert_eq!(booths.len(), 2, "{booths:?}");
+    assert_eq!(booths[0].entering_country, "CA");
+    assert_eq!(booths[1].entering_country, "US");
+    no_referral(&mut harness, &booths);
+    assert_eq!(harness.read_drive(|d| d.trip.bond), BondState::Filed);
+
+    arrive_at_booth_slowly(&mut harness, &booths[0]);
+    harness.expect_state::<BorderClearanceState>("entering the Yukon in bond");
+    let opening = harness.transcript_text();
+    assert!(
+        opening.contains(&format!(
+            "{}, {}. The officer asks for your passport and checks the in-transit manifest and bond for this load.",
+            booths[0].name, booths[0].agency
+        )),
+        "{opening}"
+    );
+    clear_booth(&mut harness);
+    assert!(
+        harness
+            .transcript_text()
+            .contains("Cleared in bond. Welcome to Canada."),
+        "{}",
+        harness.transcript_text()
+    );
+    assert_eq!(harness.read_drive(|d| d.trip.bond), BondState::InBond);
+
+    // A save made in the Yukon resumes in bond, and so does one from
+    // before the papers were kept.
+    let snapshot = harness.with_drive(|drive, ctx| drive.snapshot(ctx));
+    assert_eq!(snapshot["bond"], "in_bond");
+    let mut legacy = snapshot.clone();
+    legacy.as_object_mut().expect("an object").remove("bond");
+    legacy["position_mi"] = serde_json::json!((booths[0].at_mi + booths[1].at_mi) / 2.0);
+    for data in [snapshot, legacy] {
+        let resumed = harness.with_drive(|_, ctx| DrivingState::from_snapshot(ctx, &data));
+        let resumed = resumed.expect("the snapshot resumes");
+        assert_eq!(resumed.trip.bond, BondState::InBond);
+    }
+
+    arrive_at_booth_slowly(&mut harness, &booths[1]);
+    harness.expect_state::<BorderClearanceState>("coming home in bond");
+    let opening = harness.transcript_text();
+    assert!(
+        opening.contains(&format!(
+            "{}, {}. The officer asks for your passport and checks the in-transit manifest for this load.",
+            booths[1].name, booths[1].agency
+        )),
+        "{opening}"
+    );
+    clear_booth(&mut harness);
+    assert!(
+        harness
+            .transcript_text()
+            .contains("Cleared. The bond is closed. Welcome to the United States."),
+        "{}",
+        harness.transcript_text()
+    );
+    assert_eq!(harness.read_drive(|d| d.trip.bond), BondState::Closed);
+}
+
+#[test]
+fn every_clearance_line_reads_as_written() {
+    use ff_core::sim::bond::BoothPapers;
+    use freight_fate::states::driving_border::clearance_line;
+    let table = [
+        (BoothPapers::Ordinary, false, "Cleared. Welcome to Canada."),
+        (BoothPapers::Ordinary, true, "Referred to secondary inspection. Officers examine the trailer for 45 minutes, then clear you. Welcome to Canada."),
+        (BoothPapers::EnteringInBond, false, "Cleared in bond. Welcome to Canada."),
+        (BoothPapers::EnteringInBond, true, "Referred to secondary inspection. Officers examine the trailer for 45 minutes, then clear you in bond. Welcome to Canada."),
+        (BoothPapers::ClosingBond, false, "Cleared. The bond is closed. Welcome to Canada."),
+        (BoothPapers::ClosingBond, true, "Referred to secondary inspection. Officers examine the trailer for 45 minutes, then clear you. The bond is closed. Welcome to Canada."),
+    ];
+    for (papers, referred, line) in table {
+        assert_eq!(clearance_line(papers, referred, "Canada"), line);
+    }
 }

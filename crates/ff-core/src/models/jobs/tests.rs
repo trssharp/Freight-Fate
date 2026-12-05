@@ -39,9 +39,20 @@ fn supported(job: &Job) -> Option<Route> {
 }
 
 /// The honest hours a load needs: a team load changes drivers where a
-/// solo driver sleeps.
+/// solo driver sleeps, and a cattle run is planned under the livestock
+/// rules (no 30-minute break with cattle aboard, hours not counted near
+/// either end), never with a 10-hour break.
 fn required(job: &Job) -> f64 {
     let route = supported(job);
+    if job.cargo.key == crate::sim::livestock::LIVESTOCK_CARGO_KEY {
+        let drive_h = route_drive_hours(route.as_ref(), 0.0, Some(world()));
+        return crate::sim::livestock::cattle_run(
+            crate::sim::livestock::CattleKind::FeederCalves,
+            drive_h,
+            0.0,
+        )
+        .total_h;
+    }
     if job.team {
         return team_required_hours(job.distance_mi, route.as_ref(), Some(world()));
     }
@@ -120,9 +131,15 @@ fn test_northeast_short_corridor_deadline_uses_direct_route() {
 
     assert!(!ny_jobs.is_empty());
     assert!(ny_jobs.iter().all(|job| job.distance_mi == 107.0));
-    assert!(ny_jobs
-        .iter()
-        .all(|job| (3.0..=5.0).contains(&job.deadline_game_h)));
+    // A flexible delivery's window runs wider; the others stay tight.
+    assert!(ny_jobs.iter().all(|job| {
+        let ceiling = if job.urgency == LoadUrgency::Flexible {
+            7.0
+        } else {
+            5.0
+        };
+        (3.0..=ceiling).contains(&job.deadline_game_h)
+    }));
     assert!(ny_jobs
         .iter()
         .all(|job| job.deadline_game_h >= required(job) * 1.2));
@@ -235,8 +252,8 @@ macro_rules! sweep_shard_tests {
         $(
             #[test]
             #[cfg_attr(
-                ci_quick,
-                ignore = "sweep: about 96 origins across the whole network -- left to the nightly by --cfg ci_quick"
+                not(feature = "slow-tests"),
+                ignore = "sweep: about 96 origins across the whole network"
             )]
             fn $name() {
                 $check($shard);
@@ -806,15 +823,17 @@ fn test_long_hauls_unlock_around_level_five() {
 fn test_destination_weighting_prefers_near_cities() {
     // Milwaukee is 92 miles from Chicago; New York is ~880. Even at a high
     // level with everything in range, near cities must come up far more often.
+    // Each is a few in a thousand offers now that Canada's towns share the
+    // board, so 60 seeds tied at 2 and 2; 400 give 17 to 4.
     let mut near = 0;
     let mut far = 0;
-    for seed in 0..60 {
+    for seed in 0..400 {
         for job in offers(seed, "Chicago", NONE, 6) {
             near += i32::from(job.destination == "milwaukee_wi_us");
             far += i32::from(job.destination == "new_york_ny_us");
         }
     }
-    assert!(near > far);
+    assert!(near > far, "Milwaukee {near}, New York {far}");
 }
 
 /// Milwaukee to Kenosha and back is the bounce the owner described
@@ -1045,8 +1064,10 @@ fn test_rookie_boards_have_rewarding_minimum_pay() {
     ] {
         for seed in 0..15 {
             for job in offers(seed, city, NONE, 1) {
-                // pay is rounded to cents, so compare against the floor to cents
-                assert!(job.pay >= round_py_n(minimum_pay_for_level(job.distance_mi, 1), 2));
+                // pay is rounded to cents, so compare against the floor to
+                // cents; a flexible delivery's discount comes after the floor
+                let floor = round_py_n(minimum_pay_for_level(job.distance_mi, 1), 2);
+                assert!(job.pay >= round_py_n(floor * job.urgency.pay_mult(), 2) - 0.01);
             }
         }
     }
@@ -1062,7 +1083,16 @@ fn test_long_haul_boards_have_rewarding_minimum_pay() {
 
     assert!(!long_jobs.is_empty());
     for job in long_jobs {
-        assert!(job.pay / job.distance_mi >= 5.25);
+        // A flexible delivery's discount comes after the floor, and its
+        // pay is rounded to cents.
+        assert!(
+            job.pay / job.urgency.pay_mult() / job.distance_mi >= 5.25 - 0.001,
+            "{:?} team {} pay {} for {} mi",
+            job.urgency,
+            job.team,
+            job.pay,
+            job.distance_mi
+        );
     }
 }
 
@@ -1126,9 +1156,9 @@ fn test_jobs_match_shipper_and_receiver_roles() {
                     .unwrap();
                 assert!(origin.ships.iter().any(|k| k == job.cargo.key));
                 assert!(destination.receives.iter().any(|k| k == job.cargo.key));
-                let text = job.describe_plain();
-                assert!(text.contains(&origin.name));
-                assert!(text.contains(&destination.name));
+                // The names are on the job details, not the board line.
+                assert!(job.origin_facility_text().contains(&origin.name));
+                assert!(job.destination_facility_text().contains(&destination.name));
             }
         }
     }
@@ -1198,14 +1228,17 @@ fn test_jobs_carry_destination_facility_metadata() {
             .locations
             .iter()
             .any(|loc| loc.name == job.destination_location));
-        let text = job.describe_plain();
-        assert!(text.contains(&job.origin_location));
-        assert!(text.contains(&job.destination_location));
+        assert!(job.origin_facility_text().contains(&job.origin_location));
+        assert!(job
+            .destination_facility_text()
+            .contains(&job.destination_location));
     }
 }
 
 #[test]
 fn test_job_offer_avoids_repeating_facility_type_in_generated_names() {
+    // "grocery and retail distribution center" over a name that ends in
+    // Distribution Center was heard twice in one line (2026-11-04).
     let mut job = Job::new(
         general(),
         12.0,
@@ -1220,10 +1253,14 @@ fn test_job_offer_avoids_repeating_facility_type_in_generated_names() {
     job.destination_location = "Fort Wayne Dry Warehouse".to_string();
     job.destination_type = "dry_warehouse".to_string();
 
-    let text = job.describe_numbered(1, 5);
+    let text = format!(
+        "{} {}",
+        job.origin_facility_text(),
+        job.destination_facility_text()
+    );
 
-    assert!(text.contains("from South Bend Grocery Distribution Center in South Bend"));
-    assert!(text.contains("to Fort Wayne Dry Warehouse in Fort Wayne"));
+    assert!(text.contains("South Bend Grocery Distribution Center in South Bend"));
+    assert!(text.contains("Fort Wayne Dry Warehouse in Fort Wayne"));
     assert!(!text.contains("grocery and retail distribution center South Bend"));
     assert!(!text.contains("dry warehouse Fort Wayne Dry Warehouse"));
 }
@@ -1607,6 +1644,9 @@ fn make_reposition_job_pays_assigned_empty_miles_only() {
     assert!(make_reposition_job(world(), "Denver", "atlantis", false, None).is_none());
     assert_eq!(board_offer_count(1), 5);
     assert_eq!(board_offer_count(12), 8);
+    assert_eq!(board_offer_count(30), 8);
+    assert_eq!(board_offer_count(31), 9);
+    assert_eq!(board_offer_count(40), 9);
     assert_eq!(lane_key(world(), &bobtail), "denver_co_us:cheyenne_wy_us");
 }
 
@@ -1656,7 +1696,14 @@ fn cargo_mix(
 ) -> (usize, std::collections::BTreeMap<&'static str, usize>) {
     let mut mix = std::collections::BTreeMap::new();
     let mut total = 0usize;
-    for (index, key) in world().cities.keys().enumerate().step_by(8) {
+    // US boards only: a Canadian board posts only loads to the United
+    // States, and placarded freight does not cross the border yet
+    // (`cross_border::cargo_may_cross`), so it never shows one.
+    let us_cities = world()
+        .cities
+        .iter()
+        .filter(|(_, city)| city.country == "US");
+    for (index, (key, _)) in us_cities.enumerate().step_by(8) {
         for job in offers(index as i64 * 7 + 1, key, endorsements, level) {
             *mix.entry(job.cargo.key).or_insert(0) += 1;
             total += 1;
@@ -1670,6 +1717,10 @@ fn share(mix: &(usize, std::collections::BTreeMap<&'static str, usize>), key: &s
 }
 
 #[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "sweep: thousands of boards across the whole network"
+)]
 fn hazmat_and_tank_holders_see_placarded_and_fuel_freight_map_wide() {
     // 2026-09-16: nobody on staging had ever hauled a placarded or bulk fuel
     // load, because the board offered a hazmat holder 1.2 percent placarded
@@ -1772,7 +1823,12 @@ fn test_generated_jobs_never_use_travel_center_or_truck_parking_endpoints() {
         }
     }
     // Travel-center-only cities must offer an empty board, not invent freight.
-    for city in ["tok_ak_us", "healy_ak_us", "blaine_wa_us", "surrey_bc_ca"] {
+    for city in [
+        "tok_ak_us",
+        "healy_ak_us",
+        "haines_junction_yt_ca",
+        "blaine_wa_us",
+    ] {
         assert!(
             offers(1, city, ALL, 8).is_empty(),
             "{city} must not mint jobs from a fuel/parking-only pin"
@@ -1929,22 +1985,27 @@ fn every_offered_turnpike_doubles_lane_has_a_cap_in_every_state() {
     // for an offered load must touch only states with a recorded cap.
     use crate::data::lcv_turnpikes::{filter_lcv_turnpike_routes, lcv_turnpike_gvw_cap_lb};
     let every_credential: Vec<&str> = crate::models::credentials::credential_keys().collect();
+    // Turnpike doubles come up on about one board in 70 across these
+    // cities, so a fixed handful of seeds proves nothing once the map grows
+    // and the seeded draws move (Ontario and Quebec took every one of seeds
+    // 0 to 7). Walk the seeds until three loads have been checked.
+    const WANTED: usize = 3;
     let mut checked = 0;
-    for city in [
-        "Toledo",
-        "Elkhart",
-        "Gary",
-        "South Bend",
-        "Buffalo",
-        "Syracuse",
-        "Albany",
-        "Rochester",
-        "Wichita",
-        "Topeka",
-        "Boston",
-        "Springfield",
-    ] {
-        for seed in 0..8 {
+    'seeds: for seed in 0..64 {
+        for city in [
+            "Toledo",
+            "Elkhart",
+            "Gary",
+            "South Bend",
+            "Buffalo",
+            "Syracuse",
+            "Albany",
+            "Rochester",
+            "Wichita",
+            "Topeka",
+            "Boston",
+            "Springfield",
+        ] {
             let jobs = board(seed).offers(
                 city,
                 &every_credential,
@@ -1981,6 +2042,66 @@ fn every_offered_turnpike_doubles_lane_has_a_cap_in_every_state() {
                 checked += 1;
             }
         }
+        if checked >= WANTED {
+            break 'seeds;
+        }
     }
-    assert!(checked > 0, "no seeded board offered turnpike doubles");
+    assert!(
+        checked >= WANTED,
+        "{checked} turnpike doubles loads on 64 seeded boards"
+    );
+}
+
+#[test]
+fn test_board_line_names_the_shared_state_once() {
+    let mut job = Job::new(
+        general(),
+        12.0,
+        "South Bend",
+        "South Bend Grocery Distribution Center",
+        "Fort Wayne",
+        85.0,
+        833.0,
+        4.0,
+    );
+    job.origin_spoken = "South Bend, Indiana".to_string();
+    job.destination_spoken = "Fort Wayne, Indiana".to_string();
+    let text = job.describe_plain();
+    assert!(text.contains(" from South Bend to Fort Wayne, Indiana. 85 miles, deadline 4 hours."));
+    assert!(text.ends_with("Pays 833 dollars."));
+    assert!(!text.contains("Distribution Center"));
+    assert_eq!(
+        route_origin("Chicago, Illinois", "Kenosha, Wisconsin"),
+        "Chicago, Illinois"
+    );
+}
+
+#[test]
+fn a_longer_dispatched_road_is_paid_and_a_shorter_one_keeps_the_posted_pay() {
+    let mut job = Job::new(
+        general(),
+        19.0,
+        "Dodge City",
+        "Yard",
+        "Liberal",
+        83.0,
+        461.0,
+        7.0,
+    );
+    assert!(job.rerate_for_dispatched_miles(120.0, -0.9));
+    assert_eq!(job.distance_mi, 83.0, "the posted miles seed the yard");
+    assert_eq!(job.credited_mi(), 120.0);
+    assert!((job.pay - 666.51).abs() < 0.01, "{}", job.pay);
+    let saved = job_from_payload(&job_payload(&job)).expect("a payload");
+    assert_eq!(saved.credited_mi(), 120.0);
+    assert_eq!(job.deadline_game_h, 7.0, "a faster road needs no more time");
+    let mut slower = Job::new(general(), 19.0, "A", "Yard", "B", 100.0, 500.0, 6.0);
+    assert!(slower.rerate_for_dispatched_miles(130.0, 0.5));
+    assert_eq!(slower.deadline_game_h, 6.5);
+    let mut shorter = Job::new(general(), 19.0, "A", "Yard", "B", 100.0, 500.0, 6.0);
+    assert!(!shorter.rerate_for_dispatched_miles(90.0, 0.0));
+    assert_eq!((shorter.credited_mi(), shorter.pay), (100.0, 500.0));
+    let mut empty = shorter.clone();
+    empty.bobtail = true;
+    assert!(!empty.rerate_for_dispatched_miles(150.0, 1.0));
 }

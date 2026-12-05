@@ -23,6 +23,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ff_core::sim::road_texture::{axle_gap_s, RoadSurface, AXLE_GAP_M, SEAM_SPACING_M};
 use ff_core::sim::transmission::REVERSE;
 use ff_core::sim::weather::WeatherKind;
 
@@ -31,8 +32,9 @@ use freight_fate::audio::{
 };
 use freight_fate::playtest::harness::{PlaytestHarness, StartDelivery};
 use freight_fate::states::driving_core::shut_down_engine;
+use freight_fate::states::driving_updates::road_texture::SEAM_LEVEL;
 use freight_fate::states::driving_updates::{
-    JAKE_RATE_MAX, SHIFT_END_CLUNK_VOLUME, SHIFT_LOAD_CAP,
+    ENGINE_LOAD_SMOOTH_S, JAKE_RATE_MAX, SHIFT_END_CLUNK_VOLUME, SHIFT_LOAD_CAP,
 };
 
 // -- the recording backend --------------------------------------------------------------
@@ -128,7 +130,6 @@ impl Audio for TrackingAudio {
     }
     fn set_speech_duck(&mut self, _duck: f64) {}
     fn set_engine_voice(&mut self, _classic: bool) {}
-    fn set_jake_voice(&mut self, _classic: bool) {}
     fn has_asset(&mut self, _key: &str) -> bool {
         true
     }
@@ -330,7 +331,7 @@ fn test_engine_audio_load_eases_without_dropping_out_during_automatic_shift() {
 
     let (rpm, load) = last_rpm(&log);
     assert_eq!(rpm, 1700.0);
-    assert!(close(load, 0.45), "{load}");
+    assert!(close(load, SHIFT_LOAD_CAP), "{load}");
     assert!(engine_load_gain(load) >= 0.75);
 }
 
@@ -343,6 +344,7 @@ fn test_auto_shift_voice_sighs_with_physics_and_clunks_on_engagement() {
     let (mut harness, log) = a_drive("Shift Voice");
     harness.with_drive(|drive, _| {
         let truck = drive.truck_mut();
+        truck.engine_on = true;
         truck.transmission.automatic = true;
         truck.transmission.gear = 4;
         truck.rpm = 1400.0;
@@ -434,13 +436,11 @@ fn test_engine_audio_load_tracks_manual_throttle_smoothly() {
     update_audio(&mut harness, 0.1);
     let falling = last_rpm(&log).1;
 
-    // Raw throttle still controls audible load, but the 450-millisecond
-    // filter prevents an immediate gain step for a cruise correction.
-    assert!(close(rising, 0.5 + (0.75 - 0.5) * (0.1 / 0.45)), "{rising}");
-    assert!(
-        close(falling, rising + (0.25 - rising) * (0.1 / 0.45)),
-        "{falling}"
-    );
+    // Raw throttle still controls audible load, but the filter prevents an
+    // immediate gain step for a cruise correction.
+    let step = 0.1 / ENGINE_LOAD_SMOOTH_S;
+    assert!(close(rising, 0.5 + (0.75 - 0.5) * step), "{rising}");
+    assert!(close(falling, rising + (0.25 - rising) * step), "{falling}");
     assert!(0.25 < falling && falling < rising && rising < 0.75);
 }
 
@@ -670,7 +670,7 @@ fn test_manual_shift_clunks_at_the_lever_and_again_when_the_gear_takes() {
     harness.with_drive(|drive, ctx| drive.manual_shift(ctx, 5));
     assert_eq!(
         log.borrow().banks.as_slice(),
-        &[("vehicle/shift_manual".to_string(), 1.0)],
+        &[("vehicle/shift_auto".to_string(), 1.0)],
         "the lever clunk, at full level"
     );
 
@@ -688,7 +688,7 @@ fn test_manual_shift_clunks_at_the_lever_and_again_when_the_gear_takes() {
     update_audio(&mut harness, 0.0);
     assert_eq!(
         log.borrow().banks.as_slice(),
-        &[("vehicle/shift_manual".to_string(), SHIFT_END_CLUNK_VOLUME)],
+        &[("vehicle/shift_auto".to_string(), SHIFT_END_CLUNK_VOLUME)],
         "the engagement clunk, softer"
     );
 
@@ -843,20 +843,23 @@ fn test_road_joint_thumps_use_physical_distance_at_every_pace() {
     // re-pinned to 20 m/s at the top of each frame, which is the same
     // arrangement without a fake. The rumble severity Python also read is
     // unreachable -- `RumbleEngine`'s one-shot queue is private -- but it is
-    // the same number the thump's own volume carries (`0.015 * severity`),
-    // so the assertion below pins it there.
+    // the same number the thump's own volume carries (`SEAM_LEVEL *
+    // severity`), so the assertion below pins it there. The surface is held
+    // jointed: on a smooth stretch there are no seams at all.
     for time_scale in [10.0, 20.0, 40.0] {
         let (mut harness, log) = a_drive(&format!("Joints {time_scale}"));
         harness.app.ctx.settings.time_scale = time_scale;
         harness.with_drive(move |drive, _| {
             drive.road_joint_accumulator_m = 0.0;
             drive.next_joint_distance_m = 15.0;
+            drive.road_texture.surface = RoadSurface::held(true);
             drive.trip.time_scale = time_scale;
             drive.trip.set_patrols(Vec::new());
             drive.trip.posts.clear();
             drive.truck_mut().start_engine();
         });
         log.borrow_mut().played.clear();
+        log.borrow_mut().banks.clear();
 
         for _ in 0..30 {
             harness.advance_clock(1.0 / 60.0);
@@ -872,35 +875,106 @@ fn test_road_joint_thumps_use_physical_distance_at_every_pace() {
         );
         assert!(joint_plays(&log).is_empty(), "{:#?}", joint_plays(&log));
 
-        for _ in 0..30 {
+        // Just past the seam: the next one is a slab length on.
+        for _ in 0..16 {
             harness.advance_clock(1.0 / 60.0);
             harness.with_drive(|drive, ctx| {
                 drive.truck_mut().velocity_mps = 20.0;
                 drive.update_audio(ctx, 1.0 / 60.0);
             });
         }
+        // The steer axle is on the seam; the drives are 5.2 m behind it.
         let thumps = joint_plays(&log);
         assert_eq!(thumps.len(), 1, "{thumps:#?}");
-        // 0.015 * (20 / 30): the severity the rumble is given, in the volume.
-        assert!((thumps[0] - 0.01).abs() < 1e-5, "{}", thumps[0]);
+        assert_eq!(thumps[0].0, "vehicle/seam_steer");
+        // SEAM_LEVEL * (20 / 30): the severity the rumble is given, in the volume.
         assert!(
-            (harness.read_drive(|d| d.road_joint_accumulator_m) - 5.0).abs() < 1e-3,
+            (thumps[0].1 - SEAM_LEVEL * 20.0 / 30.0).abs() < 1e-5,
+            "{}",
+            thumps[0].1
+        );
+        assert!(
+            (harness.read_drive(|d| d.road_joint_accumulator_m) - 1.0 / 3.0).abs() < 1e-3,
             "{}",
             harness.read_drive(|d| d.road_joint_accumulator_m)
         );
         let next = harness.read_drive(|d| d.next_joint_distance_m);
-        assert!((14.0..=18.0).contains(&next), "{next}");
+        assert!(
+            (SEAM_SPACING_M.0..=SEAM_SPACING_M.1).contains(&next),
+            "{next}"
+        );
     }
 }
 
-/// The volumes every road-joint thump played at.
-fn joint_plays(log: &Log) -> Vec<f64> {
+/// Every seam or bridge joint bank played, and its volume.
+fn joint_plays(log: &Log) -> Vec<(String, f64)> {
     log.borrow()
-        .played
+        .banks
         .iter()
-        .filter(|(key, _)| key == "vehicle/road_joint")
-        .map(|(_, volume)| *volume)
+        .filter(|(key, _)| key.starts_with("vehicle/seam_") || key == "vehicle/bridge_joint")
+        .cloned()
         .collect()
+}
+
+#[test]
+fn test_a_seam_is_two_thumps_a_wheelbase_apart_at_every_speed() {
+    for speed in [29.0, 15.6] {
+        let (mut harness, log) = a_drive(&format!("Seam pair {speed}"));
+        harness.with_drive(|drive, _| {
+            drive.road_joint_accumulator_m = 0.0;
+            drive.next_joint_distance_m = 15.0;
+            drive.road_texture.surface = RoadSurface::held(true);
+            drive.trip.set_patrols(Vec::new());
+            drive.trip.posts.clear();
+            drive.truck_mut().start_engine();
+        });
+        log.borrow_mut().banks.clear();
+        let frame = 1.0 / 240.0;
+        let mut steer_at = None;
+        let mut drive_at = None;
+        for i in 0..((15.0 + AXLE_GAP_M + 1.0) / speed / frame) as usize {
+            harness.advance_clock(frame);
+            harness.with_drive(|drive, ctx| {
+                drive.truck_mut().velocity_mps = speed;
+                drive.update_audio(ctx, frame);
+            });
+            for (key, _) in joint_plays(&log) {
+                let t = i as f64 * frame;
+                match key.as_str() {
+                    "vehicle/seam_steer" => steer_at = steer_at.or(Some(t)),
+                    "vehicle/seam_drive" => drive_at = drive_at.or(Some(t)),
+                    _ => {}
+                }
+            }
+            log.borrow_mut().banks.clear();
+        }
+        let gap = drive_at.expect("the drives") - steer_at.expect("the steer axle");
+        assert!(
+            (gap - axle_gap_s(speed)).abs() < 2.0 * frame,
+            "{speed} m/s: {gap} s, wanted {}",
+            axle_gap_s(speed)
+        );
+    }
+}
+
+#[test]
+fn test_a_smooth_stretch_has_no_seams() {
+    let (mut harness, log) = a_drive("Smooth");
+    harness.with_drive(|drive, _| {
+        drive.road_texture.surface = RoadSurface::held(false);
+        drive.trip.set_patrols(Vec::new());
+        drive.trip.posts.clear();
+        drive.truck_mut().start_engine();
+    });
+    log.borrow_mut().banks.clear();
+    for _ in 0..600 {
+        harness.advance_clock(1.0 / 60.0);
+        harness.with_drive(|drive, ctx| {
+            drive.truck_mut().velocity_mps = 29.0;
+            drive.update_audio(ctx, 1.0 / 60.0);
+        });
+    }
+    assert!(joint_plays(&log).is_empty(), "{:#?}", joint_plays(&log));
 }
 
 #[test]

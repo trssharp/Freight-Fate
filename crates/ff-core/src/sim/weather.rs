@@ -18,7 +18,9 @@ use super::season::{
 };
 use crate::pyfmt::fmt_f;
 use crate::pyrandom::PyRandom;
+use crate::sim::weather_service::WeatherService;
 
+mod live_report;
 mod tables;
 /// The least wind the simulated sky carries with each condition. A high
 /// wind or a thunderstorm also starts a [`WindBlow`] that peaks above this
@@ -62,6 +64,8 @@ fn blows(kind: WeatherKind) -> bool {
     matches!(kind, WeatherKind::Wind | WeatherKind::Thunderstorm)
 }
 
+#[cfg(test)]
+mod crossing_name_tests;
 #[cfg(test)]
 mod tests;
 
@@ -153,6 +157,12 @@ pub trait WeatherProvider {
     /// Start (or refresh) a fetch for `city` at the given coordinates.
     fn request(&mut self, city: &str, lat: f64, lon: f64);
 
+    /// [`Self::request`] from the service the game's data picked for the
+    /// place; a provider with one source ignores the service.
+    fn request_from(&mut self, _service: WeatherService, city: &str, lat: f64, lon: f64) {
+        self.request(city, lat, lon);
+    }
+
     /// The current condition for `city`, or None while nothing is known.
     fn get(&mut self, city: &str) -> Option<WeatherKind>;
 
@@ -163,6 +173,14 @@ pub trait WeatherProvider {
 
     /// The station's sustained wind in km/h, when the provider has one.
     fn get_wind_kmh(&mut self, _city: &str) -> Option<f64> {
+        None
+    }
+
+    /// What else the station measured, when the provider has a report.
+    fn get_details(
+        &mut self,
+        _city: &str,
+    ) -> Option<crate::sim::weather_report::ObservationDetails> {
         None
     }
 
@@ -199,7 +217,12 @@ pub trait WeatherProvider {
 /// weather keeps running underneath as an offline fallback.
 pub struct WeatherSystem {
     rng: PyRandom,
+    /// Freight region: which weather kinds are drawn, and how often.
     pub region: String,
+    /// Climate key for the simulated temperature (`data::climate`). The
+    /// same as `region` in the lower 48; its own row in Alaska and Canada,
+    /// which share freight regions with warmer places.
+    pub climate: String,
     pub provider: Option<Box<dyn WeatherProvider>>,
     pub live_weather_controls_calendar: bool,
     /// Career clock at this point in the trip. When provided, weather is
@@ -223,10 +246,16 @@ pub struct WeatherSystem {
     pub live_raw: Option<WeatherKind>,
     pub live_city: Option<String>,
     pub live_kind: Option<WeatherKind>,
+    /// What else the live report measured, as of the last poll.
+    live_report: Option<crate::sim::weather_report::ObservationDetails>,
     last_observed_kind: Option<WeatherKind>,
     last_observed_temperature: Option<f64>,
     carried_last_known: bool,
     fallback_active: bool,
+    /// The live service for the tracked point, picked by the game's data
+    /// (`set_live_service`); None where no service answers, and the sky
+    /// runs simulated with nothing fetched.
+    live_service: Option<WeatherService>,
     /// Dev/testing override, usually None.
     pub forced: Option<WeatherKind>,
     pub current: WeatherKind,
@@ -250,6 +279,26 @@ impl WeatherSystem {
         game_hours: Option<f64>,
         live_weather_controls_calendar: bool,
     ) -> Self {
+        Self::with_climate(
+            region,
+            region,
+            seed,
+            provider,
+            game_hours,
+            live_weather_controls_calendar,
+        )
+    }
+
+    /// [`new`](Self::new) with a climate key of its own, so the first
+    /// condition is already reconciled with the right temperature.
+    pub fn with_climate(
+        region: &str,
+        climate: &str,
+        seed: Option<i64>,
+        provider: Option<Box<dyn WeatherProvider>>,
+        game_hours: Option<f64>,
+        live_weather_controls_calendar: bool,
+    ) -> Self {
         let rng = match seed {
             Some(seed) => PyRandom::new_from_i64(seed),
             None => PyRandom::new_unseeded(),
@@ -262,6 +311,7 @@ impl WeatherSystem {
         let mut system = WeatherSystem {
             rng,
             region: region.to_string(),
+            climate: climate.to_string(),
             provider,
             live_weather_controls_calendar,
             game_hours,
@@ -272,10 +322,12 @@ impl WeatherSystem {
             live_raw: None,
             live_city: None,
             live_kind: None,
+            live_report: None,
             last_observed_kind: None,
             last_observed_temperature: None,
             carried_last_known: false,
             fallback_active: false,
+            live_service: Some(WeatherService::UnitedStates),
             forced: forced_weather(),
             current: WeatherKind::Clear,
             minutes_until_change: 0.0,
@@ -344,7 +396,7 @@ impl WeatherSystem {
             return Some(observed);
         }
         let clock = self.season_clock()?;
-        Some(temperature_c(&self.region, clock))
+        Some(temperature_c(&self.climate, clock))
     }
 
     /// Reconcile a simulated condition with the season's temperature.
@@ -355,7 +407,7 @@ impl WeatherSystem {
         // season thunderstorms in the career's independent calendar.
         let temp = if self.provider.is_some() && !self.live_weather_controls_calendar {
             self.season_clock()
-                .map(|clock| temperature_c(&self.region, clock))
+                .map(|clock| temperature_c(&self.climate, clock))
         } else {
             self.temperature()
         };
@@ -421,8 +473,17 @@ impl WeatherSystem {
         self.rng.choices(&kinds, Some(&values), None, 1)[0]
     }
 
+    /// Move to a freight region. The climate follows it until
+    /// [`set_climate`](Self::set_climate) names its own.
     pub fn set_region(&mut self, region: &str) {
         self.region = region.to_string();
+        self.climate = region.to_string();
+    }
+
+    /// The climate key the simulated temperature reads. A live reading
+    /// still wins over it whenever there is one.
+    pub fn set_climate(&mut self, climate: &str) {
+        self.climate = climate.to_string();
     }
 
     /// Advance by game minutes. Returns the new condition if it changed.
@@ -477,6 +538,10 @@ impl WeatherSystem {
             return None;
         }
 
+        if self.live_service.is_none() {
+            return self.simulated_tick(sitting_minutes);
+        }
+
         let changed = self.poll_provider();
         if self.live {
             self.fallback_active = false;
@@ -511,6 +576,12 @@ impl WeatherSystem {
             }
         }
 
+        self.simulated_tick(sitting_minutes)
+    }
+
+    /// One step of the simulated sky: a new draw, near the current one,
+    /// every 25 to 70 minutes.
+    fn simulated_tick(&mut self, sitting_minutes: f64) -> Option<WeatherKind> {
         self.minutes_until_change -= sitting_minutes;
         if self.minutes_until_change > 0.0 {
             return None;
@@ -524,6 +595,38 @@ impl WeatherSystem {
             return Some(new);
         }
         None
+    }
+
+    /// Which service answers for the tracked point. Moving from one service
+    /// to the other is an ordinary change of place (the route cell's key
+    /// changes with the state). Moving to a place no service covers, the
+    /// sky stays as it was and runs simulated from there, reported as
+    /// simulated, never as a last-known reading carried a thousand miles;
+    /// coming back, live weather is fetched afresh.
+    pub fn set_live_service(&mut self, service: Option<WeatherService>) {
+        let covered = service.is_some();
+        let was_covered = self.live_service.is_some();
+        self.live_service = service;
+        if covered == was_covered {
+            return;
+        }
+        self.live = false;
+        self.live_raw = None;
+        self.live_city = None;
+        self.live_kind = None;
+        self.carried_last_known = false;
+        self.session_had_live = false;
+        self.fallback_active = false;
+    }
+
+    /// Whether a live service answers for the tracked point.
+    pub fn live_coverage(&self) -> bool {
+        self.live_service.is_some()
+    }
+
+    /// See [`Self::set_live_service`].
+    pub fn live_service(&self) -> Option<WeatherService> {
+        self.live_service
     }
 
     /// Whether the provider has no usable data and a fetch has failed.
@@ -543,12 +646,12 @@ impl WeatherSystem {
 
     /// Whether live weather is selected but no observation is ready yet.
     pub fn live_weather_loading(&mut self) -> bool {
-        self.provider.is_some() && !self.live && !self.provider_offline()
+        self.provider.is_some() && self.live_coverage() && !self.live && !self.provider_offline()
     }
 
     /// Canonical source state for speech, menus, and event labels.
     pub fn source_status(&mut self) -> &'static str {
-        if self.provider.is_none() {
+        if self.provider.is_none() || !self.live_coverage() {
             return "simulated";
         }
         if self.live {
@@ -579,7 +682,7 @@ impl WeatherSystem {
             "live" => "Live weather for your current route position",
             "loading" => "Live weather is loading for your current route position",
             "last_known" => "Last-known live weather for your current route position",
-            "fallback" => "Simulated fallback weather; live weather is unavailable",
+            "fallback" => "Simulated weather; live weather is unavailable",
             _ => "Simulated weather",
         }
     }
@@ -613,10 +716,10 @@ impl WeatherSystem {
         let age_s = provider.observation_age_s(city)?;
         let minutes = ((age_s / 60.0).floor() as i64).max(0);
         if minutes < 1 {
-            return Some("The observation is less than a minute old".to_string());
+            return Some("The report is less than a minute old".to_string());
         }
         let unit = if minutes == 1 { "minute" } else { "minutes" };
-        Some(format!("The observation is {minutes} {unit} old"))
+        Some(format!("The report is {minutes} {unit} old"))
     }
 
     /// Honest last-known status for announcements and source reports: an
@@ -643,7 +746,7 @@ impl WeatherSystem {
         let Some(age) = self.observation_age_text() else {
             return "unavailable".to_string();
         };
-        age.strip_prefix("The observation is ")
+        age.strip_prefix("The report is ")
             .unwrap_or(&age)
             .to_string()
     }
@@ -652,7 +755,7 @@ impl WeatherSystem {
     pub fn live_observation_notice(&mut self) -> String {
         match self.observation_age_text() {
             Some(age) if !age.is_empty() => age,
-            _ => "Observation age is unavailable".to_string(),
+            _ => "Report age is unavailable".to_string(),
         }
     }
 
@@ -661,7 +764,7 @@ impl WeatherSystem {
         let conditions = self.source_conditions(imperial);
         match status {
             "loading" => format!(
-                "{}. Temporary neutral driving conditions in use",
+                "{}. Mild conditions until live weather loads",
                 self.source_label()
             ),
             "live" => format!("Live weather: {conditions}"),
@@ -674,7 +777,7 @@ impl WeatherSystem {
                 }
             }
             "fallback" => {
-                format!("Simulated fallback weather: {conditions}. Live weather is unavailable")
+                format!("Simulated weather: {conditions}. Live weather is unavailable")
             }
             _ => format!("Simulated weather: {conditions}"),
         }
@@ -685,7 +788,7 @@ impl WeatherSystem {
             "live" => "Live weather",
             "loading" => "Live weather",
             "last_known" => "Last-known live weather",
-            "fallback" => "Live weather is unavailable. Simulated fallback weather",
+            "fallback" => "Live weather is unavailable. Simulated weather",
             _ => "Simulated weather",
         }
     }
@@ -695,7 +798,7 @@ impl WeatherSystem {
             "live" => "Live conditions",
             "loading" => "Temporary conditions while live weather loads",
             "last_known" => "Last-known conditions",
-            "fallback" => "Simulated fallback conditions",
+            "fallback" => "Simulated conditions",
             _ => "Simulated conditions",
         }
     }
@@ -749,11 +852,13 @@ impl WeatherSystem {
     fn poll_provider(&mut self) -> Option<WeatherKind> {
         let city = self.city.clone()?;
         let (lat, lon) = self.city_coords;
-        let kind = {
+        let service = self.live_service?;
+        let (kind, report) = {
             let provider = self.provider.as_deref_mut()?;
-            provider.request(&city, lat, lon);
-            provider.get(&city)
+            provider.request_from(service, &city, lat, lon);
+            (provider.get(&city), provider.get_details(&city))
         };
+        self.live_report = report.filter(|_| kind.is_some());
         let Some(kind) = kind else {
             self.carried_last_known = self.carried_last_known || self.live;
             self.live = false;
@@ -819,12 +924,14 @@ impl WeatherSystem {
     }
 
     /// [`Self::wind_mph`], read while live at the station nearest `near`
-    /// (station key, lat, lon), such as a bridge. Until that station has
-    /// answered, the truck's own station stands in.
-    pub fn wind_mph_near(&mut self, near: Option<(&str, f64, f64)>) -> f64 {
+    /// (its service, station key, lat, lon), such as a bridge. Until that
+    /// station has answered, the truck's own station stands in.
+    pub fn wind_mph_near(&mut self, near: Option<(WeatherService, &str, f64, f64)>) -> f64 {
         if self.live {
-            if let (Some((key, lat, lon)), Some(provider)) = (near, self.provider.as_deref_mut()) {
-                provider.request(key, lat, lon);
+            if let (Some((service, key, lat, lon)), Some(provider)) =
+                (near, self.provider.as_deref_mut())
+            {
+                provider.request_from(service, key, lat, lon);
                 if let Some(kmh) = provider.get_wind_kmh(key) {
                     return kmh / 1.609_344;
                 }

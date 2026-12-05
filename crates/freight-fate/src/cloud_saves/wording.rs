@@ -3,6 +3,10 @@
 //! backup menus share. Split out of `cloud_saves.rs` so the wording is one
 //! file to read; everything is re-exported from `crate::cloud_saves`.
 
+pub const STALE_BACKUP_STATUS: &str =
+    "The cloud has a newer copy of this career. Nothing was changed. \
+     Choose Use the cloud copy on this computer to pick it up.";
+
 // The spoken guidance for CloudAuthError, shared by every cloud menu so the
 // player always hears the same recovery path. orinks.net issues one token
 // per computer, so a refusal means this computer's token was signed out
@@ -17,9 +21,9 @@
 // "orinks.net account: connected", not "Set up orinks.net account".
 pub const AUTH_HELP: &str = "orinks.net no longer accepts this computer's sign-in. Usually this \
 computer was signed out from the computer list on your driver setup page. To connect it \
-again, open the Online menu, choose orinks.net account, then Set up this computer with \
-orinks.net, and enter the activation code in your browser. If your driver is not on that \
-page at all, the account itself is gone. Make a new account and connect it the same way.";
+again, open the Online menu and choose orinks.net account. Then choose Set up this computer \
+with orinks.net and enter the activation code in your browser. If your driver is not on \
+that page, the account is gone. Make a new account and connect it the same way.";
 
 // -- upload failure classification ---------------------------------------------
 //
@@ -131,6 +135,7 @@ pub const SERVER_FAULT_REJECTION_REASONS: &[&str] = &["signing_unavailable"];
 /// (`CloudSaves::resolve_keep_mine`, via `cloud_save_states`) so both speak
 /// the same story for the same reason code.
 pub fn rejection_status(name: &str, reason: Option<&str>) -> String {
+    let name = super::local_name_for_slot(name);
     let reason = reason.unwrap_or("");
     if reason == "review_declined" {
         return format!(
@@ -143,23 +148,23 @@ up to your orinks.net account. Your local career is safe."
             "{name}: backup not accepted. The numbers in this save do not \
 look like possible play, so the server declined it and flagged \
 it for review. Your local career is safe and nothing public \
-changed. If you think this is wrong, say so in the tester \
-document."
+changed. If you think this is wrong, use Report a problem \
+on the main menu."
         );
     }
     if SCHEMA_REJECTION_REASONS.contains(&reason) {
         return format!(
-            "{name}: backup not accepted. Your game and the server \
-disagree about this save's shape, usually a build mismatch, \
-not something you did. Your local career is safe."
+            "{name}: backup not accepted. Your game and orinks.net read \
+this save differently, usually because one of them needs an \
+update. It is not something you did. Your local career is safe."
         );
     }
     if CATALOG_REJECTION_REASONS.contains(&reason) {
         return format!(
             "{name}: backup not accepted. The server does not recognize the \
-town this career is parked in, which usually means it has not \
-caught up with this build yet. Your local career is safe, and \
-backups start working again on their own once it has."
+town this career is parked in. Usually the server has not caught \
+up with this version of the game yet. Your local career is safe, \
+and backups start working again on their own once it has."
         );
     }
     if SLOTS_FULL_REJECTION_REASONS.contains(&reason) {
@@ -173,8 +178,7 @@ Your local career is safe."
     if SERVER_FAULT_REJECTION_REASONS.contains(&reason) {
         return format!(
             "{name}: backup not accepted. The server could not finish signing \
-this backup, which is a problem at our end and not anything about \
-your career. Your local career is safe, and backups start working \
+this backup. The problem is at our end, not with your career. Your local career is safe, and backups start working \
 again on their own once it is fixed."
         );
     }
@@ -195,6 +199,7 @@ computer's sign-in. Reconnect from the Online menu.";
 /// result (states/city.py) and the background queue's spoken announcement
 /// so a conflict is always told the same way.
 pub fn conflict_status(name: &str) -> String {
+    let name = super::local_name_for_slot(name);
     format!(
         "{name} needs attention: the cloud copy changed on another \
 computer. Open Restore a cloud backup on the Online menu \
@@ -211,6 +216,7 @@ to choose which copy to keep."
 /// the Save game line, the recovery line, the Cloud backup menu -- so this
 /// adds a moment to say it, not a new noun to learn.
 pub fn backup_status(name: &str) -> String {
+    let name = super::local_name_for_slot(name);
     format!("{name} is backed up.")
 }
 
@@ -220,7 +226,18 @@ pub fn backup_status(name: &str) -> String {
 /// the refusal the driver already heard; an ordinary success uses
 /// [`backup_status`].
 pub fn recovery_status(name: &str) -> String {
+    let name = super::local_name_for_slot(name);
     format!("{name} is backed up again.")
+}
+
+pub const RESUME_CHECKING: &str = "Checking careers on your other devices. Try Continue shortly.";
+
+pub fn resume_status(name: &str) -> String {
+    format!("Picked up {name} where you left off on another device.")
+}
+
+pub fn resume_conflict_status(name: &str) -> String {
+    format!("{name} changed on another device. Open Cloud backup to choose which copy to keep.")
 }
 
 pub(crate) fn accepted_outcome(result: &serde_json::Map<String, serde_json::Value>) -> String {
@@ -230,16 +247,17 @@ pub(crate) fn accepted_outcome(result: &serde_json::Map<String, serde_json::Valu
     else {
         return "accepted".to_string();
     };
-    let safe_name = super::save_slot_name(raw_name);
-    if raw_name != safe_name || safe_name.chars().count() > 64 {
+    let local_name = super::local_name_for_slot(raw_name);
+    if local_name != super::save_slot_name(local_name) || local_name.chars().count() > 64 {
         log::warn!("Ignored malformed cloud eviction save name");
         return "accepted".to_string();
     }
-    format!("accepted:evicted:{safe_name}")
+    format!("accepted:evicted:{raw_name}")
 }
 
 /// The exact line used after the server removes an old cloud career.
 pub fn eviction_status(name: &str) -> String {
+    let name = super::local_name_for_slot(name);
     format!(
         "Cloud backup removed {name}, the least recently played cloud career. Your local career was not deleted."
     )

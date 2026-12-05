@@ -67,7 +67,6 @@ fn test_status_menu_lists_every_screen_and_a_way_back() {
             "Route",
             "Driver",
             "Map",
-            "Radio",
             "Driver apps",
             "Driving commands",
             "Back to driving",
@@ -499,11 +498,8 @@ fn test_damage_and_low_fuel_still_speak_when_they_matter() {
 fn test_settlement_pays_the_driver_and_parks_them_at_the_terminal() {
     let mut app = TestApp::new();
     let joined = settle(&mut app, 0.0, 1.0).summary_lines.join(" ");
-    assert!(
-        joined.contains("Delivered 18 tons of electronics"),
-        "{joined}"
-    );
-    assert!(joined.contains("Net driver pay:"), "{joined}");
+    assert!(joined.contains("Load: 18 tons of electronics."), "{joined}");
+    assert!(joined.contains(". Net 1,150 dollars."), "{joined}");
     assert!(joined.contains("Money after settlement:"), "{joined}");
     // "Parked at {place} in the {city} service area", or just "Parked in
     // the {city} service area" when nothing honest names a place.
@@ -616,6 +612,7 @@ fn test_unloading_burns_fuel_only_while_the_engine_runs() {
         d.trip.truck.velocity_mps = 0.0;
     });
     let mut arrival = FacilityArrivalState::with_drive(drive_ref(&drive));
+    let facility = arrival.facility(&mut app.ctx);
     let before = with_drive(&drive, |d| d.trip.truck.fuel_gal);
 
     activate(&mut arrival, &mut app.ctx, "Shut down the engine");
@@ -632,6 +629,19 @@ fn test_unloading_burns_fuel_only_while_the_engine_runs() {
         "the unload settles at arrival"
     );
     assert_eq!(with_drive(&drive, |d| d.trip.truck.fuel_gal), before);
+    let unloading: Vec<_> = app
+        .ctx
+        .profile
+        .as_ref()
+        .unwrap()
+        .duty_log
+        .segments
+        .iter()
+        .filter(|row| row.note == "receiver unloading")
+        .collect();
+    assert_eq!(unloading.len(), 1, "{unloading:?}");
+    assert_eq!(unloading[0].status, "on_duty_not_driving");
+    assert!(unloading[0].location.contains(&facility), "{unloading:?}");
 }
 
 /// `finish_timed_state(app)`: run the timed message screen out.

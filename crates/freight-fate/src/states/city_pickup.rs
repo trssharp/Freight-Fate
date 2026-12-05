@@ -1,9 +1,14 @@
 //! Pickup facility and route-planning states for terminal dispatches (port
 //! of `freight_fate/states/city_pickup.py`).
 
+use crate::states::base::default_handle_event;
+use crate::states::driving_core::{
+    FacilityEngine, DOCKING_MAX_MPH, FACILITY_ENGINE_SHUT_DOWN_ITEM, FACILITY_ENGINE_START_ITEM,
+};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
+use ff_core::ambient_bed::BedClaim;
 use ff_core::data::lcv_turnpikes::{
     cargo_requires_lcv_turnpike, filter_lcv_turnpike_routes, LCV_TURNPIKE_REROUTE_NOTE,
     LCV_TURNPIKE_ROUTE_REFUSAL,
@@ -20,7 +25,7 @@ use ff_core::models::border_freight::paperwork_wait_line;
 use ff_core::models::business_constants::is_owner_operator;
 use ff_core::models::dispatch_policy::dispatch_policy;
 use ff_core::models::doubles::{doubles_hook_extra_min, doubles_hook_text, is_doubles_cargo};
-use ff_core::models::jobs::{job_from_payload, job_payload, plan_hos, Job};
+use ff_core::models::jobs::{job_from_payload, job_payload, plan_hos, route_drive_hours, Job};
 use ff_core::models::trailer_yard::{
     pickup_plan, replacement_trailer, PickupPlan, TrailerUnit, TRAILER_SWAP_MIN,
 };
@@ -28,6 +33,7 @@ use ff_core::music::{select_menu_music_sequence, MenuMusicProfile};
 use ff_core::pyfmt::{fmt_f, fmt_grouped, round_py_n};
 use ff_core::settings::Settings;
 use ff_core::sim::hos::{limits, HosClock};
+use ff_core::sim::livestock::LIVESTOCK_CARGO_KEY;
 use ff_core::sim::real_weather_alerts::{route_option_weather_note, warm_route_alerts};
 use ff_core::sim::route_roadwork::{
     choose_dispatch_route, dispatch_route_line, route_option_note, route_planning_note,
@@ -38,6 +44,7 @@ use ff_core::sim::surge::{liquid_load_for, LiquidCargo};
 use ff_core::sim::trip_traffic::TrafficProvider;
 use ff_core::sim::vehicle::{TrailerSet, TruckState, KG_PER_TON};
 use ff_core::sim::weather::WeatherSystem;
+use ff_core::sim::weather_service::WeatherService;
 
 use crate::app::GameContext;
 use crate::audio::facility_ambient_key;
@@ -46,9 +53,8 @@ use crate::impl_state_for_menu;
 use crate::meaningful_play::MeaningfulPlayReason;
 use crate::states::base::{InputEvent, Key, Menu, MenuCore, MenuItem, TimedMessageState};
 use crate::states::city::{
-    base_menu_enter, base_menu_handle_event, dispatch_calendar_hours, launch_driving, profile,
-    profile_mut, CityMenuState, DrivingLaunch, LaunchAnnouncement, LoadedDepartureResume,
-    DRIVE_PHASE_DELIVERY,
+    base_menu_enter, dispatch_calendar_hours, launch_driving, profile, profile_mut, CityMenuState,
+    DrivingLaunch, LaunchAnnouncement, LoadedDepartureResume, DRIVE_PHASE_DELIVERY,
 };
 use crate::states::driving_team::TeamMode;
 use crate::states::main_menu::MainMenuState;
@@ -203,10 +209,17 @@ pub fn route_departure_summary(route: &Route, settings: &Settings) -> String {
     } else {
         String::new()
     };
+    // Under a mile (a ferry town's shipper beside the terminal) the whole
+    // number read "0 miles".
+    let distance_text = if route.miles() < 1.0 {
+        settings.short_distance_text(route.miles())
+    } else {
+        settings.distance_text(route.miles(), false)
+    };
     format!(
         "Loaded trip is {} \
          via {}.{toll_text}",
-        settings.distance_text(route.miles(), false),
+        distance_text,
         route.highways().join(", then ")
     )
 }
@@ -260,36 +273,6 @@ pub fn start_loaded_drive(ctx: &mut GameContext, job: Job, route: Route, opts: L
 
 // -- the facility engine kill switch ------------------------------------------------
 
-// TODO(lead): FACILITY_ENGINE_* / DOCKING_MAX_MPH / set_engine_running /
-// FacilityEngine belong in states::driving_core (FacilityEngineMixin);
-// replace these with the real ones when that port lands.
-pub const FACILITY_ENGINE_SHUT_DOWN_ITEM: &str = "Shut down the engine";
-pub const FACILITY_ENGINE_START_ITEM: &str = "Start the engine";
-/// dock/settle/rest actions need a complete stop
-pub const DOCKING_MAX_MPH: f64 = 0.5;
-
-/// Start or stop the engine from a menu, keeping the audio loop in step.
-///
-/// The driving frame loop only notices engine transitions that happen inside
-/// `truck.update()`, so a change made while a menu holds the screen has to
-/// move the audio itself; otherwise the loop idles on forever with the engine
-/// off, or the truck runs in silence. Returns False only when the starter
-/// refuses (no fuel), which leaves both the truck and the audio untouched.
-pub fn set_engine_running(ctx: &mut GameContext, truck: &mut TruckState, running: bool) -> bool {
-    if running {
-        if !truck.start_engine() {
-            return false;
-        }
-        ctx.audio.engine_start();
-        return true;
-    }
-    if truck.engine_on {
-        truck.stop_engine();
-        ctx.audio.engine_stop();
-    }
-    true
-}
-
 /// Bring a running engine's idle back under a facility menu.
 ///
 /// Arriving at a shipper or receiver replaces the drive, and leaving the
@@ -301,63 +284,6 @@ pub fn sync_facility_engine_audio(ctx: &mut GameContext, truck: &TruckState) {
     if truck.engine_on && !ctx.audio.engine_running() {
         ctx.audio.engine_start_with(false);
         ctx.audio.set_engine_rpm_with(truck.specs.idle_rpm, 0.0);
-    }
-}
-
-/// The engine kill switch, offered where a facility menu has taken over.
-///
-/// Arriving at a shipper or a receiver parks the truck under half a mile an
-/// hour and hands straight to a menu, so the road's engine control is out of
-/// reach at exactly the moment a driver reaches for it: sitting at the gate,
-/// or waiting on a dock crew (new player feedback, 2026-08-17). A state mixes
-/// this in and supplies `facility_truck`; both facilities then offer the
-/// same one row, worded the same way.
-pub trait FacilityEngine: Menu {
-    fn facility_truck(&self) -> &TruckState;
-    fn facility_truck_mut(&mut self) -> &mut TruckState;
-
-    /// Hook for a facility state that keeps a resume snapshot of its own.
-    fn on_facility_engine_changed(&mut self, _ctx: &mut GameContext) {}
-
-    /// One row that changes face, never two rows to arrow past.
-    fn facility_engine_item(&self) -> MenuItem<Self> {
-        if self.facility_truck().engine_on {
-            return MenuItem::new(FACILITY_ENGINE_SHUT_DOWN_ITEM, |s: &mut Self, ctx| {
-                s.toggle_facility_engine(ctx)
-            })
-            .help("No fuel burned and no idle noise while parked.");
-        }
-        MenuItem::new(FACILITY_ENGINE_START_ITEM, |s: &mut Self, ctx| {
-            s.toggle_facility_engine(ctx)
-        })
-        .help("Starts the engine. The parking brake needs 100 psi of air.")
-    }
-
-    fn toggle_facility_engine(&mut self, ctx: &mut GameContext) {
-        if self.facility_truck().speed_mph() > DOCKING_MAX_MPH {
-            ctx.audio.play("ui/error");
-            ctx.say("Stop before touching the engine.");
-            return;
-        }
-        if self.facility_truck().engine_on {
-            set_engine_running(ctx, self.facility_truck_mut(), false);
-            self.on_facility_engine_changed(ctx);
-            self.refresh(ctx, true);
-            ctx.say("Engine off.");
-            return;
-        }
-        if !set_engine_running(ctx, self.facility_truck_mut(), true) {
-            ctx.audio.play("ui/error");
-            ctx.say("The engine will not start.");
-            return;
-        }
-        self.on_facility_engine_changed(ctx);
-        self.refresh(ctx, true);
-        let psi = self.facility_truck().air_pressure_psi();
-        ctx.say(&format!(
-            "Engine running. Air pressure {} psi.",
-            fmt_f(psi, 0)
-        ));
     }
 }
 
@@ -378,6 +304,8 @@ pub struct PickupOptions {
     pub speed_control_target_mph: Option<f64>,
     pub announce_speed_control_status: bool,
     pub trailer_refused: bool,
+    /// The drive's "Pulling into" line just named the facility.
+    pub pulled_in: bool,
 }
 
 pub struct PickupFacilityState {
@@ -395,12 +323,17 @@ pub struct PickupFacilityState {
     /// not a running total the driver has to carry.
     idle_gallons: f64,
     just_loaded: bool,
+    /// Until the first announcement: the pull-in line already named the
+    /// facility, so the menu opens on its first row.
+    pulled_in: bool,
     pub announce_speed_control_status: bool,
     pub truck: TruckState,
     pub speed_control_armed: bool,
     pub speed_control_target_mph: Option<f64>,
     /// Set by a team row just before departing; the plain row clears it.
     pub(crate) team_departure: Option<TeamMode>,
+    /// This screen's hold on the dock bed, while it is the holder's.
+    ambience: Option<BedClaim>,
 }
 
 impl PickupFacilityState {
@@ -435,11 +368,13 @@ impl PickupFacilityState {
             offer_refusal: false,
             idle_gallons: 0.0,
             just_loaded: false,
+            pulled_in: opts.pulled_in,
             announce_speed_control_status: opts.announce_speed_control_status,
             truck,
             speed_control_armed: opts.speed_control_armed,
             speed_control_target_mph: opts.speed_control_target_mph,
             team_departure: None,
+            ambience: None,
         }
     }
 
@@ -463,6 +398,7 @@ impl PickupFacilityState {
                 speed_control_target_mph: target,
                 announce_speed_control_status: true,
                 trailer_refused: flag("trailer_refused"),
+                pulled_in: false,
             },
         ))
     }
@@ -494,7 +430,7 @@ impl PickupFacilityState {
             Some(mph) => ctx.settings.speed_text(mph),
             None => "the posted limit when the open road begins".to_string(),
         };
-        format!(" Speed control paused, target {target}.")
+        format!(" Cruise paused, set {target}.")
     }
 
     /// The pre-trip on the trailer, done on purpose rather than to you.
@@ -549,7 +485,7 @@ impl PickupFacilityState {
         ctx.audio.play("ui/warning");
         let name = crate::states::city::py_capitalize(&trailer.spoken_name());
         ctx.say(&format!(
-            "{name}: {defect}, {}. Take it and the write-up is yours at the first scale. \
+            "{name}: {defect}, {}. Take it, and an inspector can write you up for it at the first weigh station. \
              Refuse for a swap, about {} minutes.{}",
             trailer.condition_text(),
             fmt_f(TRAILER_SWAP_MIN, 0),
@@ -575,7 +511,7 @@ impl PickupFacilityState {
             return String::new();
         };
         let behaviour = if liquid.baffled {
-            "The baffles settle it in a couple of cycles, but it still arrives after you do."
+            "The baffles calm the surge after a couple of swings, but it still pushes a moment after you brake."
         } else {
             "Smooth bore, nothing in there slows it down."
         };
@@ -588,7 +524,7 @@ impl PickupFacilityState {
 
     pub fn refuse_trailer(&mut self, ctx: &mut GameContext) {
         let facility = self.facility();
-        {
+        let (start, end) = {
             let p = profile_mut(ctx);
             let start = p.game_hours;
             p.game_hours += TRAILER_SWAP_MIN / 60.0;
@@ -596,7 +532,9 @@ impl PickupFacilityState {
             p.duty_log
                 .record("on_duty_not_driving", start, end, &facility, "trailer swap");
             p.hos.on_duty(TRAILER_SWAP_MIN);
-        }
+            (start, end)
+        };
+        crate::states::city::city_on_duty_fatigue(ctx, start, end);
         self.charge_facility_idle(TRAILER_SWAP_MIN);
         self.trailer_refused = true;
         self.offer_refusal = false;
@@ -649,7 +587,7 @@ impl PickupFacilityState {
 
     pub fn check_in(&mut self, ctx: &mut GameContext) {
         let facility = self.facility();
-        {
+        let (start, end) = {
             let p = profile_mut(ctx);
             let start = p.game_hours;
             p.game_hours += PICKUP_CHECK_IN_MIN / 60.0;
@@ -662,7 +600,9 @@ impl PickupFacilityState {
                 "shipper check-in",
             );
             p.hos.on_duty(PICKUP_CHECK_IN_MIN);
-        }
+            (start, end)
+        };
+        crate::states::city::city_on_duty_fatigue(ctx, start, end);
         self.charge_facility_idle(PICKUP_CHECK_IN_MIN);
         // A northbound trailer at a border transfer yard waits on its
         // paperwork before it is released: on duty, not driving.
@@ -681,6 +621,7 @@ impl PickupFacilityState {
                 "waiting on trailer paperwork",
             );
             p.hos.on_duty(plan.paperwork_minutes);
+            crate::states::city::city_on_duty_fatigue(ctx, start, end);
             self.charge_facility_idle(plan.paperwork_minutes);
             line.map(|l| format!(" {l}")).unwrap_or_default()
         } else {
@@ -743,27 +684,40 @@ impl PickupFacilityState {
         let (title, message, status) = if plan.is_drop_hook() {
             (
                 "Hooking the loaded trailer",
-                format!(
-                    "Dropping your empty at {facility} and hooking {}, loaded with {} tons \
-                     of {}.{}",
-                    plan.trailer
-                        .as_ref()
-                        .map(|t| t.spoken_name())
-                        .unwrap_or_default(),
-                    fmt_f(self.job.weight_tons, 0),
-                    self.job.spoken_cargo_label(),
-                    self.doubles_clause()
-                ),
+                // The doubles time was said at check-in and stays on the
+                // screen; the hook-up does not say it again.
+                if ctx.settings.imperial() {
+                    format!(
+                        "Dropping your empty at {facility} and hooking {}, loaded with {} tons \
+                         of {}.",
+                        plan.trailer
+                            .as_ref()
+                            .map(|t| t.spoken_name())
+                            .unwrap_or_default(),
+                        fmt_f(self.job.weight_tons, 0),
+                        self.job.spoken_cargo_label(),
+                    )
+                } else {
+                    format!(
+                        "Dropping your empty at {facility} and hooking {}, loaded with {} \
+                         of {}.",
+                        plan.trailer
+                            .as_ref()
+                            .map(|t| t.spoken_name())
+                            .unwrap_or_default(),
+                        ctx.settings.tons_text(self.job.weight_tons),
+                        self.job.spoken_cargo_label(),
+                    )
+                },
                 "Dropping and hooking.",
             )
         } else {
             (
                 "Loading cargo",
                 format!(
-                    "Loading {} tons of {} at {facility}.{}",
-                    fmt_f(self.job.weight_tons, 0),
+                    "Loading {} of {} at {facility}.",
+                    ctx.settings.tons_text(self.job.weight_tons),
                     self.job.spoken_cargo_label(),
-                    self.doubles_clause()
                 ),
                 "Loading cargo.",
             )
@@ -791,7 +745,7 @@ impl PickupFacilityState {
     fn finish_load(&mut self, ctx: &mut GameContext) {
         let plan = self.pickup_plan(ctx);
         let facility = self.facility();
-        {
+        let (start, end) = {
             let p = profile_mut(ctx);
             let start = p.game_hours;
             p.game_hours += plan.minutes / 60.0;
@@ -806,7 +760,9 @@ impl PickupFacilityState {
             p.duty_log
                 .record("on_duty_not_driving", start, end, &facility, activity);
             p.hos.on_duty(plan.minutes);
-        }
+            (start, end)
+        };
+        crate::states::city::city_on_duty_fatigue(ctx, start, end);
         self.charge_facility_idle(plan.minutes);
         self.loaded = true;
         self.just_loaded = true;
@@ -823,10 +779,51 @@ impl PickupFacilityState {
         }
     }
 
+    fn start_ferry_leg(&mut self, ctx: &mut GameContext, route: Route, lead: String) {
+        start_loaded_drive(
+            ctx,
+            self.job.clone(),
+            route,
+            LoadedDriveOptions {
+                air_brake: Some(self.truck.air_brake_snapshot()),
+                engine_on: self.truck.engine_on,
+                speed_control_armed: self.speed_control_armed,
+                speed_control_target_mph: self.speed_control_target_mph,
+                trailer_refused: self.trailer_refused,
+                lead,
+                team: self.team_departure,
+            },
+        );
+    }
+
     pub fn depart_for_destination(&mut self, ctx: &mut GameContext) {
         if !self.loaded {
             ctx.say("Load the cargo before departing.");
             return;
+        }
+        // A load that rides the ferry drives to the departure terminal
+        // first; the receiver waits in the booking until the crossing.
+        if self.job.ferry_ahead() {
+            if let Some(data) = ff_core::data::ferries::ferries() {
+                self.job = self.job.to_port_leg(ctx.world, data);
+            }
+            let world = ctx.world;
+            if world.resolve_city_key(&self.job.origin)
+                == world.resolve_city_key(&self.job.destination)
+            {
+                // The shipper is in the port town: the street to the
+                // terminal is the whole drive.
+                if let Ok(route) = world.facility_approach_route_with(
+                    &self.job.origin,
+                    &self.job.origin_location,
+                    false,
+                ) {
+                    let lead = crate::states::city::ferry::ferry_route_lead(ctx, &self.job)
+                        .unwrap_or_default();
+                    self.start_ferry_leg(ctx, route, lead);
+                    return;
+                }
+            }
         }
         let load = self.job.crossing_load();
         let open = ctx
@@ -981,6 +978,15 @@ impl PickupFacilityState {
             // is an owner-operator freedom.
             let construction = dispatch_route_line(&routes, &routing, ctx.world, &ctx.settings);
             let route = routes[routing.pick()].clone();
+            // The board posted the first lane; construction or weather can
+            // send the truck a longer one, and the carrier pays the miles
+            // it sends.
+            let rerated = routing.pick() != 0 && {
+                let extra_drive_h = route_drive_hours(Some(&route), 0.0, Some(ctx.world))
+                    - route_drive_hours(routes.first(), 0.0, Some(ctx.world));
+                self.job
+                    .rerate_for_dispatched_miles(route.miles(), extra_drive_h)
+            };
             let mut lead = String::new();
             if let Some(note) = reroute_note.as_deref() {
                 lead.push_str(note);
@@ -990,10 +996,22 @@ impl PickupFacilityState {
                 lead.push_str(&construction);
                 lead.push(' ');
             }
-            lead.push_str(&format!(
-                "Dispatch routed you to {}. ",
-                self.job.destination_facility_text()
-            ));
+            // The city only: the At the wheel line right after names the
+            // facility (owner, 2026-11-04: only the essentials).
+            match crate::states::city::ferry::ferry_route_lead(ctx, &self.job) {
+                Some(line) => lead.push_str(&line),
+                None => lead.push_str(&format!(
+                    "Dispatch routed you to {}. ",
+                    self.job.spoken_destination()
+                )),
+            }
+            if rerated {
+                lead.push_str(&format!(
+                    "The load now pays for {}, {} dollars. ",
+                    ctx.settings.distance_text(self.job.credited_mi(), false),
+                    fmt_grouped(self.job.pay, 0)
+                ));
+            }
             start_loaded_drive(
                 ctx,
                 self.job.clone(),
@@ -1016,6 +1034,10 @@ impl PickupFacilityState {
         // note leads the route choice.
         if let Some(note) = reroute_note.as_deref() {
             dispatch_note = format!("{note} {dispatch_note}").trim_end().to_string();
+        }
+        // The routes run to the departure terminal; the crossing is named.
+        if let Some(line) = crate::states::city::ferry::ferry_route_lead(ctx, &self.job) {
+            dispatch_note = format!("{line}{dispatch_note}").trim_end().to_string();
         }
         let notes: Vec<String> = routing
             .order
@@ -1060,7 +1082,9 @@ impl PickupFacilityState {
 
     /// `_status`: the pickup status line.
     pub fn status(&mut self, ctx: &mut GameContext) {
-        let state = if self.loaded {
+        let state = if self.loaded && self.job.cargo.key == LIVESTOCK_CARGO_KEY {
+            "loaded"
+        } else if self.loaded {
             "loaded and sealed"
         } else if self.checked_in {
             "checked in, waiting to load"
@@ -1077,18 +1101,51 @@ impl PickupFacilityState {
         } else {
             "Engine off"
         };
-        let text = format!(
-            "Pickup {}: {state}. {} tons of {} for {}. {}. {engine}. Air {} psi, \
-             {brake}.{}",
-            self.facility(),
-            fmt_f(self.job.weight_tons, 0),
-            self.job.spoken_cargo_label(),
-            self.job.destination_facility_text(),
-            ctx.settings.speed_text(self.truck.speed_mph()),
-            fmt_f(self.truck.air_pressure_psi(), 0),
-            self.speed_control_pause_text(ctx)
-        );
-        ctx.say(&text);
+        let text = if ctx.settings.imperial() {
+            format!(
+                "Pickup {}: {state}. {} tons of {} for {}. {}. {engine}. Air {} psi, \
+                 {brake}.{}",
+                self.facility(),
+                fmt_f(self.job.weight_tons, 0),
+                self.job.spoken_cargo_label(),
+                self.job.destination_facility_text(),
+                ctx.settings.speed_text(self.truck.speed_mph()),
+                fmt_f(self.truck.air_pressure_psi(), 0),
+                self.speed_control_pause_text(ctx)
+            )
+        } else {
+            format!(
+                "Pickup {}: {state}. {} of {} for {}. {}. {engine}. Air {} psi, \
+                 {brake}.{}",
+                self.facility(),
+                ctx.settings.tons_text(self.job.weight_tons),
+                self.job.spoken_cargo_label(),
+                self.job.destination_facility_text(),
+                ctx.settings.speed_text(self.truck.speed_mph()),
+                fmt_f(self.truck.air_pressure_psi(), 0),
+                self.speed_control_pause_text(ctx)
+            )
+        };
+        // The idling bill lives here rather than on the loaded line, where
+        // it was trivia spoken over the next instruction (owner, 2026-11-04).
+        // Rounded to a tenth, so the smallest number spoken is one worth
+        // hearing rather than "0.0 gallons".
+        let idle = if round_py_n(self.idle_gallons, 1) > 0.0 {
+            if ctx.settings.imperial() {
+                format!(
+                    " Idling here burned {} gallons.",
+                    fmt_f(self.idle_gallons, 1)
+                )
+            } else {
+                format!(
+                    " Idling here burned {} liters.",
+                    fmt_f(self.idle_gallons / ctx.settings.per_volume(1.0), 1)
+                )
+            }
+        } else {
+            String::new()
+        };
+        ctx.say(&format!("{text}{idle}"));
     }
 
     fn save_and_quit(&mut self, ctx: &mut GameContext) {
@@ -1124,12 +1181,29 @@ impl PickupFacilityState {
 }
 
 impl FacilityEngine for PickupFacilityState {
-    fn facility_truck(&self) -> &TruckState {
-        &self.truck
+    fn facility_engine_on(&self, _ctx: &GameContext) -> bool {
+        self.truck.engine_on
     }
 
-    fn facility_truck_mut(&mut self) -> &mut TruckState {
-        &mut self.truck
+    fn with_facility_truck<R>(
+        &mut self,
+        ctx: &mut GameContext,
+        f: impl FnOnce(&mut GameContext, &mut TruckState) -> R,
+    ) -> R {
+        f(ctx, &mut self.truck)
+    }
+
+    fn facility_engine_item(&self, _ctx: &GameContext) -> MenuItem<Self> {
+        if self.truck.engine_on {
+            return MenuItem::new(FACILITY_ENGINE_SHUT_DOWN_ITEM, |s: &mut Self, ctx| {
+                s.toggle_facility_engine(ctx)
+            })
+            .help("No fuel burned and no idle noise while parked.");
+        }
+        MenuItem::new(FACILITY_ENGINE_START_ITEM, |s: &mut Self, ctx| {
+            s.toggle_facility_engine(ctx)
+        })
+        .help("Starts the engine. The parking brake needs 100 psi of air.")
     }
 
     fn on_facility_engine_changed(&mut self, ctx: &mut GameContext) {
@@ -1140,6 +1214,11 @@ impl FacilityEngine for PickupFacilityState {
 }
 
 impl Menu for PickupFacilityState {
+    /// A prompt to answer: Escape answers it, so touch adds no Back row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -1166,6 +1245,13 @@ impl Menu for PickupFacilityState {
         ))
     }
 
+    /// The dock is part of the job: the driver stays on the drivers list
+    /// between the deadhead and the loaded leg, with the dock's own line.
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
+        self.presence(ctx)
+            .map(crate::online_presence::OnlineReport::hauling)
+    }
+
     fn enter(&mut self, ctx: &mut GameContext) {
         let sequence =
             select_menu_music_sequence(ctx.profile.as_ref().map(|p| p as &dyn MenuMusicProfile));
@@ -1176,56 +1262,42 @@ impl Menu for PickupFacilityState {
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
-        ctx.audio
-            .set_ambient(Some(facility_ambient_key(&self.job.origin_type)));
+        self.ambience = Some(ctx.claim_ambient(facility_ambient_key(&self.job.origin_type)));
         // Loading takes a while; by departure the live answers are usually in.
         warm_route_feeds(ctx, &self.job.origin, &self.job.destination);
         let plan = self.pickup_plan(ctx);
         let facility = self.facility();
         let lead = if self.loaded {
-            let mut lead = format!("Loaded and sealed for {}.", self.job.spoken_destination());
+            let destination = self.job.spoken_destination();
+            let mut lead = self
+                .cattle_loaded_line(ctx.settings.imperial())
+                .unwrap_or_else(|| format!("Loaded and sealed for {destination}."));
             if self.just_loaded {
-                let verb = if plan.is_drop_hook() {
-                    "Dropping and hooking"
+                let minutes = fmt_f(plan.minutes, 0);
+                lead = if plan.is_drop_hook() {
+                    format!("Hooked for {destination} in {minutes} minutes.")
                 } else {
-                    "Loading"
+                    format!("Loaded for {destination} in {minutes} minutes.")
                 };
-                lead.push_str(&format!(" {verb} took {} minutes.", fmt_f(plan.minutes, 0)));
-                if plan.detention_minutes > 0.0 {
+                // A company driver's detention goes to the carrier, so only
+                // an owner-operator hears what it pays.
+                if plan.detention_minutes > 0.0 && is_owner_operator(&profile(ctx).business_status)
+                {
                     let dollars = fmt_grouped(plan.detention_pay(), 0);
-                    let wait = fmt_f(plan.detention_minutes, 0);
-                    if is_owner_operator(&profile(ctx).business_status) {
-                        lead.push_str(&format!(
-                            " {wait} minutes past the free time, {dollars} dollars detention \
-                             owed to you at settlement."
-                        ));
-                    } else {
-                        lead.push_str(&format!(
-                            " {wait} minutes past the free time, {dollars} dollars detention \
-                             owed to the carrier."
-                        ));
+                    lead.push_str(&format!(" Detention pay {dollars} dollars at settlement."));
+                }
+                // The trailer was named at check-in; a sound one is not
+                // news, so only its condition when it is worn or defective.
+                if let Some(trailer) = plan.trailer.as_ref() {
+                    let condition = trailer.condition_text();
+                    let defect = trailer.defect();
+                    if condition != "in good shape" || defect.is_some() {
+                        lead.push_str(&format!(" The trailer is {condition}."));
+                    }
+                    if let Some(defect) = defect {
+                        lead.push_str(&format!(" Walking around it you find a {defect}."));
                     }
                 }
-                if let Some(trailer) = plan.trailer.as_ref() {
-                    lead.push_str(&format!(" {}", trailer.describe()));
-                }
-                // Rounded to a tenth, so the smallest number that can be
-                // spoken is one worth hearing rather than "0.0 gallons".
-                // Off now means every idle gallon came before the shutdown;
-                // a bare "burned idling" after the load read as the engine
-                // having run through it (tester report, 2026-09-28).
-                if round_py_n(self.idle_gallons, 1) > 0.0 {
-                    let when = if self.truck.engine_on {
-                        ""
-                    } else {
-                        " before you shut down"
-                    };
-                    lead.push_str(&format!(
-                        " {} gallons burned idling{when}.",
-                        fmt_f(self.idle_gallons, 1)
-                    ));
-                }
-                self.idle_gallons = 0.0;
                 self.just_loaded = false;
             }
             lead
@@ -1241,6 +1313,9 @@ impl Menu for PickupFacilityState {
             } else {
                 format!("Checked in at {facility}. Dock assigned.")
             }
+        } else if self.pulled_in {
+            // "Pulling into X." was the line just before (owner, 2026-11-04).
+            String::new()
         } else {
             format!("Arrived at {facility}.")
         };
@@ -1250,16 +1325,20 @@ impl Menu for PickupFacilityState {
             String::new()
         };
         self.announce_speed_control_status = false;
+        self.pulled_in = false;
         let intro = self
             .team_intro(ctx)
             .map(|intro| format!(" {intro}"))
             .unwrap_or_default();
         let current = self.current_text(ctx);
-        ctx.say(&format!("{lead}{speed_control}{intro} {current}"));
+        let text = format!("{lead}{speed_control}{intro} {current}");
+        ctx.say(text.trim_start());
     }
 
     fn exit(&mut self, ctx: &mut GameContext) {
-        ctx.audio.set_ambient(None);
+        if let Some(claim) = self.ambience.take() {
+            ctx.release_ambient(claim);
+        }
         // Save and quit, or cancel: the idle must not follow the driver to
         // the title or the terminal. A departing drive brings its own back.
         ctx.audio.engine_stop_with(false);
@@ -1293,6 +1372,7 @@ impl Menu for PickupFacilityState {
             .help("Gets the dock assignment.")
         };
         let mut items = vec![primary];
+        items.extend(self.evening_load_row(ctx));
         items.extend(self.team_departure_rows(ctx));
         if self.loaded && plan.trailer.is_some() {
             items.push(
@@ -1311,13 +1391,13 @@ impl Menu for PickupFacilityState {
                     s.refuse_trailer(ctx)
                 })
                 .help(format!(
-                    "The yard brings a sound one. About {} minutes, and the write-up stays \
-                     with them.",
+                    "The yard brings a sound one. About {} minutes, and the yard keeps the \
+                     problem.",
                     fmt_f(TRAILER_SWAP_MIN, 0)
                 )),
             );
         }
-        items.push(self.facility_engine_item());
+        items.push(self.facility_engine_item(ctx));
         items.push(
             MenuItem::new("Pickup status", |s: &mut Self, ctx| s.status(ctx))
                 .help("Facility, cargo, destination, and next step."),
@@ -1354,8 +1434,8 @@ impl Menu for PickupFacilityState {
             self.menu.title.clone(),
             format!("Facility: {}", self.facility()),
             format!(
-                "Cargo: {} tons of {}",
-                fmt_f(self.job.weight_tons, 0),
+                "Cargo: {} of {}",
+                ctx.settings.tons_text(self.job.weight_tons),
                 self.job.spoken_cargo_label()
             ),
             format!("Destination: {}", self.job.spoken_destination()),
@@ -1397,9 +1477,7 @@ impl Menu for PickupFacilityState {
                 Some(mph) => ctx.settings.speed_text(mph),
                 None => "posted limit when the open road begins".to_string(),
             };
-            lines.push(format!(
-                "Speed control: paused   Open-road target: {target}"
-            ));
+            lines.push(format!("Cruise: paused   Cruise speed: {target}"));
         }
         lines.push(String::new());
         for (i, item) in self.menu.items.iter().enumerate() {
@@ -1466,8 +1544,12 @@ impl RouteSelectState {
         if let Some(provider) = ctx.real_weather_provider() {
             for route in &routes {
                 for name in &route.cities {
-                    if let Some(city) = world.cities.get(name) {
-                        provider.request(&city.key, city.lat, city.lon);
+                    // The city's country picks the live service.
+                    let Some(city) = world.cities.get(name) else {
+                        continue;
+                    };
+                    if let Some(service) = WeatherService::for_country(&city.country) {
+                        provider.request_from(service, &city.key, city.lat, city.lon);
                     }
                 }
             }
@@ -1550,7 +1632,7 @@ impl RouteSelectState {
                 };
                 let kind = adjust_for_calendar(
                     kind,
-                    Some(observed.unwrap_or_else(|| temperature_c(&city.region, hours))),
+                    Some(observed.unwrap_or_else(|| temperature_c(city.climate(), hours))),
                     Some(hours),
                 );
                 parts.push(format!("{spoken_city}: {}", kind.value()));
@@ -1657,7 +1739,11 @@ impl Menu for RouteSelectState {
             }
             items.push(
                 MenuItem::new(label, move |s: &mut Self, ctx| s.start(ctx, i))
-                    .help(format!("Via {}. W for weather.", vias.join(", "))),
+                    .help(format!("Via {}. W for weather.", vias.join(", ")))
+                    .touch_help(format!(
+                        "Via {}. Tap with three fingers for weather.",
+                        vias.join(", ")
+                    )),
             );
         }
         let back_label = self.opts.back_label.clone();
@@ -1669,13 +1755,14 @@ impl Menu for RouteSelectState {
 
     fn handle_event(&mut self, ctx: &mut GameContext, event: &InputEvent) {
         if let Some((key, _, _)) = event.key_down() {
-            if key == Key::W && self.menu.index < self.routes.len() {
+            // Tab as well, so a three-finger tap reaches the forecast.
+            if matches!(key, Key::W | Key::Tab) && self.menu.index < self.routes.len() {
                 let index = self.menu.index;
                 self.speak_forecast(ctx, index);
                 return;
             }
         }
-        base_menu_handle_event(self, ctx, event);
+        default_handle_event(self, ctx, event);
     }
 }
 

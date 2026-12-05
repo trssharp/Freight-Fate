@@ -12,6 +12,9 @@ use super::{
     LaneSegment, RouteCheckpoint, RoutePoint, RouteRestriction, SpeedLimitSample, StateCrossing,
     StateMileage, Stop, StreetControl, StreetLimit, TollEvent, TrafficVolumeSample, TunnelData,
 };
+use crate::data::bridges::Bridges;
+use crate::data::counties::CountyRun;
+use crate::data::pavement::Pavement;
 use crate::data::world::World;
 use crate::data::world_corridor::build_leg_corridor;
 use crate::data::world_parsing::FlaggedLimit;
@@ -50,6 +53,11 @@ pub struct CorridorDetail {
     pub lane_segments: Vec<LaneSegment>,
     pub tunnel: Option<TunnelData>,
     pub billboard_bans: Vec<BillboardBan>,
+    pub counties: Vec<CountyRun>,
+    /// Surface and structures from HPMS, when the leg has a reading.
+    pub pavement: Option<Pavement>,
+    /// The named bridges the leg drives over (`corridor.bridges`).
+    pub bridges: Bridges,
 }
 
 /// The raw corridor JSON plus its parse context, held by a lazy leg until the
@@ -410,6 +418,23 @@ impl Leg {
         &self.corridor().billboard_bans
     }
 
+    pub fn counties(&self) -> &[CountyRun] {
+        &self.corridor().counties
+    }
+
+    /// What the road is made of and where it leaves the ground; resolve a
+    /// spot by direction with [`Pavement::surface_at`] and
+    /// [`Pavement::structures_for`]. `None` where HPMS reads nothing.
+    pub fn pavement(&self) -> Option<&Pavement> {
+        self.corridor().pavement.as_ref()
+    }
+
+    /// The named bridges on the leg; resolve by direction with
+    /// [`Bridges::for_direction`].
+    pub fn bridges(&self) -> &Bridges {
+        &self.corridor().bridges
+    }
+
     pub fn restrictions(&self) -> &[RouteRestriction] {
         &self.corridor().restrictions
     }
@@ -611,10 +636,19 @@ impl Route {
             .collect()
     }
 
+    /// The tolls this route is charged, in leg order: a booth that collects
+    /// one way only counts on the legs driven that way, as the drive bills
+    /// it, so the quote before a trip matches what the trip charges.
     pub fn toll_events(&self) -> Vec<&TollEvent> {
         self.legs
             .iter()
-            .flat_map(|leg| leg.toll_events().iter())
+            .enumerate()
+            .flat_map(|(index, leg)| {
+                let forward = self.cities.get(index).is_none_or(|city| city == &leg.a);
+                leg.toll_events()
+                    .iter()
+                    .filter(move |toll| toll.applies_to_direction(forward))
+            })
             .collect()
     }
 

@@ -16,6 +16,16 @@ use super::{
 };
 
 impl Trip {
+    /// Whether `stop` is a weigh station staffed on this trip: its post is a
+    /// fixed scale rather than a closed apron.
+    pub fn scale_open(&self, stop: &RoadStop) -> bool {
+        let key = stop.key();
+        self.posts
+            .iter()
+            .find(|post| post.anchor == key)
+            .is_some_and(|post| post.kind == KIND_FIXED_SCALE)
+    }
+
     /// Jump to a saved point without re-announcing what is behind it.
     pub fn restore(&mut self, position_mi: f64, game_minutes: f64) {
         self.position_mi = position_mi.clamp(0.0, self.total_miles().max(0.0));
@@ -47,6 +57,8 @@ impl Trip {
             }
         }
         self.latch_passed_roadside();
+        self.settle_bridge();
+        self.settle_rivers();
         for (i, (start, leg)) in self
             .leg_starts
             .iter()
@@ -150,6 +162,7 @@ impl Trip {
     /// Advance the trip by real seconds; returns events for the UI layer.
     pub fn update(&mut self, dt: f64) -> Vec<TripEvent> {
         self.events = Vec::new();
+        self.last_frame_game_min = 0.0;
         if self.finished {
             return self.events.clone();
         }
@@ -183,9 +196,14 @@ impl Trip {
         self.sitting_s += dt;
         let scale = self.effective_time_scale();
         let game_min = dt * scale / 60.0;
+        self.last_frame_game_min = game_min;
         self.game_minutes += game_min;
         let region = self.region_at(self.position_mi);
         self.weather.set_region(&region);
+        let service = self.live_weather_service(self.position_mi);
+        self.weather.set_live_service(service);
+        let climate = self.climate_at(self.position_mi);
+        self.weather.set_climate(&climate);
         if let Some((weather_key, lat, lon)) = self.weather_location() {
             let previous_weather_key = self.weather.city.clone();
             let location_changed = previous_weather_key.as_deref() != Some(weather_key.as_str());
@@ -241,9 +259,9 @@ impl Trip {
                         "last_known" => {
                             let notice = self.weather.last_known_notice();
                             if notice.is_empty() {
-                                "Last-known conditions in use.".to_string()
+                                "Using the last known conditions.".to_string()
                             } else {
-                                format!("{notice}. Last-known conditions in use.")
+                                format!("{notice}. Using the last known conditions.")
                             }
                         }
                         _ => "Live weather unavailable.".to_string(),
@@ -276,8 +294,7 @@ impl Trip {
         self.truck.grip = effects.grip;
         self.truck.water_mm = effects.water_mm;
         self.truck.surface = effects.surface.to_string();
-        self.truck.chain_control_road =
-            self.chain_law_area_at(self.position_mi).is_some() && self.chain_law_level() > 0;
+        self.refresh_chain_control();
         self.truck.drag_mult = effects.drag_mult;
         self.truck.grade = match self.ramp_grade {
             Some(grade) if self.on_ramp => grade,
@@ -290,6 +307,8 @@ impl Trip {
         if self.on_ramp {
             // Off the highway on the exit ramp: hand this movement to the
             // ramp and pause highway events until the truck rejoins the road.
+            // The water's hold still runs down on real time.
+            self.check_rivers(dt);
             return self.events.clone();
         }
         // A crossing is judged where its leg starts, before any part of the
@@ -361,6 +380,8 @@ impl Trip {
         self.check_lane_changes();
         self.check_stops();
         self.check_roadside_callouts();
+        self.check_bridges();
+        self.check_rivers(dt);
         self.check_tolls();
         self.check_cities();
         self.check_timezone();
@@ -488,8 +509,16 @@ impl Trip {
                 let stop = self.stops[i].clone();
                 let typed = self.name_facility(&stop.name, &stop.spoken_name());
                 let distance = self.ahead_text(ahead);
-                let parking_normal = stop.parking_text();
                 let planned = self.is_planned(&stop);
+                let scale = stop.stop_type == "weigh_station";
+                let open = scale.then(|| self.scale_open(&stop));
+                // A scale's sign says open or closed; parking is not why a
+                // truck takes that exit, and a closed one needs no key.
+                let parking_normal = if scale {
+                    String::new()
+                } else {
+                    stop.parking_text()
+                };
                 let message = stop_callout(&StopCalloutParts {
                     planned_prefix: self.planned_prefix(&stop),
                     typed_name: &typed,
@@ -497,14 +526,14 @@ impl Trip {
                     exit_label: &stop.exit_label,
                     distance: &distance,
                     parking_normal: &parking_normal,
-                    parking_certainty: &stop.parking,
-                    exit_hint: if self.scales_signal_themselves && stop.stop_type == "weigh_station"
-                    {
+                    parking_certainty: if scale { "likely" } else { &stop.parking },
+                    exit_hint: if scale && (self.scales_signal_themselves || open == Some(false)) {
                         ""
                     } else {
                         &self.exit_hint
                     },
                     fuel: stop.fuel_callout(),
+                    open,
                 });
                 // The plan flag rides the event so the driving layer can rank
                 // the stop the player chose above ambient roadside chatter.
@@ -636,13 +665,15 @@ impl Trip {
                         None => String::new(),
                     };
                     let message = format!(
-                        "Traffic slowing ahead in {}; {}{speed}.",
+                        "Traffic slowing in {}, {}{speed}.",
                         self.ahead_text(ahead),
                         cue.text
                     );
+                    // The traffic slowing earcon carries the cue on the
+                    // quiet rungs (owner, 2026-11-12).
                     self.emit(
                         TripEventKind::GpsCue,
-                        SpokenMessage::new(message),
+                        terse_silent(message),
                         TripEventData {
                             cue: Some(cue.clone()),
                             ..Default::default()
@@ -696,7 +727,13 @@ impl Trip {
             } else {
                 2.0
             };
-            let in_advance_window = NAV_LEAD_MIN_MI < ahead && ahead <= lookahead;
+            // A street that only changes name ahead ("Continue onto Columbus
+            // Road") has nothing to prepare for, so it gets the one call at
+            // the join, which carries the distance on it. The lead said the
+            // same street a few seconds earlier (Cleveland agent drive,
+            // 2026-10-25).
+            let straight_on = cue.kind == "local_turn" && cue.direction == "ahead";
+            let in_advance_window = !straight_on && NAV_LEAD_MIN_MI < ahead && ahead <= lookahead;
             let in_near_window = (-0.1..=0.1).contains(&ahead);
             if !in_advance_window && !in_near_window {
                 continue;
@@ -755,7 +792,7 @@ impl Trip {
         let text = match pressure.kind.as_str() {
             "exit" => format!("Exit traffic, {distance}. Hold {side}, {speed}."),
             // No target speed: the taper's posted limit is spoken separately.
-            "construction_merge" => format!("Taper squeezing, {distance}. Merge {side}."),
+            "construction_merge" => format!("Lane ending, {distance}. Merge {side}."),
             "route_merge" => format!("Merging traffic, {distance}. Keep {side}."),
             _ => format!("Traffic pack, {distance}. {speed}."),
         };
@@ -782,6 +819,15 @@ impl Trip {
                     continue;
                 }
                 self.announced_traffic_pressures.insert(key);
+                // Merging traffic at a split the route keeps right through
+                // says what the keep-right call already says.
+                if pressure.kind == "route_merge"
+                    && self.navigation_cues.iter().any(|cue| {
+                        cue.kind == "maneuver" && (cue.at_mi - pressure.start_mi).abs() <= 2.0
+                    })
+                {
+                    continue;
+                }
                 let message = self.traffic_pressure_message(&pressure, ahead);
                 self.emit(
                     TripEventKind::GpsCue,
@@ -825,6 +871,11 @@ impl Trip {
             if self.posts[i].kind == KIND_FIXED_SCALE || self.posts[i].kind == KIND_SCALE_APRON {
                 continue; // the scale has its own approach cue; the CB stays out of it
             }
+            if self.posts[i].tableau {
+                // Busy with somebody else: no risk to this truck, and a call
+                // about it read as the player's own stop (owner, 2026-11-05).
+                continue;
+            }
             let post = self.posts[i].clone();
             let urgency = self.cb_urgency(&post);
             candidates.push((ahead, i, urgency));
@@ -844,16 +895,8 @@ impl Trip {
             return;
         }
         let post = self.posts[i].clone();
-        if post.tableau && (self.pull_over_active || post.declined) {
-            // The tableau line waits its turn; dropped, not spoken later.
-            return;
-        }
         self.cb_calls_made += 1;
-        let message = if post.tableau {
-            self.cb_tableau_message(&post, ahead)
-        } else {
-            self.cb_patrol_message(&post, ahead)
-        };
+        let message = self.cb_patrol_message(&post, ahead);
         self.emit(
             TripEventKind::GpsCue,
             SpokenMessage::new(message),
@@ -909,7 +952,7 @@ impl Trip {
                     TripEventData {
                         key: Some(key),
                         context: Some("weigh_station".to_string()),
-                        evidence: Some(vec!["HOS/ELD violation".to_string()]),
+                        evidence: Some(vec!["hours-of-service violation".to_string()]),
                         ..Default::default()
                     },
                 );
@@ -1017,7 +1060,7 @@ impl Trip {
                 TripEventData {
                     key: Some(key),
                     context: Some(context.to_string()),
-                    evidence: Some(vec!["HOS/ELD violation".to_string()]),
+                    evidence: Some(vec!["hours-of-service violation".to_string()]),
                     ..Default::default()
                 },
             );

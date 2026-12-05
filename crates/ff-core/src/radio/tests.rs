@@ -7,9 +7,10 @@
 //! crate's; `test_radio_streaming.py` is entirely the BASS backend and has
 //! no pure half.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::landing::Landing;
 use super::playlists::py_path_string;
 use super::*;
 
@@ -155,7 +156,7 @@ fn test_radio_defaults_to_full_dial_on_builtin_station() {
         .iter()
         .any(|s| s.source_type == "afn"));
     let status = radio.status_text();
-    assert!(status.contains("streamer-safe off"));
+    assert!(status.contains("Streamer-safe off"));
     assert!(status.contains("always available"));
 }
 
@@ -310,8 +311,9 @@ fn test_ff_music_stations_share_the_ff_dial_group() {
     // 19 since 2026-10-06: Channel 3000 (87.7) joined the Freight Fate
     // stations. Its "playlist" names its own schedule rather than a music
     // pool, but it is ours, plays no stream, and leaves the dial with the
-    // others in Synthesized music mode.
-    assert_eq!(playlist_backed.len(), 19);
+    // others in Synthesized music mode. 20 since 2026-11-30: The Sticky
+    // 89.9, which leaves the dial when its optional pack is not installed.
+    assert_eq!(playlist_backed.len(), 20);
     assert!(playlist_backed.iter().all(|s| dial_group(s) == 1));
     assert!(playlist_backed.iter().all(|s| s.always_available));
 }
@@ -398,7 +400,7 @@ fn test_dead_stream_with_empty_band_still_reaches_the_fallback() {
     let mut backend = RecordingBackend::failing(&afn_refs);
 
     // Every AFN stream is dead: repeated failures burn through the band and
-    // the last handover lands on the safe fallback station.
+    // the last handover, with The Eagle dead too, lands on the Roadhouse.
     let mut action = radio.play(Some(&mut backend), "");
     for _ in 0..afn_ids.len() {
         if action.station.source_type != "afn" {
@@ -407,8 +409,8 @@ fn test_dead_stream_with_empty_band_still_reaches_the_fallback() {
         action = radio.play(Some(&mut backend), "");
     }
 
-    assert_eq!(action.station.id, SAFE_FALLBACK_STATION_ID);
-    assert_eq!(radio.station_id, SAFE_FALLBACK_STATION_ID);
+    assert_eq!(action.station.id, SAFE_ROUTE_PLAYLIST);
+    assert_eq!(radio.station_id, SAFE_ROUTE_PLAYLIST);
 }
 
 #[test]
@@ -423,7 +425,7 @@ fn test_spoken_status_includes_signal_source_safety_and_volume() {
     assert!(text.contains("KEXP"));
     assert!(text.contains("strong signal"));
     assert!(text.contains("Volume 35 percent"));
-    assert!(text.contains("streamer-safe off"));
+    assert!(text.contains("Streamer-safe off"));
     assert!(text.contains("Source:"));
 }
 
@@ -1066,6 +1068,23 @@ fn test_favorite_pulls_a_web_station_ahead_of_terrestrial() {
 }
 
 #[test]
+fn test_favoriting_station_keeps_the_current_dial_order() {
+    let mut all = vec![
+        web_fixture("web-a", "Alpha Web", "https://example.test/a"),
+        web_fixture("web-b", "Beta Web", "https://example.test/b"),
+    ];
+    all.extend(catalog());
+    let mut radio = RadioState::new(all)
+        .with_enabled(true)
+        .with_position(Some(DALLAS));
+    radio.select_station("web-a", None);
+    assert_eq!(radio.current_station().id, "web-a");
+    assert_eq!(radio.toggle_favorite(), "Saved Alpha Web to favorites.");
+    radio.tune(1, None);
+    assert_eq!(radio.current_station().id, "web-b");
+}
+
+#[test]
 fn test_category_jump_lands_on_favorites() {
     let mut radio = dallas_radio();
     let web = radio
@@ -1253,26 +1272,32 @@ fn test_the_safety_fallback_cannot_be_favorited() {
     assert!(radio.favorite_ids.is_empty());
 }
 
-/// Losing a station lands on the Eagle, not on silence (owner, 2026-08-31);
-/// streamer-safe mode still lands on the silent satellite, whose guarantee
-/// is exactly that nothing licensable plays.
+/// Losing a station lands on the strongest terrestrial station in range, The Eagle
+/// where there is none, and never on silence (owner, 2026-08-31 and
+/// 2026-11-30); streamer-safe mode lands on the Roadhouse.
 #[test]
-fn test_fallback_is_the_eagle_unless_streamer_safe() {
+fn test_fallback_is_terrestrial_then_the_eagle_unless_streamer_safe() {
     let mut radio = dallas_radio();
+    let landing = radio.fallback_station();
+    assert_eq!(dial_group(&landing), TERRESTRIAL_GROUP, "{}", landing.id);
+    radio.update_position(None, None);
     assert_eq!(radio.fallback_station().id, AUDIBLE_FALLBACK_STATION_ID);
 
     radio.streamer_safe = true;
-    assert_eq!(radio.fallback_station().id, SAFE_FALLBACK_STATION_ID);
+    assert_eq!(radio.fallback_station().id, SAFE_ROUTE_PLAYLIST);
 }
 
 /// An Eagle that failed to open must not be re-tuned forever: once struck
-/// unplayable, the fallback moves on to the silent satellite.
+/// unplayable, the fallback moves on to the Roadhouse, and with the
+/// Roadhouse gone too, to the silent satellite.
 #[test]
 fn test_fallback_skips_an_unplayable_eagle() {
-    let mut radio = dallas_radio();
+    let mut radio = RadioState::new(catalog());
     radio
         .unplayable_ids
         .insert(AUDIBLE_FALLBACK_STATION_ID.to_string());
+    assert_eq!(radio.fallback_station().id, SAFE_ROUTE_PLAYLIST);
+    radio.unplayable_ids.insert(SAFE_ROUTE_PLAYLIST.to_string());
     assert_eq!(radio.fallback_station().id, SAFE_FALLBACK_STATION_ID);
 }
 
@@ -1438,6 +1463,67 @@ fn test_directory_stations_sit_at_their_licensed_transmitter() {
     // And the real data spreads across the bands rather than piling on one.
     let ranges: HashSet<u64> = fcc_placed.iter().map(|s| s.range_miles.to_bits()).collect();
     assert!(ranges.len() >= 4);
+}
+
+/// The November 27 build placed 574 Canadian stations.
+const CANADIAN_STATION_FLOOR: usize = 565;
+
+/// The Canadian half of the imported tier (`radio_imported_canada.json`).
+fn canadian() -> Vec<RadioStation> {
+    imported()
+        .into_iter()
+        .filter(|s| s.id.starts_with("rb-ised-"))
+        .collect()
+}
+
+#[test]
+fn test_canadian_stations_sit_at_their_licensed_transmitter() {
+    // A floor a little under the November 27 build, so a rebuild that
+    // quietly loses most of the country fails here.
+    let canadian = canadian();
+    assert!(
+        canadian.len() >= CANADIAN_STATION_FLOOR,
+        "{}",
+        canadian.len()
+    );
+    for s in &canadian {
+        let (lat, lon) = (s.lat.unwrap(), s.lon.unwrap());
+        assert!((41.6..=70.0).contains(&lat), "{} at {lat}", s.id);
+        assert!((-141.1..=-52.5).contains(&lon), "{} at {lon}", s.id);
+        assert_eq!(s.country, "CA", "{}", s.id);
+        assert!(
+            s.call_sign.starts_with('C') || s.call_sign.starts_with("VO"),
+            "{} is {}",
+            s.id,
+            s.call_sign
+        );
+        assert!(s.range_miles > 0.0, "{}", s.id);
+        assert_eq!(
+            s.source,
+            "community radio directory, Canadian transmitter site"
+        );
+        assert!(s.real_stream && !s.safe_for_streaming);
+    }
+}
+
+#[test]
+fn test_canadian_streams_are_on_the_dial_once() {
+    // No stream shared with any other row of the whole catalog: a Canadian
+    // row whose stream is already a curated, US or web station would put
+    // one broadcast on the dial twice.
+    let catalog = default_radio_catalog();
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    for s in catalog.iter().filter(|s| !s.stream_url.is_empty()) {
+        seen.entry(normalize_stream_url(&s.stream_url))
+            .and_modify(|other| {
+                assert!(
+                    !(s.id.starts_with("rb-ised-") || other.starts_with("rb-ised-")),
+                    "{} and {other} share a stream",
+                    s.id
+                )
+            })
+            .or_insert(s.id.as_str());
+    }
 }
 
 #[test]
@@ -1657,6 +1743,7 @@ fn test_a_curated_web_station_does_not_reserve_every_call_sign_less_import() {
 fn test_curated_call_signs_always_win() {
     let curated_bases: HashSet<String> = curated()
         .iter()
+        .filter(|s| reserves_call_sign(s))
         .map(|s| call_sign_base(&s.call_sign))
         .collect();
     assert!(!imported()
@@ -1713,8 +1800,9 @@ fn test_imported_stations_come_in_near_their_transmitter() {
 fn test_imported_station_spoken_text_is_clean() {
     // Curated stations may speak their website as a source note; the imported
     // tier's spoken lines carry no URLs or stream jargon at all.
-    let mut radio = RadioState::new(imported()).with_position(Some(DALLAS));
-    for line in radio.station_list_lines(30, None) {
+    let radio = RadioState::new(imported()).with_position(Some(DALLAS));
+    for reception in radio.local_stations() {
+        let line = reception.station.display_name();
         assert!(!line.to_lowercase().contains("http"));
         assert!(!line.contains('\n') && !line.contains('\t'));
     }
@@ -1726,18 +1814,36 @@ fn test_imported_station_spoken_text_is_clean() {
 }
 
 #[test]
-fn test_station_list_lines_speak_distance_and_source() {
-    let near = terrestrial_at("fix-near", "WZZZ", 0.0);
-    let mut radio = RadioState::new(vec![near])
-        .with_station_id("fix-near")
-        .with_position(Some(DALLAS));
-    let lines = radio.station_list_lines(12, None);
-    assert_eq!(
-        lines,
-        vec!["current, WZZZ FM: country, strong signal, 0 miles away. Source: reception fixture."]
-    );
-    let spoken = radio.station_list_lines(12, Some(&|miles: f64| format!("{miles:.1} mi")));
-    assert!(spoken[0].contains(", 0.0 mi away"));
+fn test_local_stations_carry_every_ff_station_and_the_locals_in_range() {
+    // The Tab radio screen once read the first 16 receivable stations. The
+    // Freight Fate group alone is 20, so Channel 3000 and the last regional
+    // stations were cut, and no station in range was ever reached (owner,
+    // 2026-11-17).
+    let mut dial = catalog();
+    dial.push(terrestrial_at("kzzz-dallas", "KZZZ", 0.0));
+    let radio = RadioState::new(dial).with_position(Some(DALLAS));
+    let receivable = radio.receivable_stations();
+    let local = radio.local_stations();
+    let lines: Vec<String> = local.iter().map(|r| r.station.display_name()).collect();
+    let more = receivable.len() - local.len();
+    for reception in receivable.iter().filter(|r| dial_group(&r.station) == 1) {
+        let name = reception.station.display_name();
+        assert!(
+            lines.iter().any(|l| l.contains(&name)),
+            "{name} missing from {lines:#?}"
+        );
+    }
+    assert!(lines.iter().any(|l| l.contains("Channel 3000")));
+    assert!(lines.iter().any(|l| l.starts_with("KZZZ FM")), "{lines:#?}");
+    // The distance rides along for the list to speak.
+    let kzzz = local
+        .iter()
+        .find(|r| r.station.call_sign == "KZZZ")
+        .unwrap();
+    assert!(kzzz.distance_miles.is_some());
+    // Streams from anywhere are counted, not read out one by one.
+    assert!(more > 0);
+    assert_eq!(lines.len() + more, receivable.len());
 }
 
 // -- test_radio_multi_site.py -----------------------------------------------------
@@ -1919,6 +2025,57 @@ fn test_multi_site_favorite_survives_a_handover() {
     let current = radio.current_station();
     assert_eq!(current.id, "fixture-site-b");
     assert!(radio.favorite_ids.contains(&current.id));
+}
+
+#[test]
+fn test_explicit_favorite_actions_use_the_shared_station_identity() {
+    let mut radio = RadioState::new(fixture_catalog())
+        .with_station_id("fixture-site-a")
+        .with_position(Some(SITE_A_POS));
+    radio.set_favorite(true);
+    radio.update_position(Some(SITE_B_POS), None);
+    assert_eq!(radio.current_station().id, "fixture-site-b");
+    assert!(radio.status_text().contains("Favorite."));
+    assert!(radio.set_favorite(true).ends_with("is already a favorite."));
+    assert_eq!(radio.favorite_ids.len(), 2);
+    assert!(radio.set_favorite(false).starts_with("Removed "));
+    assert!(radio.favorite_ids.is_empty());
+    assert!(radio.status_text().contains("Not a favorite."));
+}
+
+#[test]
+fn test_removing_a_multi_site_favorite_keeps_its_dial_position() {
+    let far_site = (SITE_B_POS.0, SITE_B_POS.1 + 1.0);
+    let mut catalog = fixture_catalog();
+    let site_a = catalog
+        .iter_mut()
+        .find(|s| s.id == "fixture-site-a")
+        .unwrap();
+    site_a.lat = Some(far_site.0);
+    site_a.lon = Some(far_site.1);
+    let lone = catalog
+        .iter_mut()
+        .find(|s| s.id == "fixture-lone-station")
+        .unwrap();
+    lone.lat = Some(SITE_B_POS.0);
+    lone.lon = Some(SITE_B_POS.1);
+    let mut radio = RadioState::new(catalog)
+        .with_enabled(true)
+        .with_station_id("fixture-site-b")
+        .with_position(Some(SITE_B_POS));
+    radio
+        .favorite_ids
+        .extend(["fixture-site-a".to_string(), "fixture-site-b".to_string()]);
+
+    let listed = &identity_receptions(&radio)[0];
+    assert_eq!(listed.station.id, "fixture-site-a");
+    assert!(listed.streamed);
+    assert_eq!(radio.current_station().id, "fixture-site-b");
+    assert_eq!(
+        radio.toggle_favorite(),
+        format!("Removed {} from favorites.", listed.station.display_name())
+    );
+    assert_eq!(radio.tune(1, None).station.id, "fixture-lone-station");
 }
 
 #[test]
@@ -2245,6 +2402,39 @@ fn test_a_refused_playlist_says_its_tracks_would_not_open() {
 }
 
 #[test]
+fn test_a_backend_that_knows_why_a_station_refused_says_so() {
+    // The game knows what a station alone does not show: a playlist of
+    // YouTube links with no yt-dlp installed. Its note replaces the
+    // radio's own sentence in the handover.
+    struct NotingBackend;
+    impl RadioPlaybackBackend for NotingBackend {
+        fn play_station(
+            &mut self,
+            station: &RadioStation,
+            _volume: f64,
+        ) -> Result<(), RadioPlaybackError> {
+            if station.source_type == PERSONAL_PLAYLIST_SOURCE_TYPE {
+                return Err(RadioPlaybackError("needs yt-dlp".into()));
+            }
+            Ok(())
+        }
+        fn stop_radio(&mut self) {}
+        fn refusal_note(&self, station: &RadioStation) -> Option<String> {
+            Some(format!("{} needs a helper.", station.display_name()))
+        }
+    }
+    let mut catalog = catalog();
+    catalog.push(playlist_station(&["https://youtu.be/a"]));
+    let mut state = RadioState::new(catalog);
+    let action = state.select_station("playlist-test", Some(&mut NotingBackend));
+    assert!(action.fallback_used);
+    assert!(action
+        .message
+        .contains("Playlist, Test Mix needs a helper."));
+    assert!(!action.message.contains("would open"));
+}
+
+#[test]
 fn test_reloading_the_folder_puts_a_new_playlist_on_the_dial() {
     // A playlist added mid-run used to need a whole new drive to be seen.
     let tmp = tempfile::tempdir().unwrap();
@@ -2459,4 +2649,170 @@ fn browse_by_category_keeps_to_one_group_with_out_of_range_included() {
     assert_eq!(count, terrestrial.len());
     assert!(categories.iter().any(|(g, _, _)| *g == 9));
     assert!(categories.windows(2).all(|w| w[0].0 < w[1].0));
+}
+
+#[test]
+fn test_favoriting_station_does_not_kick_dial_into_favorites_list() {
+    let mut all = vec![
+        web_fixture("web-a", "Alpha Web", "https://example.test/a"),
+        web_fixture("web-b", "Beta Web", "https://example.test/b"),
+        web_fixture("web-c", "Gamma Web", "https://example.test/c"),
+    ];
+    all.extend(catalog());
+    let mut radio = RadioState::new(all)
+        .with_enabled(true)
+        .with_position(Some(DALLAS));
+    radio.select_station("web-a", None);
+    assert_eq!(radio.current_station().id, "web-a");
+    let msg = radio.toggle_favorite();
+    assert!(msg.contains("Saved"), "{msg}");
+    // Stepping forward after favoriting stays in the Web list (`web-b`),
+    // rather than jumping into Favorites and stepping to Terrestrial.
+    radio.tune(1, None);
+    assert_eq!(radio.current_station().id, "web-b");
+}
+
+#[test]
+fn a_saved_sticky_favorite_waits_while_its_pack_is_gone() {
+    // The drive leaves The Sticky out of the catalog without its pack. The
+    // favorite stays saved and simply is not listed, then comes back with
+    // the pack.
+    let sticky = crate::radio_rap::RAP_STATION_ID.to_string();
+    let favorites = vec![sticky.clone(), SAFE_ROUTE_PLAYLIST.to_string()];
+    let without: Vec<RadioStation> = catalog().into_iter().filter(|s| s.id != sticky).collect();
+    let radio = RadioState::new(without)
+        .with_position(Some(DALLAS))
+        .with_favorites(&favorites);
+    let listed: Vec<String> = radio.favorites().into_iter().map(|(s, _)| s.id).collect();
+    assert!(!listed.contains(&sticky), "{listed:?}");
+    assert!(radio.favorite_ids.contains(&sticky), "still saved");
+    let radio = RadioState::new(catalog())
+        .with_position(Some(DALLAS))
+        .with_favorites(&favorites);
+    let listed: Vec<String> = radio.favorites().into_iter().map(|(s, _)| s.id).collect();
+    assert!(listed.contains(&sticky), "{listed:?}");
+}
+
+#[test]
+fn a_real_station_lettered_like_the_sticky_is_imported_beside_it() {
+    // The Sticky's WSTK is also a real FM station's. The game's own
+    // stations reserve no call sign; a real curated one still does.
+    let root = std::env::temp_dir().join(format!("ff-wstk-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let row = |id: &str, call_sign: &str, stream: &str| {
+        serde_json::json!({
+            "id": id, "name": format!("{call_sign} test"), "call_sign": call_sign,
+            "format": "variety", "source_type": "imported", "stream_url": stream,
+            "stream_format": "mp3", "real_stream": true, "safe_for_streaming": false,
+            "always_available": false, "lat": 35.4, "lon": -76.8, "range_miles": 40.0,
+        })
+    };
+    let file = serde_json::json!({"stations": [
+        row("imp-wstk", "WSTK-FM", "https://s.example/wstk"),
+        row("imp-krts", "KRTS", "https://s.example/krts"),
+    ]});
+    std::fs::write(root.join(RADIO_IMPORTED_RESOURCE), file.to_string()).unwrap();
+    let imported = load_imported_stations(&root, &curated()).unwrap();
+    let ids: Vec<&str> = imported.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["imp-wstk"]);
+    assert!(curated().iter().any(|s| s.call_sign == "WSTK"));
+    assert!(curated()
+        .iter()
+        .any(|s| call_sign_base(&s.call_sign) == "KRTS"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A terrestrial landing that will not open goes to The Eagle, not on down
+/// the band: each failed open is seconds of silence (Orinks, 2026-11-30).
+#[test]
+fn test_a_terrestrial_landing_that_will_not_open_goes_to_the_eagle() {
+    let mut radio = dallas_radio().with_station_id("nonexistent-station");
+    let landing = radio.fallback_station();
+    assert_eq!(dial_group(&landing), TERRESTRIAL_GROUP);
+    let mut backend = RecordingBackend::failing(&[landing.id.as_str()]);
+    let action = radio.play(Some(&mut backend), "");
+    assert_eq!(action.station.id, AUDIBLE_FALLBACK_STATION_ID);
+    assert_eq!(radio.landing, Landing::LandedPastTerrestrial);
+    assert_eq!(radio.fallback_station().id, AUDIBLE_FALLBACK_STATION_ID);
+}
+
+/// A station the player tuned that will not open still hands over along
+/// its band, as before.
+#[test]
+fn test_a_tuned_terrestrial_station_that_will_not_open_still_hands_over() {
+    let mut radio = dallas_radio();
+    let landing = radio.fallback_station();
+    let other = radio
+        .receivable_stations()
+        .into_iter()
+        .find(|r| dial_group(&r.station) == TERRESTRIAL_GROUP && r.station.id != landing.id)
+        .expect("Dallas has two terrestrial stations")
+        .station;
+    radio.select_station(&other.id, None);
+    let mut backend = RecordingBackend::failing(&[other.id.as_str()]);
+    let action = radio.play(Some(&mut backend), "");
+    assert_eq!(dial_group(&action.station), TERRESTRIAL_GROUP);
+    assert_eq!(radio.landing, Landing::Tuned);
+}
+
+/// The strongest local station, tuned by hand, is the player's choice: when
+/// it will not open it hands over on its band like any other, even though a
+/// landing would pick it too.
+#[test]
+fn test_a_hand_tuned_strongest_station_that_will_not_open_hands_over_on_its_band() {
+    let mut radio = dallas_radio();
+    let strongest = radio.fallback_station();
+    assert_eq!(dial_group(&strongest), TERRESTRIAL_GROUP);
+    radio.select_station(&strongest.id, None);
+    let mut backend = RecordingBackend::failing(&[strongest.id.as_str()]);
+    let action = radio.play(Some(&mut backend), "");
+    assert_ne!(action.station.id, strongest.id);
+    assert_eq!(dial_group(&action.station), TERRESTRIAL_GROUP);
+    assert_ne!(action.station.id, AUDIBLE_FALLBACK_STATION_ID);
+    assert_eq!(radio.landing, Landing::Tuned);
+}
+
+/// A terrestrial refusal belongs to its landing: the next landing, in the
+/// next city, tries terrestrial radio again.
+#[test]
+fn test_a_refusal_in_one_city_does_not_skip_terrestrial_at_the_next_landing() {
+    let mut radio = dallas_radio().with_station_id("nonexistent-station");
+    let landing = radio.fallback_station();
+    let mut backend = RecordingBackend::failing(&[landing.id.as_str()]);
+    radio.play(Some(&mut backend), "");
+    assert_eq!(radio.landing, Landing::LandedPastTerrestrial);
+    // On to Oklahoma City, where the next station fades out.
+    radio.update_position(Some((35.4676, -97.5164)), None);
+    let next = radio.new_landing_station();
+    assert_eq!(dial_group(&next), TERRESTRIAL_GROUP, "{}", next.id);
+    radio.land_on(&next.id.clone(), None);
+    assert_eq!(radio.landing, Landing::Landed { terrestrial: true });
+    assert_eq!(radio.fallback_station().id, next.id);
+}
+
+/// A tuned station with nothing else on its band falls to a landing, and
+/// the radio records it as one: when that landing will not open either, it
+/// goes to the next landing, not down the terrestrial band.
+#[test]
+fn test_a_tuned_station_alone_on_its_band_lands_and_a_refused_landing_moves_on() {
+    let alone = web_fixture("web-a", "Alpha Web", "https://example.test/a");
+    let mut all: Vec<RadioStation> = catalog()
+        .into_iter()
+        .filter(|s| dial_group(s) != dial_group(&alone))
+        .collect();
+    all.push(alone);
+    let mut radio = RadioState::new(all)
+        .with_enabled(true)
+        .with_position(Some(DALLAS));
+    radio.select_station("web-a", None);
+    let landing = radio.new_landing_station();
+    assert_eq!(dial_group(&landing), TERRESTRIAL_GROUP);
+    let mut backend = RecordingBackend::failing(&["web-a"]);
+    let action = radio.play(Some(&mut backend), "");
+    assert_eq!(action.station.id, landing.id);
+    assert_eq!(radio.landing, Landing::Landed { terrestrial: true });
+    let mut backend = RecordingBackend::failing(&[landing.id.as_str()]);
+    let action = radio.play(Some(&mut backend), "");
+    assert_eq!(action.station.id, AUDIBLE_FALLBACK_STATION_ID);
+    assert_eq!(radio.landing, Landing::LandedPastTerrestrial);
 }

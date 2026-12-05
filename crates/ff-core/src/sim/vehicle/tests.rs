@@ -237,8 +237,13 @@ fn test_loaded_automatic_uses_progressive_early_upshifts() {
         .filter(|(_, gear)| (2..=5).contains(gear))
         .map(|(when, _)| *when)
         .collect();
-    assert_eq!(early_times.len(), 4);
-    assert!(early_times.windows(2).all(|w| w[1] - w[0] >= 1.5));
+    // The default rig skips second on level ground at full throttle (1, 3,
+    // 4, 5; skips at full weight, Orinks 2026-11-30).
+    assert_eq!(early_times.len(), 3);
+    // Each low gear is pulled to the power shift point and shifted there,
+    // not held on the limiter for the comfort interval (Orinks, 2026-11-30):
+    // a loaded rig still spends most of a second in each.
+    assert!(early_times.windows(2).all(|w| w[1] - w[0] >= 0.7));
 }
 
 #[test]
@@ -434,8 +439,10 @@ fn test_automatic_does_not_rush_through_low_gears_on_launch() {
 
     drive(&mut t, 5.0);
 
-    assert!((5.0..=13.0).contains(&t.speed_mph()));
-    assert!(t.transmission.gear <= 4);
+    // Five seconds in, a loaded rig is through the short low gears and into
+    // fifth at most, still at city-street pace.
+    assert!((5.0..=14.0).contains(&t.speed_mph()));
+    assert!(t.transmission.gear <= 5);
 }
 
 #[test]
@@ -1022,8 +1029,9 @@ fn test_chained_jake_holds_the_icy_grade() {
 
 #[test]
 fn test_chains_grind_apart_on_bare_pavement_and_snap() {
-    // Chains left on at highway speed on dry pavement destroy themselves in a
-    // couple of miles: the set snaps, takes a bite of the fender, and is scrap.
+    // Chains left on at highway speed on dry pavement destroy themselves a
+    // few miles past the grace: the set snaps, takes a bite of the fender,
+    // and is scrap.
     let mut t = make_auto_truck();
     t.chains_on = true;
     t.surface = "dry".to_string();
@@ -1051,24 +1059,23 @@ fn test_chains_grind_apart_on_bare_pavement_and_snap() {
 }
 
 #[test]
-fn test_chains_inside_a_posted_control_wear_as_on_snow() {
-    // A live winter-storm alert can post the chain law while the simulated
-    // road still reads wet. A lawful set at chain speed must last the
-    // control, not snap a dozen miles in (player report, 2026-10-17).
-    let mut posted = make_auto_truck();
-    posted.chains_on = true;
-    posted.surface = "wet".to_string();
-    posted.chain_control_road = true;
-    posted.velocity_mps = 25.0 / 2.23694;
-    posted.update_wear(1440.0); // ten miles at 25 mph
-    assert!(posted.chains_on);
-    assert!(posted.chain_wear_pct < 3.0, "{}", posted.chain_wear_pct);
-    // Out of the control the same wet road grinds them as before.
+fn test_an_alert_on_a_wet_road_posts_no_law_and_chains_wear_as_bare() {
+    // A live winter-storm alert once posted the chain law over a wet road,
+    // so lawful chains needed a snow-rate exemption (player report,
+    // 2026-10-17). The law now follows the road: wet road, no law, and
+    // chains left on there grind at the bare rate (player report,
+    // 2026-11-21).
+    use crate::sim::chain_control::{posted_level, RoadReading};
+    let reading = RoadReading {
+        surface: "wet",
+        alert_raises: true,
+    };
+    assert_eq!(posted_level(reading), 0);
     let mut left_on = make_auto_truck();
     left_on.chains_on = true;
     left_on.surface = "wet".to_string();
     left_on.velocity_mps = 25.0 / 2.23694;
-    left_on.update_wear(1440.0);
+    left_on.update_wear(1440.0); // ten miles at 25 mph
     assert!(left_on.chain_wear_pct > 50.0, "{}", left_on.chain_wear_pct);
 }
 

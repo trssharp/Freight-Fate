@@ -135,7 +135,7 @@ impl AudioBackend for HearkenBackend {
     }
 
     fn engine_starting(&self) -> bool {
-        self.engine_starting.get()
+        self.engine_ignition.starter().is_some()
     }
 
     fn engine_voice_classic(&self) -> Option<bool> {
@@ -156,6 +156,18 @@ impl AudioBackend for HearkenBackend {
 
     fn play_music_at(&mut self, track: &str, fade_ms: u32, start_s: f64) {
         HearkenBackend::play_music_at(self, track, fade_ms, start_s);
+    }
+
+    fn play_music_transition(
+        &mut self,
+        track: &str,
+        transition: ff_core::music_playback::MusicTransition,
+    ) {
+        HearkenBackend::play_music_transition(self, track, transition);
+    }
+
+    fn play_music_loop(&mut self, track: &str, fade_ms: u32) {
+        HearkenBackend::play_music_loop(self, track, fade_ms);
     }
 
     fn play_music_file(&mut self, path: &str, fade_ms: u32) -> Result<(), AudioError> {

@@ -16,7 +16,10 @@ use crate::meaningful_play::MeaningfulPlayReason;
 use crate::states::base::{Label, Menu, MenuCore, MenuItem};
 use crate::states::city::{profile, profile_mut};
 use crate::states::city_business::{TrailerProgramState, TruckShopState, UpgradeShopState};
+use crate::states::driving_core::town_hand_work_min;
 use crate::states::driving_rest_states::refuel_engine_gate_message;
+
+mod fuel;
 
 pub const TERMINAL_FUEL_MIN: f64 = 20.0;
 pub const TERMINAL_REPAIR_MIN: f64 = 60.0;
@@ -39,14 +42,7 @@ pub const TERMINAL_CHAINS_MIN: f64 = 10.0;
 pub const CHAIN_REPAIR_LINKS_COST: f64 = 25.0;
 
 fn record_terminal_duty(ctx: &mut GameContext, start_hour: f64, end_hour: f64, note: &str) {
-    let terminal = crate::states::city::parked_at(ctx);
-    profile_mut(ctx).duty_log.record(
-        "on_duty_not_driving",
-        start_hour,
-        end_hour,
-        &terminal.name,
-        note,
-    );
+    crate::states::city::record_city_duty(ctx, "on_duty_not_driving", start_hour, end_hour, note);
 }
 
 /// Damage at which the carrier's shop takes a company tractor before a load:
@@ -92,7 +88,7 @@ fn save_equipment_change(ctx: &mut GameContext) {
 fn remaining_balance_text(money: f64) -> String {
     if money < 0.0 {
         return format!(
-            "You have {} dollars; the unpaid balance is debt.",
+            "You have {} dollars. The unpaid balance is debt.",
             fmt_grouped(money, 0)
         );
     }
@@ -176,23 +172,43 @@ impl GarageState {
             return "Fuel: tank is full".to_string();
         }
         if !player_pays_operating_costs(&p.business_status) {
-            return format!("Refuel: {} gallons", fmt_f(need, 0));
+            if ctx.settings.imperial() {
+                return format!("Refuel: {} gallons", fmt_f(need, 0));
+            }
+            return format!("Refuel: {}", ctx.settings.volume_text(need));
         }
         let region = Self::region(ctx);
         let state_code = Self::state_code(ctx);
         let price = ctx.economy.fuel_price_at(&region, &state_code);
         let cost = ctx.economy.fuel_cost_at(&region, &state_code, need);
-        if canada_diesel_usd_per_gal(&state_code).is_some() {
+        let canadian = canada_diesel_usd_per_gal(&state_code).is_some();
+        if ctx.settings.imperial() {
+            if canadian {
+                // A price per liter takes the fuel in liters too.
+                return format!(
+                    "Refuel {} for {} dollars. Diesel here is {} Canadian dollars a liter.",
+                    ctx.settings.liters_text(need),
+                    fmt_grouped(cost, 0),
+                    fmt_f(cad_per_litre(price), 2)
+                );
+            }
             return format!(
-                "Refuel {} gallons for {} dollars. Diesel here is {} Canadian dollars a litre.",
+                "Refuel {} gallons for {} dollars",
                 fmt_f(need, 0),
+                fmt_grouped(cost, 0)
+            );
+        }
+        if canadian {
+            return format!(
+                "Refuel {} for {} dollars. Diesel here is {}.",
+                ctx.settings.volume_text(need),
                 fmt_grouped(cost, 0),
-                fmt_f(cad_per_litre(price), 2)
+                ctx.settings.diesel_price_text(price, true)
             );
         }
         format!(
-            "Refuel {} gallons for {} dollars",
-            fmt_f(need, 0),
+            "Refuel {} for {} dollars",
+            ctx.settings.volume_text(need),
             fmt_grouped(cost, 0)
         )
     }
@@ -213,118 +229,6 @@ impl GarageState {
         )
     }
 
-    /// Shut the tractor off so the island (and this bay) will fuel.
-    pub fn shut_down_engine(&mut self, ctx: &mut GameContext) {
-        if !profile(ctx).truck_engine_on() {
-            ctx.say("The engine is already off.");
-            return;
-        }
-        profile_mut(ctx).set_truck_engine_on(false);
-        ctx.save_profile();
-        ctx.audio.play("ui/notify");
-        ctx.say("Engine off.");
-        self.refresh(ctx, true);
-    }
-
-    pub fn refuel(&mut self, ctx: &mut GameContext) {
-        // Engine first, then the tank: the same order as the fuel island.
-        // Reefer and APU may stay on; only the tractor must be off.
-        if let Some(msg) = refuel_engine_gate_message(profile(ctx).truck_engine_on()) {
-            ctx.audio.play("ui/error");
-            ctx.say(msg);
-            return;
-        }
-        let tank = Self::tank_gal(ctx);
-        let need = tank - profile(ctx).truck_fuel_gal();
-        if need < 1.0 {
-            ctx.say("The tank is already full.");
-            return;
-        }
-        if !player_pays_operating_costs(&profile(ctx).business_status) {
-            {
-                let p = profile_mut(ctx);
-                p.set_truck_fuel_gal(tank);
-                p.game_hours += TERMINAL_FUEL_MIN / 60.0;
-                p.hos.on_duty(TERMINAL_FUEL_MIN);
-            }
-            ctx.save_profile();
-            ctx.audio.play("vehicle/fuel_pump");
-            ctx.say(&format!(
-                "Tank filled, {} minutes.",
-                fmt_f(TERMINAL_FUEL_MIN, 0)
-            ));
-            ctx.award_achievement("route_refuel");
-            self.refresh(ctx, true);
-            return;
-        }
-        let region = Self::region(ctx);
-        let state_code = Self::state_code(ctx);
-        let cost = ctx.economy.fuel_cost_at(&region, &state_code, need);
-        if profile(ctx).money() < cost {
-            self.partial_refuel(ctx, tank);
-            return;
-        }
-        let (start, end, money) = {
-            let p = profile_mut(ctx);
-            p.spend(cost);
-            p.set_truck_fuel_gal(tank);
-            let start = p.game_hours;
-            p.game_hours += TERMINAL_FUEL_MIN / 60.0;
-            (start, p.game_hours, p.money())
-        };
-        record_terminal_duty(ctx, start, end, "terminal fuel");
-        profile_mut(ctx).hos.on_duty(TERMINAL_FUEL_MIN);
-        ctx.save_profile();
-        ctx.audio.play("vehicle/fuel_pump");
-        ctx.say(&format!(
-            "Tank filled. {} dollars. You have {} dollars left.",
-            fmt_grouped(cost, 0),
-            fmt_grouped(money, 0)
-        ));
-        ctx.award_achievement("route_refuel");
-        self.refresh(ctx, true);
-    }
-
-    fn partial_refuel(&mut self, ctx: &mut GameContext, tank: f64) {
-        let region = Self::region(ctx);
-        let state_code = Self::state_code(ctx);
-        let price = ctx.economy.fuel_price_at(&region, &state_code);
-        let gallons = if price > 0.0 {
-            profile(ctx).money() / price
-        } else {
-            0.0
-        };
-        if gallons < 1.0 {
-            ctx.audio.play("ui/error");
-            ctx.say("Not enough money for one gallon of fuel.");
-            return;
-        }
-        let cost = ctx.economy.fuel_cost_at(&region, &state_code, gallons);
-        let (start, end, money) = {
-            let p = profile_mut(ctx);
-            p.spend(cost);
-            let fuel = tank.min(p.truck_fuel_gal() + gallons);
-            p.set_truck_fuel_gal(fuel);
-            let start = p.game_hours;
-            p.game_hours += TERMINAL_FUEL_MIN / 60.0;
-            (start, p.game_hours, p.money())
-        };
-        record_terminal_duty(ctx, start, end, "terminal fuel");
-        profile_mut(ctx).hos.on_duty(TERMINAL_FUEL_MIN);
-        ctx.save_profile();
-        ctx.audio.play("vehicle/fuel_pump");
-        ctx.say(&format!(
-            "Partial fuel: added {} gallons for \
-             {} dollars. \
-             You have {} dollars left.",
-            fmt_f(gallons, 0),
-            fmt_grouped(cost, 0),
-            fmt_grouped(money, 0)
-        ));
-        ctx.award_achievement("route_refuel");
-        self.refresh(ctx, true);
-    }
-
     pub fn repair(&mut self, ctx: &mut GameContext) {
         let damage = profile(ctx).truck_damage_pct();
         if damage < 1.0 {
@@ -334,12 +238,15 @@ impl GarageState {
         let deep_damage = damage >= 75.0;
         if !player_pays_operating_costs(&profile(ctx).business_status) {
             let fixed = damage;
-            {
+            let (start, end) = {
                 let p = profile_mut(ctx);
                 p.set_truck_damage_pct(0.0);
+                let start = p.game_hours;
                 p.game_hours += TERMINAL_REPAIR_MIN / 60.0;
                 p.hos.on_duty(TERMINAL_REPAIR_MIN);
-            }
+                (start, p.game_hours)
+            };
+            crate::states::city::city_on_duty_fatigue(ctx, start, end);
             save_equipment_change(ctx);
             ctx.audio.play("ui/notify");
             ctx.say(&format!(
@@ -592,7 +499,7 @@ impl GarageState {
     fn tire_swap_label(ctx: &GameContext) -> String {
         let p = profile(ctx);
         if !player_pays_operating_costs(&p.business_status) {
-            return "Tire compound: the carrier specs its own rubber".to_string();
+            return "Tire type: the carrier chooses its own tires".to_string();
         }
         if p.tire_type() == "winter" {
             let cost = round_py_n(100.0 * TIRE_SERVICE_COST_PER_PCT, 2);
@@ -979,7 +886,7 @@ impl Menu for GarageState {
                 |s: &mut Self, ctx| s.refuel(ctx),
             )
             .help(
-                "Company drivers bill the carrier, owner-operators pay the regional \
+                "Company drivers bill the carrier. Owner-operators pay the regional \
                  diesel price. Shut the engine off first.",
             ),
         );
@@ -1020,10 +927,10 @@ impl Menu for GarageState {
                 |s: &mut Self, ctx| s.buy_chains(ctx),
             )
             .help(
-                "A chain set is seven chains: four for the drive tires, one for a trailer \
-                 tire, and two spares, the most any state here asks of a semi, plus two \
-                 repair links. Put chains on from the pause menu once you're stopped in snow \
-                 or ice. They wear out fast on bare pavement. Company drivers bill the \
+                "A chain set is seven chains and two repair links. Four chains go on the drive \
+                 tires and one on a trailer tire, the most any state here asks of a semi. \
+                 The other two are spares. Put chains on from the pause menu once you're stopped in snow \
+                 or ice. They wear out fast on a bare road. Company drivers bill the \
                  carrier.",
             ),
             MenuItem::new(

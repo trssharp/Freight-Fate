@@ -10,11 +10,14 @@ use crate::models::business::{
     authority_activation_eligibility, authority_readiness_eligibility, owner_operator_eligibility,
     BusinessProfile,
 };
+use crate::models::business_stage::{BusinessEvent, BusinessStage};
 use crate::models::career::{Career, CareerProfile};
 use crate::models::carrier_fleet::{assigned_truck_key, equipment_hold_clause};
 use crate::models::enforcement::{DrivingRecord, StandingProfile};
 use crate::models::jobs::Job;
-use crate::models::safety_record::{SafetyRecordProfile, SAFETY_RECORD_WINDOW_DAYS};
+use crate::models::safety_record::{
+    SafetyRecordProfile, SAFETY_RECORD_SERIOUS_WINDOW_DAYS, SAFETY_RECORD_WINDOW_DAYS,
+};
 use crate::models::save_migration::json_i64;
 use crate::models::solvency::SolvencyProfile;
 use crate::models::start_options::StartProfile;
@@ -111,11 +114,8 @@ impl SolvencyProfile for Profile {
     fn set_owned_trailers(&mut self, trailers: Vec<String>) {
         self.owned_trailers = trailers;
     }
-    fn set_business_status(&mut self, status: &str) {
-        self.business_status = status.to_string();
-    }
-    fn set_authority_readiness(&mut self, ready: bool) {
-        self.authority_readiness = ready;
+    fn apply_business_event(&mut self, event: BusinessEvent) -> Option<BusinessStage> {
+        Profile::apply_business_event(self, event)
     }
     fn set_weigh_station_transponder(&mut self, on: bool) {
         self.weigh_station_transponder = on;
@@ -125,6 +125,9 @@ impl SolvencyProfile for Profile {
     }
     fn owned_trucks(&self) -> Vec<String> {
         self.owned_trucks.clone()
+    }
+    fn buy_in_paid(&self) -> f64 {
+        self.buy_in_paid
     }
     fn owned_trailers(&self) -> Vec<String> {
         self.owned_trailers.clone()
@@ -160,7 +163,7 @@ impl SafetyRecordProfile for Profile {
     }
     fn record_serious_violation_count(&self) -> i64 {
         self.driving_record
-            .serious_within(self.game_hours, SAFETY_RECORD_WINDOW_DAYS)
+            .serious_within(self.game_hours, SAFETY_RECORD_SERIOUS_WINDOW_DAYS)
     }
     fn out_of_service_events(&self) -> i64 {
         self.driving_record
@@ -172,7 +175,7 @@ impl SafetyRecordProfile for Profile {
     }
     fn record_crashes(&self) -> i64 {
         self.driving_record
-            .crashes_within(self.game_hours, SAFETY_RECORD_WINDOW_DAYS)
+            .crashes_within(self.game_hours, SAFETY_RECORD_SERIOUS_WINDOW_DAYS)
     }
     fn inspections_passed(&self) -> i64 {
         json_i64(self.achievement_stats.get("inspections_passed"), 0)
@@ -239,6 +242,7 @@ impl TrailerOwner for Profile {
 impl StartProfile for Profile {
     fn set_carrier_key(&mut self, key: &str) {
         self.carrier_key = key.to_string();
+        self.note_carrier_changed();
     }
     fn set_home_terminal_city(&mut self, city: &str) {
         self.home_terminal_city = city.to_string();
@@ -265,8 +269,8 @@ impl StartProfile for Profile {
         self.money = money;
         self.money_guard.resync(money);
     }
-    fn set_business_status(&mut self, status: &str) {
-        self.business_status = status.to_string();
+    fn set_business_stage(&mut self, stage: BusinessStage) {
+        Profile::set_business_stage(self, stage);
     }
     fn set_truck(&mut self, key: &str) {
         self.truck = key.to_string();

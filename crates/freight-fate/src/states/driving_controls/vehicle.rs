@@ -7,6 +7,8 @@ use crate::app::{GameContext, Say};
 use crate::bindings::Action;
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
+use ff_core::sim::touch_clutch::TouchClutchEvent;
+use ff_core::sim::transmission::NEUTRAL;
 
 impl DrivingState {
     /// `_toggle_engine_brake()`.
@@ -68,7 +70,7 @@ impl DrivingState {
             let stage = 1.max(self.trip.truck.engine_brake_stage);
             self.jake_selected_stage = stage;
             ctx.say(&format!(
-                "Automatic jake off; holding stage {}.",
+                "Automatic jake off. Holding stage {}.",
                 jake_stage_word(stage)
             ));
             return;
@@ -96,6 +98,7 @@ impl DrivingState {
         // zero the moment their reason ran out ("we see no reason for you to
         // be doing that", player report, 2026-10-14).
         self.cruise_jake_stage = 0;
+        self.keeper_jake_stage = 0;
         self.curve_assist_jake = false;
         self.jake_selected_stage = stage;
         self.trip.truck.engine_brake_stage = stage;
@@ -131,6 +134,30 @@ impl DrivingState {
 
     /// `_toggle_engine()`: E.
     pub fn toggle_engine(&mut self, ctx: &mut GameContext) {
+        self.toggle_engine_with(ctx, Say::new());
+    }
+
+    /// The engine start a touch player asks for. A stalled manual with a
+    /// gear in restarts there with the clutch out and stalls again, and a
+    /// phone has no clutch to hold, so it takes neutral first (neutral needs
+    /// no clutch) and the start line waits for "Neutral.".
+    pub fn touch_toggle_engine(&mut self, ctx: &mut GameContext) {
+        let truck = &self.trip.truck;
+        let tr = &truck.transmission;
+        let in_gear = !truck.engine_on && truck.stalled && !tr.automatic && !tr.in_neutral();
+        if !in_gear || ctx.audio.engine_starting() {
+            self.toggle_engine(ctx);
+            return;
+        }
+        if self.trip.truck.transmission.request_gear(NEUTRAL).ok {
+            ctx.audio
+                .play_bank("vehicle/shift_auto", "vehicle/gear_shift");
+            ctx.say("Neutral.");
+        }
+        self.toggle_engine_with(ctx, Say::queued());
+    }
+
+    fn toggle_engine_with(&mut self, ctx: &mut GameContext, start_line: Say) {
         if ctx.audio.engine_starting() {
             // Ignition still in progress; ignore mashed presses so the crank,
             // shutdown, and loop sounds cannot stack on top of each other.
@@ -155,6 +182,8 @@ impl DrivingState {
             }
             self.trip.truck.stop_engine();
             ctx.audio.engine_stop();
+            self.shift_hold_rpm = None;
+            self.manual_engage_clunk_pending = false;
             self.set_status("Engine off.");
             ctx.say_with(
                 "Engine off.",
@@ -177,10 +206,21 @@ impl DrivingState {
                 self.low_air_said = true;
             }
             self.set_status("Engine running.");
-            let instruction = self.air_start_instruction(ctx);
+            // The walkthrough's own line says what to do at air ready, so the
+            // plain line keeps the readout and the step is said once (phone
+            // walk W2).
+            let instruction = if self
+                .tutorial
+                .as_ref()
+                .is_some_and(|tutorial| tutorial.speaks_engine_start())
+            {
+                self.air_readout()
+            } else {
+                self.air_start_instruction(ctx)
+            };
             ctx.say_with(
                 format!("Engine running. {instruction}"),
-                Say::new().category(SpeechCategory::Confirmation),
+                start_line.category(SpeechCategory::Confirmation),
             );
             if let Some(tutorial) = self.tutorial.as_mut() {
                 tutorial.on_engine_started(ctx);
@@ -203,14 +243,26 @@ impl DrivingState {
     pub fn air_start_instruction(&self, ctx: &mut GameContext) -> String {
         let psi = self.trip.truck.air_pressure_psi();
         if self.terse_speech(ctx) || self.instruction_retired(ctx, "parking_brake") {
-            if self.trip.truck.air_ready() {
-                return "Air ready.".to_string();
+            return self.air_readout();
+        }
+        // On touch, gas releases the parking brake and drives.
+        if ctx.touch_hints() {
+            if !self.trip.truck.parking_brake {
+                return "Air ready. Swipe up and hold to drive.".to_string();
             }
-            return format!("Air {psi:.0} psi.");
+            if self.trip.truck.air_ready() {
+                return "Air ready. Swipe up and hold to release the parking brake and drive."
+                    .to_string();
+            }
+            return format!(
+                "Air {psi:.0} psi. At 100 psi, swipe up and hold to release the parking brake \
+                 and drive."
+            );
         }
         let brake_hint = ctx.control_hint("parking_brake");
         if self.trip.truck.parking_brake {
             if self.trip.truck.air_ready() {
+                let brake_hint = ff_core::speech_text::sentence_start(&brake_hint);
                 return format!("Air ready. {brake_hint} releases the parking brake.");
             }
             return format!(
@@ -223,6 +275,16 @@ impl DrivingState {
         )
     }
 
+    /// The air as a readout alone: "Air ready." or "Air 55 psi."
+    pub fn air_readout(&self) -> String {
+        if self.trip.truck.air_ready() {
+            "Air ready.".to_string()
+        } else {
+            let psi = self.trip.truck.air_pressure_psi();
+            format!("Air {psi:.0} psi.")
+        }
+    }
+
     /// `_toggle_parking_brake()`: P.
     pub fn toggle_parking_brake(&mut self, ctx: &mut GameContext) {
         if self.trip.truck.parking_brake {
@@ -233,13 +295,18 @@ impl DrivingState {
                 ctx.audio.play_with("vehicle/brake_release", 0.65, 0.0);
                 self.note_instruction_demonstrated(ctx, "parking_brake");
                 self.set_status("Parking brake released.");
-                let psi = self.trip.truck.air_pressure_psi();
-                ctx.say_with(
-                    format!("Parking brake released. Air pressure {psi:.0} psi."),
-                    Say::new().category(SpeechCategory::Confirmation),
-                );
-                if let Some(tutorial) = self.tutorial.as_mut() {
-                    tutorial.on_parking_brake_released(ctx);
+                // An instructor's release line already says what to do
+                // next; the plain confirmation would repeat its first half.
+                let taught = self
+                    .tutorial
+                    .as_mut()
+                    .is_some_and(|tutorial| tutorial.on_parking_brake_released(ctx));
+                if !taught {
+                    let psi = self.trip.truck.air_pressure_psi();
+                    ctx.say_with(
+                        format!("Parking brake released. Air pressure {psi:.0} psi."),
+                        Say::new().category(SpeechCategory::Confirmation),
+                    );
                 }
             } else {
                 ctx.audio.play("ui/error");
@@ -257,6 +324,10 @@ impl DrivingState {
             return;
         }
         self.trip.truck.set_parking_brake();
+        // Before anything is said: the confirmation below can cut a queued
+        // "Set the parking brake to check in.", and the hand-back reads the
+        // live facts to decide whether that line is still true.
+        self.refresh_live_facts();
         self.trip.truck.throttle = 0.0;
         self.cancel_cruise_for_parking_brake(ctx);
         let speed = self.trip.truck.speed_mph();
@@ -273,10 +344,10 @@ impl DrivingState {
             ctx.audio.play_with("vehicle/tire_screech", 0.9, 0.0);
             ctx.audio.play_with("vehicle/brake_set", 0.9, 0.0);
             ctx.controller.rumble.alert();
-            self.set_status("Parking brake dynamited at speed!");
+            self.set_status("Parking brake pulled at speed!");
             let spoken = ctx.settings.speed_text(speed);
             ctx.say(&format!(
-                "You dynamited the parking brake at {spoken}! The spring brakes slam the drive \
+                "You pulled the parking brake at {spoken}! The spring brakes slam the drive \
                  axle and the tires grind flat spots into the tread."
             ));
             return;
@@ -306,6 +377,10 @@ impl DrivingState {
     /// Through the truck, not the gearbox: the speed-dependent guards (a
     /// reverse selection while rolling forward) need road speed, which the
     /// transmission has no way to know.
+    ///
+    /// On a touch screen the shift works the clutch itself
+    /// ([`ff_core::sim::touch_clutch::TouchClutch`]): pressed for the shift, out again after the time
+    /// an automatic's shift interrupts torque.
     pub fn manual_shift(&mut self, ctx: &mut GameContext, gear: i32) {
         let doubles_refusal = if gear == REVERSE {
             self.trip.truck.doubles_reverse_refusal()
@@ -315,7 +390,20 @@ impl DrivingState {
         let rolling_reverse = doubles_refusal.is_none()
             && gear == REVERSE
             && self.trip.truck.speed_mph() > REVERSE_ENGAGE_MAX_MPH;
+        let by_touch = ctx.touch_hints() && !self.trip.truck.transmission.automatic;
+        let before = (self.touch_clutch, self.trip.truck.transmission.clutch);
+        let from = self.trip.truck.transmission.gear;
+        if by_touch {
+            self.touch_clutch = self
+                .touch_clutch
+                .next(TouchClutchEvent::Shift { from, to: gear });
+            let tr = &mut self.trip.truck.transmission;
+            tr.clutch = tr.clutch.max(self.touch_clutch.pedal());
+        }
         let result = self.trip.truck.request_gear(gear);
+        if by_touch && !result.ok {
+            (self.touch_clutch, self.trip.truck.transmission.clutch) = before;
+        }
         if let Some(refusal) = doubles_refusal {
             // A set of doubles cannot be backed; nothing ground or broke.
             ctx.audio.play("ui/error");
@@ -326,8 +414,12 @@ impl DrivingState {
             // clutch comes back in -- is played by update_audio when it
             // actually happens, the way an automatic's engagement is.
             ctx.audio
-                .play_bank("vehicle/shift_manual", "vehicle/gear_shift");
+                .play_bank("vehicle/shift_auto", "vehicle/gear_shift");
             self.manual_engage_clunk_pending = true;
+            if by_touch && from == NEUTRAL && gear >= 1 {
+                // Retires the gear sentence in the touch neutral line.
+                self.note_instruction_demonstrated(ctx, super::touch::TOUCH_GEAR_FROM_NEUTRAL);
+            }
             ctx.say(&result.message);
             if let Some(tutorial) = self.tutorial.as_mut() {
                 tutorial.on_gear_engaged(ctx);
@@ -341,10 +433,17 @@ impl DrivingState {
             ));
         } else if result.grind {
             ctx.audio.play("vehicle/gear_grind");
-            ctx.say(&format!(
-                "Grinding gears! Hold {} to press the clutch first.",
-                ctx.control_hint("clutch")
-            ));
+            // A touch shift works its own clutch: there is no step to name.
+            if self.driving_hints(ctx) && !ctx.touch_hints() {
+                ctx.say(&format!(
+                    "Grinding gears! Hold {} to press the clutch first.",
+                    ctx.control_hint("clutch")
+                ));
+            } else if ctx.touch_hints() {
+                ctx.say("Grinding gears!");
+            } else {
+                ctx.say("Grinding gears! Clutch in first.");
+            }
         } else {
             ctx.say(&result.message);
         }

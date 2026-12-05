@@ -224,6 +224,14 @@ fn hold_on_the_drums(grade_pct: f64, set_mph: f64, seconds: f64) -> Held {
     // grade runs out mid-measurement and the drums start cooling.
     let run_mi = set_mph * seconds / 3600.0 + 2.0;
     let mut harness = loaded_run("Drums", grade_pct, set_mph, run_mi, false);
+    // The settle rule prices Realistic drums on purpose: Chill heats them at
+    // a fraction of that, and keeping the rule unscaled keeps the jake line
+    // and descent control speaking on the same grades in both modes.
+    harness
+        .app
+        .ctx
+        .settings
+        .set_physics_mode(ff_core::settings::DrivingPhysicsMode::Realistic);
     let mut warranted = false;
     let mut peak = 0.0f64;
     let mut speeds = Vec::new();
@@ -304,8 +312,8 @@ const HOLD_SECONDS: f64 = 900.0;
 
 #[test]
 #[cfg_attr(
-    ci_quick,
-    ignore = "sweep: a grid of grades and speeds held on the drums -- left to the nightly by --cfg ci_quick"
+    not(feature = "slow-tests"),
+    ignore = "sweep: a grid of grades and speeds held on the drums"
 )]
 fn test_the_retarder_line_is_where_the_drums_stop_holding() {
     let held: Vec<Held> = [1.0, 2.0, 3.0, 4.0, 4.5, 5.0, 6.0]

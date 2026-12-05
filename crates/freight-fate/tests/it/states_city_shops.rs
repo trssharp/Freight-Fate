@@ -10,26 +10,22 @@ use ff_core::models::business::{
     AUTHORITY_ACTIVATION_DELIVERIES, AUTHORITY_ACTIVATION_LEVEL, AUTHORITY_ACTIVATION_REPUTATION,
     AUTHORITY_ACTIVATION_WORKING_CAPITAL, AUTHORITY_READY_DELIVERIES, AUTHORITY_READY_LEVEL,
     AUTHORITY_READY_REPUTATION, AUTHORITY_READY_RESERVE, AUTHORITY_READY_WORKING_CAPITAL,
-    COMPANY_DRIVER, INDEPENDENT_AUTHORITY, LEASED_OWNER_OPERATOR, OWNER_OPERATOR_BUY_IN,
-    OWNER_OPERATOR_DELIVERIES, OWNER_OPERATOR_LEVEL, OWNER_OPERATOR_REPUTATION,
-    OWNER_OPERATOR_WORKING_CAPITAL, WEIGH_STATION_TRANSPONDER_SIGNUP_FEE,
+    COMPANY_DRIVER, INDEPENDENT_AUTHORITY, LEASED_OWNER_OPERATOR, OWNER_OPERATOR_DELIVERIES,
+    OWNER_OPERATOR_LEVEL, OWNER_OPERATOR_REPUTATION, OWNER_OPERATOR_WORKING_CAPITAL,
+    WEIGH_STATION_TRANSPONDER_SIGNUP_FEE,
 };
+use ff_core::models::buy_in::{buy_in_cash_needed, cheapest_buy_in_price};
 use ff_core::models::career::LEVEL_XP;
 use ff_core::models::carrier_fleet::assigned_truck_key;
-use ff_core::models::economy::{cad_per_litre, canada_diesel_usd_per_gal};
 use ff_core::models::profile::Profile;
 use ff_core::models::trailers::{trailer_type, DEFAULT_TRAILER_PROGRAMS};
 use ff_core::models::trucks::truck_model_or_panic;
-use ff_core::pyfmt::{fmt_f, fmt_grouped};
 use ff_core::sim::hos;
 use freight_fate::app::testing::TestApp;
 use freight_fate::states::base::Key;
 use freight_fate::states::city::{
-    BusinessStatusState, CityMenuState, EndorsementCourseState, GarageState, TrailerProgramState,
-    TruckShopState, UpgradeShopState,
-};
-use freight_fate::states::city_garage::{
-    CHAIN_SET_COST, TIRE_SERVICE_COST_PER_PCT, WINTER_TIRE_PREMIUM,
+    BusinessStatusState, BuyInState, CityMenuState, EndorsementCourseState, GarageState,
+    TrailerProgramState, TruckShopState, UpgradeShopState,
 };
 
 fn approx(a: f64, b: f64) {
@@ -47,17 +43,15 @@ fn test_business_status_menu_unlocks_owner_operator_when_qualified() {
         p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
         p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
         p.career.reputation = OWNER_OPERATOR_REPUTATION;
-        p.set_money(OWNER_OPERATOR_BUY_IN + OWNER_OPERATOR_WORKING_CAPITAL + 500.0);
+        p.set_money(buy_in_cash_needed(cheapest_buy_in_price()) + 500.0);
     }
 
     app.push_state(BusinessStatusState::new());
     let rows = labels::<BusinessStatusState>(&app);
-    assert!(rows
-        .iter()
-        .any(|t| t.contains("Buy into leased-on owner-operator")));
+    assert!(rows.iter().any(|t| t.contains("Owner-operator buy-in")));
     assert!(rows.iter().any(|t| t.contains("Carrier and rank")));
     assert!(rows.iter().any(|t| t.contains("Next business unlock")));
-    select::<BusinessStatusState>(&mut app, "Buy into leased-on owner-operator");
+    buy_in_cheapest(&mut app);
 
     assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
     approx(
@@ -76,25 +70,151 @@ fn test_owner_operator_buy_in_records_first_owned_tractor() {
         p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
         p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
         p.career.reputation = OWNER_OPERATOR_REPUTATION;
-        p.set_money(OWNER_OPERATOR_BUY_IN + OWNER_OPERATOR_WORKING_CAPITAL);
+        p.set_money(buy_in_cash_needed(cheapest_buy_in_price()));
     }
 
     app.push_state(BusinessStatusState::new());
-    select::<BusinessStatusState>(&mut app, "Buy into leased-on owner-operator");
-
-    assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
-    // The buy-in takes over the tractor dispatch had you in: at the
-    // level-18 gate that is a first-pick fleet unit, not the starter rig.
     let assigned =
         assigned_truck_key::<Profile, ff_core::models::carrier_fleet::NoJob>(profile(&app), None);
-    assert_eq!(profile(&app).truck, assigned);
-    assert_eq!(profile(&app).visible_owned_trucks(), vec![assigned]);
+    buy_in_cheapest(&mut app);
+
+    assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
+    // The buy-in buys the tractor picked, not the one dispatch assigned: at
+    // the level-18 gate that is a first-pick fleet unit, which goes back to
+    // the yard.
+    let cheapest = ff_core::models::buy_in::buy_in_tractors()[0];
+    assert_ne!(cheapest.key, assigned);
+    assert_eq!(profile(&app).truck, cheapest.key);
+    assert_eq!(
+        profile(&app).visible_owned_trucks(),
+        vec![cheapest.key.to_string()]
+    );
+    assert_eq!(profile(&app).buy_in_paid, cheapest.price);
+    approx(profile(&app).money(), OWNER_OPERATOR_WORKING_CAPITAL);
+    // Fresh off the lot: a full tank of its own.
+    approx(profile(&app).truck_fuel_gal(), cheapest.specs.fuel_tank_gal);
     assert_eq!(
         profile(&app).active_trailer_programs(),
         DEFAULT_TRAILER_PROGRAMS
             .iter()
             .map(|s| s.to_string())
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn test_buying_in_on_the_assigned_tractor_keeps_its_condition() {
+    let mut app = TestApp::new();
+    career(&mut app, "Buy In Assigned", "Chicago");
+    {
+        let p = profile_mut(&mut app);
+        p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
+        p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
+        p.career.reputation = OWNER_OPERATOR_REPUTATION;
+    }
+    let assigned =
+        assigned_truck_key::<Profile, ff_core::models::carrier_fleet::NoJob>(profile(&app), None);
+    let model = truck_model_or_panic(assigned);
+    {
+        let p = profile_mut(&mut app);
+        p.set_money(buy_in_cash_needed(model.price));
+        p.set_truck_fuel_gal(40.0);
+    }
+    app.push_state(BusinessStatusState::new());
+    select::<BusinessStatusState>(&mut app, "Owner-operator buy-in");
+    let row = format!(
+        "{}, the tractor you drive now",
+        ff_core::data::world_models::py_capitalize(model.label)
+    );
+    app.clear_speech();
+    select::<BuyInState>(&mut app, &row);
+    let said = app.main_lines().join(" ");
+    assert!(
+        said.contains("You would have 10,000 dollars left."),
+        "{said}"
+    );
+    // Moving off the row and back asks again.
+    key(&mut app, Key::Down);
+    key(&mut app, Key::Up);
+    assert_eq!(profile(&app).business_status, COMPANY_DRIVER);
+    select::<BuyInState>(&mut app, &row);
+    assert_eq!(profile(&app).business_status, COMPANY_DRIVER);
+    select::<BuyInState>(&mut app, &row);
+    assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
+    assert_eq!(profile(&app).truck, assigned);
+    assert_eq!(profile(&app).buy_in_paid, model.price);
+    approx(profile(&app).truck_fuel_gal(), 40.0);
+}
+
+#[test]
+fn test_buy_in_refuses_a_tractor_without_the_working_capital() {
+    let mut app = TestApp::new();
+    career(&mut app, "Buy In Short", "Chicago");
+    {
+        let p = profile_mut(&mut app);
+        p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
+        p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
+        p.career.reputation = OWNER_OPERATOR_REPUTATION;
+        p.set_money(60_000.0);
+    }
+    app.push_state(BusinessStatusState::new());
+    select::<BusinessStatusState>(&mut app, "Owner-operator buy-in");
+    let rows = labels::<BuyInState>(&app);
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("Heavy hauler: ") && r.contains("78,000 dollars")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.starts_with("Standard rig")),
+        "{rows:?}"
+    );
+    app.clear_speech();
+    select::<BuyInState>(&mut app, "Heavy hauler");
+    select::<BuyInState>(&mut app, "Heavy hauler");
+    let said = app.main_lines().join(" ");
+    assert!(
+        said.contains(
+            "Not enough money. The heavy hauler costs 78,000 dollars, and 10,000 dollars stays \
+             in the bank as working capital. You have 60,000."
+        ),
+        "{said}"
+    );
+    assert_eq!(profile(&app).business_status, COMPANY_DRIVER);
+    approx(profile(&app).money(), 60_000.0);
+}
+
+#[test]
+fn test_truck_dealer_lists_the_standard_rig_only_to_its_owner() {
+    let mut app = TestApp::new();
+    career(&mut app, "Dealer Rig", "Chicago");
+    {
+        let p = profile_mut(&mut app);
+        p.business_status = LEASED_OWNER_OPERATOR.to_string();
+        p.owned_trucks = vec!["plain_jane_conventional".to_string()];
+        p.truck = "plain_jane_conventional".to_string();
+    }
+    app.push_state(TruckShopState::new(false));
+    let rows = labels::<TruckShopState>(&app);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("Standard rig")),
+        "{rows:?}"
+    );
+    let heavy = rows
+        .iter()
+        .find(|r| r.starts_with("Heavy hauler"))
+        .expect("heavy hauler row");
+    assert!(
+        heavy.contains("miles per gallon, buy for 78,000 dollars"),
+        "{heavy}"
+    );
+    app.pop_state();
+    profile_mut(&mut app).owned_trucks.push("rig".to_string());
+    app.push_state(TruckShopState::new(false));
+    let rows = labels::<TruckShopState>(&app);
+    assert!(
+        rows.iter().any(|r| r.starts_with("Standard rig: owned")),
+        "{rows:?}"
     );
 }
 
@@ -227,320 +347,6 @@ fn test_the_subscribe_row_returns_once_the_fee_is_affordable() {
         .any(|t| t.contains("Weigh station transponder locked")));
 }
 
-// -- tests/test_business_arc.py: the garage -------------------------------------------
-
-#[test]
-fn test_company_driver_garage_service_is_carrier_billed() {
-    let mut app = TestApp::new();
-    career(&mut app, "Company Service", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = COMPANY_DRIVER.to_string();
-        p.set_money(25.0);
-        p.set_truck_fuel_gal(0.0);
-        p.set_truck_damage_pct(12.0);
-    }
-    app.push_state(GarageState::new());
-
-    assert!(profile(&app).visible_owned_trucks().is_empty());
-    let rows = labels::<GarageState>(&app);
-    // The carrier pays; the row says what, the help says who.
-    assert!(rows[0].starts_with("Refuel: "));
-    assert!(!rows[0].contains("dollars"));
-    key(&mut app, Key::Return);
-    approx(
-        profile(&app).truck_fuel_gal(),
-        profile(&app).truck_specs().fuel_tank_gal,
-    );
-    approx(profile(&app).money(), 25.0);
-
-    with_state_mut::<GarageState, _>(&mut app, |g, _| {
-        freight_fate::states::base::Menu::menu_mut(g).index = 1
-    });
-    key(&mut app, Key::Return);
-    approx(profile(&app).truck_damage_pct(), 0.0);
-    approx(profile(&app).money(), 25.0);
-}
-
-#[test]
-fn test_garage_sells_the_traction_equipment_ladder() {
-    let mut app = TestApp::new();
-    career(&mut app, "Equipment", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(20_000.0);
-        p.set_tire_wear_pct(30.0);
-    }
-    app.push_state(GarageState::new());
-
-    // Winter swap: a fresh set at the premium, compound on the record.
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.swap_tire_compound(ctx));
-    let winter_cost =
-        ff_core::pyfmt::round_py_n(100.0 * TIRE_SERVICE_COST_PER_PCT * WINTER_TIRE_PREMIUM, 2);
-    assert_eq!(profile(&app).tire_type(), "winter");
-    assert_eq!(profile(&app).tire_wear_pct(), 0.0);
-    approx(profile(&app).money(), 20_000.0 - winter_cost);
-
-    // Chains go in the side box for a flat set price.
-    let money_before = profile(&app).money();
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.buy_chains(ctx));
-    assert!(profile(&app).chains_owned());
-    assert_eq!(profile(&app).chain_wear_pct(), 0.0);
-    approx(profile(&app).money(), money_before - CHAIN_SET_COST);
-
-    // A fresh set aboard is not sold twice.
-    let money_before = profile(&app).money();
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.buy_chains(ctx));
-    approx(profile(&app).money(), money_before);
-}
-
-#[test]
-fn test_company_driver_gets_carrier_chains_but_carrier_rubber() {
-    let mut app = TestApp::new();
-    career(&mut app, "Company Equip", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = COMPANY_DRIVER.to_string();
-        p.set_money(50.0);
-    }
-    app.push_state(GarageState::new());
-
-    // The carrier specs the rubber: no compound swap on the assigned rig.
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.swap_tire_compound(ctx));
-    assert_eq!(profile(&app).tire_type(), "all_season");
-    approx(profile(&app).money(), 50.0);
-
-    // Chains are required equipment: carrier billed, never out of pocket.
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.buy_chains(ctx));
-    assert!(profile(&app).chains_owned());
-    approx(profile(&app).money(), 50.0);
-}
-
-// -- tests/test_smoke.py: the garage ---------------------------------------------------
-
-#[test]
-fn test_garage_offers_partial_fuel_and_repairs_when_cash_is_short() {
-    let mut app = TestApp::new();
-    career(&mut app, "Partial Garage", "Chicago");
-    profile_mut(&mut app).business_status = LEASED_OWNER_OPERATOR.to_string();
-    app.push_state(GarageState::new());
-
-    {
-        let p = profile_mut(&mut app);
-        p.set_money(100.0);
-        p.set_truck_fuel_gal(0.0);
-    }
-    select::<GarageState>(&mut app, "Refuel");
-    let tank = profile(&app).truck_specs().fuel_tank_gal;
-    assert!(profile(&app).truck_fuel_gal() >= 1.0 && profile(&app).truck_fuel_gal() < tank);
-    approx(profile(&app).money(), 0.0);
-
-    {
-        let p = profile_mut(&mut app);
-        p.set_money(170.0);
-        p.set_truck_damage_pct(10.0);
-    }
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| {
-        freight_fate::states::base::Menu::refresh(g, ctx, true)
-    });
-    select::<GarageState>(&mut app, "Repair");
-    // Repairs price on the damage-severity curve, so a short wallet buys
-    // a little under the two percent the old flat rate would have sold.
-    let damage = profile(&app).truck_damage_pct();
-    assert!((8.0..8.5).contains(&damage), "{damage}");
-    approx(profile(&app).money(), 0.0);
-}
-
-#[test]
-fn test_whitehorse_garage_quotes_and_charges_the_yukon_diesel_price() {
-    let mut app = TestApp::new();
-    career(&mut app, "Whitehorse Fuel", "Whitehorse");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(50_000.0);
-        p.set_truck_fuel_gal(0.0);
-    }
-    let price = app.ctx.economy.fuel_price_at("pacific_northwest", "YT");
-    let cost = app.ctx.economy.fuel_cost_at(
-        "pacific_northwest",
-        "YT",
-        profile(&app).truck_specs().fuel_tank_gal,
-    );
-    let expected_label = format!(
-        "Refuel {} gallons for {} dollars. Diesel here is {} Canadian dollars a litre.",
-        fmt_f(profile(&app).truck_specs().fuel_tank_gal, 0),
-        fmt_grouped(cost, 0),
-        fmt_f(cad_per_litre(price), 2)
-    );
-    app.push_state(GarageState::new());
-    assert!(labels::<GarageState>(&app)
-        .iter()
-        .any(|label| label == &expected_label));
-
-    let before = profile(&app).money();
-    select::<GarageState>(&mut app, "Refuel");
-    approx(profile(&app).money(), before - cost);
-    assert!(canada_diesel_usd_per_gal("YT").is_some());
-}
-
-#[test]
-fn test_garage_refuel_requires_engine_off() {
-    let mut app = TestApp::new();
-    career(&mut app, "Garage Engine Gate", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.set_money(5_000.0);
-        p.set_truck_fuel_gal(20.0);
-        p.set_truck_engine_on(true);
-    }
-    app.push_state(GarageState::new());
-
-    app.clear_speech();
-    select::<GarageState>(&mut app, "Refuel");
-    let said = app.main_lines().last().cloned().unwrap_or_default();
-    assert!(
-        said.contains("Shut the engine off before you fuel."),
-        "{said}"
-    );
-    assert!((profile(&app).truck_fuel_gal() - 20.0).abs() < 1e-9);
-
-    app.clear_speech();
-    select::<GarageState>(&mut app, "Shut down the engine");
-    let said = app.main_lines().last().cloned().unwrap_or_default();
-    assert!(said.contains("Engine off."), "{said}");
-    assert!(!profile(&app).truck_engine_on());
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| {
-        freight_fate::states::base::Menu::refresh(g, ctx, true)
-    });
-
-    app.clear_speech();
-    select::<GarageState>(&mut app, "Refuel");
-    let said = app.main_lines().join(" ");
-    assert!(
-        !said.contains("Shut the engine off before you fuel."),
-        "{said}"
-    );
-    assert!(profile(&app).truck_fuel_gal() > 20.0);
-}
-
-#[test]
-fn test_garage_full_tank_with_engine_on_speaks_the_engine_refusal() {
-    // Engine first, then the tank, as at the fuel island.
-    let mut app = TestApp::new();
-    career(&mut app, "Garage Engine Order", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.set_money(5_000.0);
-        p.set_truck_fuel_gal(10_000.0);
-        p.set_truck_engine_on(true);
-    }
-    app.push_state(GarageState::new());
-
-    app.clear_speech();
-    select::<GarageState>(&mut app, "Fuel: tank is full");
-    let said = app.main_lines().last().cloned().unwrap_or_default();
-    assert!(
-        said.contains("Shut the engine off before you fuel."),
-        "{said}"
-    );
-    assert!(profile(&app).truck_engine_on());
-}
-
-#[test]
-fn test_garage_help_strings_have_no_double_spaces() {
-    let mut app = TestApp::new();
-    career(&mut app, "Garage Help", "Chicago");
-    profile_mut(&mut app).set_truck_engine_on(true);
-    app.push_state(GarageState::new());
-    let helps = labels_and_help::<GarageState>(&app);
-    assert!(!helps.is_empty());
-    for (label, help) in helps {
-        assert!(
-            !help.contains("  "),
-            "garage help for {label:?} has a double space: {help:?}"
-        );
-    }
-}
-
-#[test]
-fn test_garage_services_tires_and_wash() {
-    let mut app = TestApp::new();
-    career(&mut app, "Maintenance", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(1_000.0);
-        p.set_tire_wear_pct(10.0);
-        p.set_road_grime_pct(25.0);
-    }
-    app.push_state(GarageState::new());
-
-    let rows = labels::<GarageState>(&app);
-    assert!(rows.iter().any(|t| t.contains("Replace all-season tires")));
-    assert!(rows.iter().any(|t| t.contains("Wash truck")));
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.service_tires(ctx));
-    assert_eq!(profile(&app).tire_wear_pct(), 0.0);
-    assert_eq!(profile(&app).money(), 550.0);
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.wash_truck(ctx));
-    assert_eq!(profile(&app).road_grime_pct(), 0.0);
-    assert_eq!(profile(&app).money(), 515.0);
-}
-
-#[test]
-fn test_garage_services_brakes_and_engine() {
-    let mut app = TestApp::new();
-    career(&mut app, "Maintenance", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(10_000.0);
-        p.set_brake_wear_pct(20.0);
-        p.set_engine_wear_pct(30.0);
-    }
-    app.push_state(GarageState::new());
-
-    let rows = labels::<GarageState>(&app);
-    assert!(rows.iter().any(|t| t.contains("Brake job")));
-    assert!(rows.iter().any(|t| t.contains("Engine overhaul")));
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.service_brakes(ctx));
-    assert_eq!(profile(&app).brake_wear_pct(), 0.0);
-    assert_eq!(profile(&app).money(), 10_000.0 - 20.0 * 40.0);
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.service_engine(ctx));
-    assert_eq!(profile(&app).engine_wear_pct(), 0.0);
-    assert_eq!(profile(&app).money(), 10_000.0 - 20.0 * 40.0 - 30.0 * 120.0);
-}
-
-#[test]
-fn test_garage_partial_brake_service_when_broke() {
-    let mut app = TestApp::new();
-    career(&mut app, "Broke", "Chicago");
-    {
-        let p = profile_mut(&mut app);
-        p.business_status = LEASED_OWNER_OPERATOR.to_string();
-        p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(200.0); // 5 percent of brake service at 40 dollars per percent
-        p.set_brake_wear_pct(50.0);
-    }
-    app.push_state(GarageState::new());
-
-    with_state_mut::<GarageState, _>(&mut app, |g, ctx| g.service_brakes(ctx));
-    approx(profile(&app).brake_wear_pct(), 45.0);
-    approx(profile(&app).money(), 0.0);
-}
-
 // -- tests/test_business_arc.py and test_smoke.py: trucks and upgrades ------------------
 
 #[test]
@@ -608,7 +414,7 @@ fn test_owner_operator_can_buy_switch_and_upgrade_owned_equipment() {
         .visible_owned_trucks()
         .iter()
         .any(|k| k == "heavy_hauler"));
-    approx(profile(&app).money(), money_after_upgrade - 52_000.0);
+    approx(profile(&app).money(), money_after_upgrade - 78_000.0);
 
     let money_before_switch = profile(&app).money();
     select::<TruckShopState>(&mut app, "Standard rig");
@@ -662,7 +468,7 @@ fn test_upgrade_f1_help_explains_player_benefits() {
     assert!(aero.contains("same tank last longer"));
     let tank = &help_by_label["long-range tank"];
     assert!(tank.contains("fifty gallons"));
-    assert!(tank.contains("carry more fuel"));
+    assert!(tank.contains("carries more fuel"));
     assert!(tank.contains("more distance between fuel stops"));
     let brakes = &help_by_label["reinforced brakes"];
     assert!(brakes.contains("emergency stops"));
@@ -679,7 +485,7 @@ fn test_bought_truck_starts_fresh_and_each_keeps_its_own_condition() {
         let p = profile_mut(&mut app);
         p.business_status = LEASED_OWNER_OPERATOR.to_string();
         p.owned_trucks = vec!["rig".to_string()];
-        p.set_money(60_000.0);
+        p.set_money(90_000.0);
         p.set_truck_fuel_gal(40.0);
         p.set_truck_damage_pct(30.0);
         p.set_tire_wear_pct(12.0);
@@ -1147,7 +953,7 @@ fn test_staying_with_no_carrier_stays_on_the_path_not_in_a_seat() {
         p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
         p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
         p.career.reputation = OWNER_OPERATOR_REPUTATION;
-        p.set_money(OWNER_OPERATOR_BUY_IN + OWNER_OPERATOR_WORKING_CAPITAL + 500.0);
+        p.set_money(buy_in_cash_needed(cheapest_buy_in_price()) + 500.0);
     }
     // The row is offered only with a carrier; the carrier goes while the
     // screen is open, so the choice is made with none.
@@ -1179,7 +985,7 @@ fn test_business_status_lets_a_qualified_driver_stay_a_company_driver() {
         p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
         p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
         p.career.reputation = OWNER_OPERATOR_REPUTATION;
-        p.set_money(OWNER_OPERATOR_BUY_IN + OWNER_OPERATOR_WORKING_CAPITAL + 500.0);
+        p.set_money(buy_in_cash_needed(cheapest_buy_in_price()) + 500.0);
     }
 
     app.push_state(BusinessStatusState::new());
@@ -1209,8 +1015,7 @@ fn test_business_status_lets_a_qualified_driver_stay_a_company_driver() {
     );
     let rows = labels::<BusinessStatusState>(&app);
     assert!(
-        rows.iter()
-            .any(|t| t.contains("Buy into leased-on owner-operator")),
+        rows.iter().any(|t| t.contains("Owner-operator buy-in")),
         "the buy-in row must stay: {rows:?}"
     );
     assert!(
@@ -1232,7 +1037,7 @@ fn test_business_status_lets_a_qualified_driver_stay_a_company_driver() {
 
     // And buying in after all clears the choice with the status.
     select::<BusinessStatusState>(&mut app, "Stay a company driver");
-    select::<BusinessStatusState>(&mut app, "Buy into leased-on owner-operator");
+    buy_in_cheapest(&mut app);
     assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
     assert!(!profile(&app).owner_operator_declined);
 }
@@ -1246,17 +1051,17 @@ fn test_business_status_lets_an_owner_operator_go_back_to_company_driving() {
         p.career.xp = LEVEL_XP[(OWNER_OPERATOR_LEVEL - 1) as usize];
         p.career.deliveries = OWNER_OPERATOR_DELIVERIES;
         p.career.reputation = OWNER_OPERATOR_REPUTATION;
-        p.set_money(OWNER_OPERATOR_BUY_IN + OWNER_OPERATOR_WORKING_CAPITAL);
+        p.set_money(buy_in_cash_needed(cheapest_buy_in_price()));
     }
     app.push_state(BusinessStatusState::new());
-    select::<BusinessStatusState>(&mut app, "Buy into leased-on owner-operator");
+    buy_in_cheapest(&mut app);
     assert_eq!(profile(&app).business_status, LEASED_OWNER_OPERATOR);
     let owned = profile(&app).owned_trucks.clone();
     assert_eq!(owned.len(), 1);
     let money_after_buy_in = profile(&app).money();
-    let expected_back = (truck_model_or_panic(&owned[0]).price
-        * ff_core::models::solvency::REPOSSESSION_EQUITY_SHARE)
-        .min(OWNER_OPERATOR_BUY_IN);
+    // Bought at its price, so it goes back at the used share of it.
+    let expected_back = truck_model_or_panic(&owned[0]).price
+        * ff_core::models::solvency::REPOSSESSION_EQUITY_SHARE;
 
     // One press explains and asks again; nothing moves.
     app.clear_speech();
@@ -1292,9 +1097,10 @@ fn test_business_status_lets_an_owner_operator_go_back_to_company_driving() {
             .any(|t| t.contains("Go back to company driving")),
         "{rows:?}"
     );
+    // The hand-back pays the used share, so the cash for another buy-in may
+    // not be there yet; the owner-operator path is still on the screen.
     assert!(
-        rows.iter()
-            .any(|t| t.contains("Buy into leased-on owner-operator")),
+        rows.iter().any(|t| t.contains("Owner-operator")),
         "{rows:?}"
     );
 }

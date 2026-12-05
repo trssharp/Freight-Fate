@@ -116,10 +116,10 @@ pub const CREDENTIALS: &[Credential] = &[
         prereqs: &[],
         wait_days: 0.0,
         needs_clean_record: false,
-        unlocks: "a manual-spec pay differential on drives made on a manual gearbox",
+        unlocks: "a small pay bonus for drives in a manual truck",
         announcement: "You retook the skills test in a manual truck, and the automatic-only \
-             restriction is off your license. Drives made on a manual gearbox now \
-             pay a small manual-spec differential in the settlement.",
+             restriction is off your license. Drives in a manual truck now pay a \
+             small bonus at settlement.",
     },
     // -- Certificates: carrier training ------------------------------------
     Credential {
@@ -185,6 +185,28 @@ pub const CREDENTIALS: &[Credential] = &[
         unlocks: "electronics and packaged industrial chemicals",
         announcement: "You earned the high-value certificate. Electronics jobs are now \
              available.",
+    },
+    // Live cattle. No CDL endorsement covers animals (49 CFR 383.93); the
+    // major beef packers have required the Beef Quality Assurance
+    // Transportation certificate from every cattle hauler since January 1,
+    // 2020. The real course is free and takes two to four hours, so this
+    // one costs nothing and takes three. Sponsored at level 6, after the
+    // assigned loads have taught smooth driving.
+    Credential {
+        key: "livestock_handling",
+        tier: CredentialTier::Certificate,
+        label: "livestock handling",
+        gate_label: "livestock handling certificate",
+        grant_level: Some(6),
+        min_level: 5,
+        course_cost: 0.0,
+        course_hours: 3.0,
+        prereqs: &[],
+        wait_days: 0.0,
+        needs_clean_record: false,
+        unlocks: "live cattle",
+        announcement: "You earned the livestock handling certificate. \
+             Live cattle jobs are now available.",
     },
     // -- Endorsements: the CDL letters -------------------------------------
     Credential {
@@ -310,6 +332,15 @@ pub fn lcv_state(state_code: &str) -> bool {
     LCV_STATES.contains(&state_code)
 }
 
+/// Whether the school offers this course to a career based in
+/// `base_country`. A Canadian career is not offered the doubles or the LCV
+/// course: no Canadian lane posts either freight, twins may not cross, and
+/// a crossing career never hauls between two US cities (director ruling,
+/// 2026-11-25). The row is absent, with no line saying why.
+pub fn course_offered_to(cred: &Credential, base_country: &str) -> bool {
+    !(base_country == "CA" && matches!(cred.key, "doubles_triples" | "lcv"))
+}
+
 /// A course booking judged against everything but money: level, held,
 /// pending, prerequisites, record. Returns `(bookable, reasons)` in the
 /// weigh-station-transponder shape -- every blocking reason, spoken.
@@ -364,6 +395,13 @@ pub fn course_eligibility(
 pub fn course_help_text(cred: &Credential) -> String {
     let mut text = format!("Unlocks {}. ", cred.unlocks);
     match cred.grant_level {
+        // The real cattle haulers' course is free, and so is this one: the
+        // only reason to book it is to start a level early.
+        Some(level) if cred.course_cost <= 0.0 => text.push_str(&format!(
+            "The carrier sponsors it at level {level}, or you can take the free course \
+             yourself from level {}.",
+            cred.min_level
+        )),
         Some(level) => text.push_str(&format!(
             "The carrier sponsors it free at level {level}, or you can pay {} dollars for it \
              yourself from level {}.",
@@ -395,13 +433,28 @@ pub fn course_help_text(cred: &Credential) -> String {
             cred.wait_days as i64
         ));
     }
-    text.push_str(" Enter books it, or says why you do not qualify.");
+    text.push_str(" Enter books it.");
     text
+}
+
+/// [`course_help_text`] on a touch screen: a double tap books it.
+pub fn course_touch_help_text(cred: &Credential) -> String {
+    let text = course_help_text(cred);
+    let mut touch = text
+        .strip_suffix(" Enter books it.")
+        .unwrap_or(&text)
+        .to_string();
+    touch.push_str(" Double tap books it.");
+    touch
 }
 
 /// The one-line menu row for a course: cost, and what makes it activate.
 pub fn course_offer_text(cred: &Credential) -> String {
-    let mut text = format!("{} dollars", fmt_grouped(cred.course_cost, 0));
+    let mut text = if cred.course_cost <= 0.0 {
+        "free".to_string()
+    } else {
+        format!("{} dollars", fmt_grouped(cred.course_cost, 0))
+    };
     if cred.wait_days > 0.0 {
         text.push_str(&format!(
             ", background check clears in about {} days",
@@ -409,7 +462,11 @@ pub fn course_offer_text(cred: &Credential) -> String {
         ));
     }
     if let Some(level) = cred.grant_level {
-        text.push_str(&format!(", carrier-sponsored free at level {level}"));
+        if cred.course_cost <= 0.0 {
+            text.push_str(&format!(", carrier-sponsored at level {level}"));
+        } else {
+            text.push_str(&format!(", carrier-sponsored free at level {level}"));
+        }
     }
     text
 }
@@ -438,13 +495,31 @@ mod tests {
     }
 
     #[test]
+    fn a_free_course_says_free_and_never_zero_dollars() {
+        let cred = credential("livestock_handling").unwrap();
+        assert_eq!(
+            course_offer_text(cred),
+            "free, carrier-sponsored at level 6"
+        );
+        let help = course_help_text(cred);
+        assert!(
+            help.starts_with(
+                "Unlocks live cattle. The carrier sponsors it at level 6, or you can take the \
+                 free course yourself from level 5."
+            ),
+            "{help}"
+        );
+        assert!(!help.contains("0 dollars"));
+    }
+
+    #[test]
     fn the_help_line_says_what_a_course_unlocks_and_both_roads_to_it() {
         let help = course_help_text(credential("refrigerated").unwrap());
         assert_eq!(
             help,
             "Unlocks fresh food and refrigerated goods. The carrier sponsors it free at \
              level 2, or you can pay 900 dollars for it yourself from level 1. Enter books \
-             it, or says why you do not qualify."
+             it."
         );
         let help = course_help_text(credential("hazmat").unwrap());
         assert!(
@@ -512,6 +587,20 @@ mod tests {
             bookable,
             ["manual_transmission", "refrigerated", "flatbed_securement"]
         );
+    }
+
+    #[test]
+    fn a_canadian_career_is_not_offered_doubles_or_lcv() {
+        for key in ["doubles_triples", "lcv"] {
+            let cred = credential(key).unwrap();
+            assert!(!course_offered_to(cred, "CA"), "{key}");
+            assert!(course_offered_to(cred, "US"), "{key}");
+        }
+        for cred in CREDENTIALS {
+            if !matches!(cred.key, "doubles_triples" | "lcv") {
+                assert!(course_offered_to(cred, "CA"), "{}", cred.key);
+            }
+        }
     }
 
     #[test]

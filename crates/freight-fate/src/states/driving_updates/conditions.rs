@@ -5,7 +5,7 @@ use crate::speech::EventPriority;
 use ff_core::models::enforcement::{chain_law_fine, CHAIN_CARRY_FINE_CO};
 use ff_core::pyfmt::{fmt_f, fmt_grouped};
 use ff_core::pyrandom::PyRandom;
-use ff_core::sim::vehicle::MIN_STOPPING_DECEL_MPS2;
+use ff_core::sim::vehicle::{CHAIN_OVERSPEED_MPH, MIN_STOPPING_DECEL_MPS2};
 use ff_core::speech_pacing::SpeechCategory;
 
 use crate::app::{GameContext, SayEvent};
@@ -159,7 +159,7 @@ impl DrivingState {
         let remaining_mi = if on_facility_ramp {
             self.ramp_mi
         } else if !self.trip.finished
-            && self.trip.is_facility_approach_route()
+            && self.trip.on_facility_approach(self.trip.position_mi)
             && !self.trip.outbound
         {
             Some(self.trip.remaining_miles())
@@ -360,7 +360,21 @@ impl DrivingState {
             );
             return;
         }
-        self.hold_approach_speed(remaining_m, ARRIVAL_CREEP_MPH);
+        // The last lengths: the same comfort-rate shed, carried all the way to
+        // the point and floored at the walk, so the truck is still braking
+        // smoothly into the gate rather than down at two miles an hour two
+        // hundred feet out. That flat walk took over a minute on the real
+        // clock a delivery ramp runs on (owner, Jamestown, 2026-11-04: "way,
+        // way, way too slow"). Under the profile, the shed hold drives the
+        // truck back up to it, so an early stop is still impossible.
+        let (hold_mph, lane) = self.arrival_shed_hold_mph(remaining_m, ARRIVAL_CREEP_MPH);
+        self.hold_approach_speed_profile(
+            remaining_m,
+            hold_mph,
+            ARRIVAL_CREEP_MPH,
+            Some(lane),
+            ARRIVAL_CREEP_THROTTLE_MAX,
+        );
     }
 
     /// The pace the arrival keeps on a facility lane `remaining_m` short of
@@ -371,6 +385,12 @@ impl DrivingState {
     /// still moves. The final creep stretch is the caller's. The second
     /// half says which of the two the hold is.
     fn facility_lane_hold_mph(&mut self, remaining_m: f64) -> (f64, LaneHold) {
+        self.arrival_shed_hold_mph(remaining_m, FACILITY_LANE_ROLL_MPH)
+    }
+
+    /// `facility_lane_hold_mph` with the floor chosen by the caller: the
+    /// lane roll out on the lane, the gate walk in the final lengths.
+    fn arrival_shed_hold_mph(&mut self, remaining_m: f64, floor_mph: f64) -> (f64, LaneHold) {
         let (posted_mph, _) = self.trip.speed_limit_at(self.trip.position_mi);
         // On the facility's streets there is no ramp advisory to cap it;
         // the street's own posted number is the lane's.
@@ -387,21 +407,17 @@ impl DrivingState {
         } else {
             LaneHold::Lane
         };
-        (profile_mph.min(lane_mph).max(FACILITY_LANE_ROLL_MPH), kind)
+        (profile_mph.min(lane_mph).max(floor_mph), kind)
     }
 
-    /// The stop profile's pedal for this frame: brake down to `target_mph`
-    /// over `remaining_m`, or hold it with a capped throttle nudge.
+    /// The stop profile's pedal for this frame, with the pedal ceiling chosen
+    /// by the caller: a creep to a point, or the chain ramp's run up to the
+    /// posted limit. Brake down to `target_mph` over `remaining_m`, or hold it
+    /// with a capped throttle nudge.
     ///
     /// Shared by the arrival latch above and the chain ramp's roll to the
     /// streets. Nothing is added while anyone has a foot on the brake, and the
     /// throttle is only ever raised, so a driver's own pedal always wins.
-    fn hold_approach_speed(&mut self, remaining_m: f64, target_mph: f64) {
-        self.hold_approach_speed_with(remaining_m, target_mph, ARRIVAL_CREEP_THROTTLE_MAX);
-    }
-
-    /// `hold_approach_speed` with the pedal ceiling chosen by the caller: a
-    /// creep to a point, or the chain ramp's run up to the posted limit.
     fn hold_approach_speed_with(&mut self, remaining_m: f64, target_mph: f64, throttle_max: f64) {
         self.hold_approach_speed_profile(remaining_m, target_mph, target_mph, None, throttle_max);
     }
@@ -588,23 +604,64 @@ impl DrivingState {
             );
         }
         self.jake_slip_active = slipping;
+        if let Some(abs) = ctx.playtest_abs {
+            self.trip.truck.abs_state = abs;
+        }
+        // The two pedal lines tell the driver what to do with their foot, so
+        // they speak only while it is the driver's own foot on that pedal:
+        // an assist braking or accelerating has nothing for the driver to
+        // ease. The edge is the state AND the foot, so each press that meets
+        // the ABS speaks once. `status` still reports both machines.
+        let abs = self.trip.truck.abs_active() && self.driver_brake_down;
+        if abs && !self.abs_active {
+            ctx.say_event_with(
+                "ABS pulsing. Hold steady on the brake.",
+                SayEvent::new().category(SpeechCategory::Safety),
+            );
+        }
+        self.abs_active = abs;
+        if let Some(traction) = ctx.playtest_drive_traction {
+            self.trip.truck.drive_traction_state = traction;
+        }
+        let spinning = self.trip.truck.drive_wheels_spinning() && self.driver_throttle_down;
+        if spinning && !self.wheelspin_active {
+            ctx.say_event_with(
+                "Drive wheels spinning. Ease off the throttle.",
+                SayEvent::new().category(SpeechCategory::Safety),
+            );
+        }
+        self.wheelspin_active = spinning;
+        // The co-driver's chain work speaks through their notes; the snap's
+        // damage is theirs to note, not a reason to hand back.
+        let warns = self.chain_worker(ctx).speaks();
         if self.trip.truck.chains_just_snapped {
             self.trip.truck.chains_just_snapped = false;
             self.chain_assist_snapped = true;
-            ctx.say_event_with(
-                "A tire chain broke and is flailing. Slow down and pull over to check it.",
-                SayEvent::new().category(SpeechCategory::Safety),
-            );
+            self.co_driver_saw_damage();
+            // The snap is a damage charge, so the line ends with the truck's
+            // damage the way a collision's does (issue 533). The warning
+            // stays its own literal so its translations still match it.
+            let snapped =
+                "A tire chain broke and is flailing. Slow down and pull over to check it.";
+            let damage = self.trip.truck.damage_pct;
+            if warns {
+                ctx.say_event_with(
+                    format!("{snapped} Damage {damage:.0} percent."),
+                    SayEvent::new().category(SpeechCategory::Safety),
+                );
+            }
         }
         if self.trip.truck.chains_on
             && self.trip.truck.chain_wear_pct >= CHAIN_SLAP_WARN_PCT
             && !self.chain_slap_said
         {
             self.chain_slap_said = true;
-            ctx.say_event_with(
-                "A chain is slapping the fender. Stop soon and tighten it.",
-                SayEvent::new().category(SpeechCategory::Safety),
-            );
+            if warns {
+                ctx.say_event_with(
+                    "A chain is slapping the fender. Stop soon and tighten it.",
+                    SayEvent::new().category(SpeechCategory::Safety),
+                );
+            }
         }
         if self.trip.truck.reefer_just_starved {
             self.trip.truck.reefer_just_starved = false;
@@ -613,18 +670,29 @@ impl DrivingState {
                 SayEvent::new().category(SpeechCategory::Safety),
             );
         }
-        let chains_fast =
-            self.trip.truck.chains_on && self.trip.truck.speed_mph() > CHAIN_SAFE_MPH + 2.0;
-        if chains_fast && !self.chains_fast_active {
+        // An onset is passing chain speed's overspeed number after having
+        // been back at or under chain speed. Each onset is its own line to
+        // the ladder: as one Coaching tip said once per leg, every onset
+        // after the first was dropped as already said, and the chains wore
+        // at the overspeed rate with nothing spoken (brief 3's drive,
+        // 2026-11-23). The ladder still rules every other line as before.
+        let mph = self.trip.truck.speed_mph();
+        let chains_on = self.trip.truck.chains_on;
+        if chains_on && mph > CHAIN_OVERSPEED_MPH && !self.chains_fast_active {
+            self.chains_fast_active = true;
+            self.chains_fast_onsets += 1;
             ctx.say_event_with(
                 format!(
                     "Too fast for chains. Keep under {}.",
                     ctx.settings.speed_text(CHAIN_SAFE_MPH)
                 ),
-                SayEvent::new().category(SpeechCategory::Coaching),
+                SayEvent::new()
+                    .category(SpeechCategory::Coaching)
+                    .key(&format!("chains_fast:{}", self.chains_fast_onsets)),
             );
+        } else if !chains_on || mph <= CHAIN_SAFE_MPH {
+            self.chains_fast_active = false;
         }
-        self.chains_fast_active = chains_fast;
     }
 
     /// Stop planning's no-chains reminder: before a chain-law area where the
@@ -648,10 +716,10 @@ impl DrivingState {
         }
         let highway = ahead.highway;
         let line = if ahead.exit_label.is_empty() {
-            format!("Chain law ahead on {highway}. You have no chains.")
+            format!("Chain law on {highway}. You have no chains.")
         } else {
             let exit = ahead.exit_label;
-            format!("Chain law ahead on {highway} at {exit}. You have no chains.")
+            format!("Chain law on {highway} at {exit}. You have no chains.")
         };
         // Advice, not a warning: queued behind whatever is speaking.
         ctx.say_event_with(
@@ -667,13 +735,21 @@ impl DrivingState {
     /// the midpoint of an active control out of compliance and the checkpoint
     /// at the bottom of the grade may have your number. One citation per area
     /// per level; the roll is seeded, so a reload does not re-roll the dice.
+    ///
+    /// Only a truck that rolled into the area under a posted law is warned,
+    /// held or cited there, and only to a level no higher than the one at
+    /// entry (`ChainAreaEntry`): one let onto the grade on a bare road, or
+    /// legally at a lower level, meets the snow, not a ticket (owner report,
+    /// 2026-11-22).
     pub fn update_chain_law(&mut self, ctx: &mut GameContext) {
         let level = self.trip.chain_law_level();
+        let here_area = self.observe_chain_area();
         // The assist pulling in to chain up is not rolling in without chains.
         if level == 0 || self.trip.truck.speed_mph() < 3.0 || self.chain_up_pending() {
             return;
         }
-        let Some(area) = self.trip.chain_law_area_at(self.trip.position_mi) else {
+        let Some(area) = here_area.filter(|area| self.chain_area_entry.under_law(*area, level))
+        else {
             return;
         };
         // Winter tires never excuse a semi, except at Wyoming Level 1;
@@ -723,7 +799,7 @@ impl DrivingState {
         if !self.chain_law_cited.insert(key) {
             ctx.audio.play("ui/warning");
             ctx.say_event_with(
-                format!("Chain checkpoint. The officer stops you again. {after}"),
+                format!("Chain control. The officer stops you again. {after}"),
                 SayEvent::queued()
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Navigation),
@@ -733,7 +809,7 @@ impl DrivingState {
         if self.new_driver_warning(ctx) {
             ctx.audio.play("ui/warning");
             ctx.say_event_with(
-                format!("Chain checkpoint. An officer stops you and gives you a warning. {after}"),
+                format!("Chain control. An officer stops you and gives you a warning. {after}"),
                 SayEvent::queued()
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Navigation),
@@ -769,7 +845,7 @@ impl DrivingState {
         // queue instead of an interrupt that could erase one.
         ctx.say_event_with(
             format!(
-                "Chain checkpoint. An officer stops you and writes a chain-law citation, {} \
+                "Chain control. An officer stops you and writes a chain-law citation, {} \
                  dollars.{} {after} You have {} dollars.",
                 fmt_grouped(fine, 0),
                 construction_zone_fine_clause(zone),
@@ -781,7 +857,18 @@ impl DrivingState {
         );
     }
 
-    /// Stop the truck on the checkpoint apron with the parking brake set.
+    /// Look at the chain-law area the truck is in under the law as it
+    /// stands (`ChainAreaEntry::observe`), and return that area. The
+    /// checkpoint and the patrol both look first; a second look in a frame
+    /// changes nothing.
+    pub fn observe_chain_area(&mut self) -> Option<usize> {
+        let area = self.trip.chain_law_area_at(self.trip.position_mi);
+        self.chain_area_entry
+            .observe(area, self.trip.chain_law_level());
+        area
+    }
+
+    /// Stop the truck at the chain control with the parking brake set.
     pub fn hold_at_chain_checkpoint(&mut self, ctx: &mut GameContext) {
         self.chain_checkpoint_hold = true;
         let truck = &mut self.trip.truck;
@@ -804,6 +891,8 @@ impl DrivingState {
         }
         if self.trip.truck.chains_on || self.trip.chain_law_level() == 0 {
             self.chain_checkpoint_hold = false;
+            // The officer's line is the lift line here.
+            self.trip.chain_law_lift_to_speak = None;
             if self.trip.truck.chains_on {
                 ctx.say_event_with(
                     "Chains on. The officer waves you back onto the highway.",
@@ -820,9 +909,9 @@ impl DrivingState {
         if !self.trip.truck.parking_brake || self.trip.truck.velocity_mps > 0.0 {
             self.hold_at_chain_checkpoint(ctx);
             let line = if self.usable_chains_aboard(ctx) {
-                "Held at the chain checkpoint. Put your chains on from the pause menu."
+                "Held at the chain control. Put your chains on from the pause menu."
             } else {
-                "Held at the chain checkpoint. You have no chains. Call dispatch for a set, \
+                "Held at the chain control. You have no chains. Call dispatch for a set, \
                  wait here until the chain law lifts, or turn back."
             };
             ctx.say_event_with(line, SayEvent::new().category(SpeechCategory::Navigation));
@@ -844,6 +933,7 @@ impl DrivingState {
         loop {
             if self.trip.chain_law_level() == 0 {
                 self.chain_checkpoint_hold = false;
+                self.trip.chain_law_lift_to_speak = None;
                 return Some(format!(
                     "The chain law lifted after {}. The officer waves you back onto the \
                      highway.",
@@ -858,21 +948,21 @@ impl DrivingState {
                 let waited_text = ff_core::sim::hos::duration_text(waited / 60.0);
                 return Some(match (waited > 0.0, turn_back) {
                     (true, true) => format!(
-                        "You waited {waited_text}, and your 14-hour duty window is nearly used \
-                         up. The chain law still stands. Sleep at the checkpoint from the pause \
+                        "You waited {waited_text}, and your duty window is nearly used \
+                         up. The chain law still stands. Sleep at the chain control from the pause \
                          menu, or turn back."
                     ),
                     (true, false) => format!(
-                        "You waited {waited_text}, and your 14-hour duty window is nearly used \
-                         up. The chain law still stands. Sleep at the checkpoint from the pause \
+                        "You waited {waited_text}, and your duty window is nearly used \
+                         up. The chain law still stands. Sleep at the chain control from the pause \
                          menu."
                     ),
-                    (false, true) => "Your 14-hour duty window is nearly used up. The chain law \
-                                      still stands. Sleep at the checkpoint from the pause menu, \
+                    (false, true) => "Your duty window is nearly used up. The chain law \
+                                      still stands. Sleep at the chain control from the pause menu, \
                                       or turn back."
                         .to_string(),
-                    (false, false) => "Your 14-hour duty window is nearly used up. The chain \
-                                       law still stands. Sleep at the checkpoint from the pause \
+                    (false, false) => "Your duty window is nearly used up. The chain \
+                                       law still stands. Sleep at the chain control from the pause \
                                        menu."
                         .to_string(),
                 });
@@ -883,14 +973,13 @@ impl DrivingState {
                     ff_core::sim::hos::duration_text(waited / 60.0)
                 ));
             }
-            advance_rest_clock(
+            advance_on_duty_clock(
                 self,
                 ctx,
                 CHAIN_WAIT_STEP_MIN,
                 Some("on_duty_not_driving"),
-                "chain checkpoint",
+                "chain control",
             );
-            hos_mut_of(ctx).on_duty(CHAIN_WAIT_STEP_MIN);
             waited += CHAIN_WAIT_STEP_MIN;
             // The sky is re-polled by `advance_rest_clock` (live weather
             // included); the warnings need asking again here, since they are
@@ -899,7 +988,7 @@ impl DrivingState {
         }
     }
 
-    /// After a sleep at the checkpoint: ask again for the warnings and the
+    /// After a sleep at the chain control: ask again for the warnings and the
     /// live sky where the truck stands, and release the hold when the law
     /// lifted overnight. Returns the line to add: the lift, or that the law
     /// still stands. None when the truck was not held.
@@ -912,10 +1001,12 @@ impl DrivingState {
         }
         self.refresh_weather_alerts_here(ctx);
         self.trip.weather.update(0.0);
+        self.trip.refresh_chain_control();
         if self.trip.chain_law_level() > 0 {
             return Some("The chain law still stands.");
         }
         self.chain_checkpoint_hold = false;
+        self.trip.chain_law_lift_to_speak = None;
         Some("The chain law lifted overnight. The officer waves you back onto the highway.")
     }
 
@@ -958,12 +1049,12 @@ impl DrivingState {
         Some(if limit.kind == "break" {
             format!(
                 "Turning back takes {drive}, more driving than you have before your 30-minute \
-                 break. Wait here, which counts as your break, or sleep at the checkpoint."
+                 break. Wait here, which counts as your break, or sleep at the chain control."
             )
         } else {
             format!(
                 "Turning back takes {drive} of driving, more than your hours allow. Wait here \
-                 for the chain law to lift, or sleep at the checkpoint from the pause menu."
+                 for the chain law to lift, or sleep at the chain control from the pause menu."
             )
         })
     }
@@ -1005,7 +1096,7 @@ impl DrivingState {
         let city = ctx.world.city(&key).map(|c| c.name.clone()).unwrap_or(key);
         ctx.audio.play("ui/warning");
         Some(format!(
-            "You turned back to {city}, {} behind the checkpoint, in {} minutes. The chain law \
+            "You turned back to {city}, {} behind the chain control, in {} minutes. The chain law \
              ahead still stands.",
             ctx.settings.distance_text(miles, false),
             fmt_f(minutes, 0)
@@ -1096,7 +1187,7 @@ impl DrivingState {
             fine,
             false,
             false,
-            "No chains aboard on a Colorado chain-carry corridor",
+            "No chains aboard on a Colorado road that requires carrying them",
         );
         ctx.audio.play("ui/error");
         ctx.say_event_with(

@@ -4,7 +4,8 @@
 //! Saves are `.ffsave` files: a magic header plus zlib-compressed JSON, signed
 //! inside with this install's HMAC key. The container keeps casual
 //! hand-editing out of career state; the signature is the actual tamper
-//! check, and a failed check marks the profile as modified rather than
+//! check. Sealing-enabled releases encrypt this container through `sealed`.
+//! A failed inner signature check marks the profile as modified rather than
 //! refusing to load it. Plain `.json` saves from older versions still load
 //! and are converted in place.
 //!
@@ -44,18 +45,32 @@ use crate::models::start_options::{DEFAULT_START_KEY, START_MODE_COMPANY};
 use crate::models::trailers::{normalized_trailer_programs, DEFAULT_TRAILER_PROGRAMS};
 use crate::models::trucks::{build_truck_specs, NO_UPGRADES};
 use crate::sim::hos::{DutyLog, HosClock};
+use crate::sim::stimulant::Loan;
 use crate::sim::vehicle::{TruckSpecs, TruckState};
 
+mod border_authority;
 pub mod condition;
 pub mod origin;
 pub mod paths;
+mod persistence;
 pub mod plausibility;
+pub mod sealed;
 pub mod serialize;
 pub mod signing;
+pub use border_authority::border_authority_eligibility;
+mod stage;
+mod stimulant;
 mod traits;
 
+mod carryover;
+mod copy_forward;
+pub use carryover::{carry_over_1_9_dict, CarrierChoiceRow};
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_border_authority;
+#[cfg(test)]
+mod tests_carryover;
 #[cfg(test)]
 mod tests_compat;
 #[cfg(test)]
@@ -68,8 +83,10 @@ mod tests_portable;
 mod tests_python_fixture;
 
 pub use condition::{fresh_condition, truck_tank_gal, CONDITION_FIELDS};
+pub use copy_forward::copy_forward_1_9_careers;
 pub use paths::{
-    data_dir, data_dir_if_allowed, game_root, profiles_dir, save_root, SaveRoots, DATA_DIR_ENV,
+    career_data_dir, data_dir, data_dir_if_allowed, game_root, profiles_dir, save_root, SaveRoots,
+    DATA_DIR_ENV,
 };
 pub use signing::{
     decode_save_bytes, encode_save_bytes, is_signature_valid, signature_for,
@@ -91,7 +108,7 @@ pub const SAVE_VERSION: i64 = 11;
 // careers from earlier lines do not carry over (owner ruling, 2026-08-08):
 // the load gate turns them away without touching the file, which stays
 // playable by the 1.8 builds that wrote it.
-pub const CREATED_LINE: &str = "1.9";
+pub const CREATED_LINE: &str = "2.0";
 
 // The first save version only 1.9 builds ever wrote. The 1.8 line (dev and
 // every stable release) stops at SAVE_VERSION 5; versions 6 and up were
@@ -168,6 +185,10 @@ pub const PROFILE_FIELDS: &[&str] = &[
     "owned_trailers",
     "turnpike_program_notice_seen",
     "owner_operator_declined",
+    "buy_in_paid",
+    "carryover",
+    "border_authority",
+    "border_authority_ready_h",
     "career",
     "driving_record",
     "selection_score",
@@ -232,7 +253,7 @@ fn notify_save_listener(profile: &Profile) {
 /// stamps). A `cargo run` binary in `target/` has none and stays a source
 /// checkout.
 pub fn is_frozen() -> bool {
-    std::env::current_exe()
+    crate::settings::paths::game_executable()
         .ok()
         .map(|exe| {
             crate::data::data_resources::resource_dir_for_executable(
@@ -264,7 +285,7 @@ pub fn baked_version_beside(executable: &Path) -> Option<String> {
 
 /// `freight_fate._baked_version()` for the running executable.
 pub fn baked_version() -> Option<String> {
-    baked_version_beside(&std::env::current_exe().ok()?)
+    baked_version_beside(&crate::settings::paths::game_executable().ok()?)
 }
 
 /// `freight_fate.__version__`: the baked version in a packaged build, else the
@@ -294,6 +315,14 @@ pub struct LegacyCareerError {
     pub path: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{name}: career created on the newer {line} line")]
+pub struct NewerCareerError {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub line: String,
+}
+
 /// Why `Profile::load` refused a file.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -301,6 +330,8 @@ pub enum LoadError {
     Integrity(#[from] ProfileIntegrityError),
     #[error(transparent)]
     LegacyCareer(#[from] LegacyCareerError),
+    #[error(transparent)]
+    NewerCareer(#[from] NewerCareerError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -324,13 +355,76 @@ pub fn is_pre_1_9_save(data: &Map<String, Value>) -> bool {
     }
 }
 
+pub fn newer_career_line(data: &Map<String, Value>) -> Option<&str> {
+    let line = data.get("created_line")?.as_str()?;
+    (release_line(line)? > release_line(CREATED_LINE)?).then_some(line)
+}
+
+/// The explicit release line when it predates this build's line.
+pub fn older_career_line(data: &Map<String, Value>) -> Option<&str> {
+    let line = data.get("created_line")?.as_str()?;
+    (release_line(line)? < release_line(CREATED_LINE)?).then_some(line)
+}
+
+fn release_line(line: &str) -> Option<(u64, u64)> {
+    let (major, minor) = line.split_once('.')?;
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|c| c.is_ascii_digit())
+        || !minor.bytes().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// `path` with the file name as it is spelled on disk. A sealed save is bound
+/// to its exact file name, so on a case-insensitive drive a differently
+/// capitalized path opens the file but fails the seal.
+fn with_on_disk_casing(path: &Path) -> PathBuf {
+    let (Some(parent), Some(wanted)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return path.to_path_buf();
+    };
+    let mut fallback = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == wanted {
+            return path.to_path_buf();
+        }
+        if fallback.is_none()
+            && name.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
+        {
+            fallback = Some(parent.join(name));
+        }
+    }
+    fallback.unwrap_or_else(|| path.to_path_buf())
+}
+
+pub fn newer_career_file(path: &Path) -> Option<NewerCareerError> {
+    let path = &with_on_disk_casing(path);
+    let (raw, _) = sealed::read(path).ok()?;
+    let (data, _) = decode_save_bytes(&raw).ok()?;
+    Some(NewerCareerError {
+        name: data
+            .get("name")
+            .filter(|v| py_truthy(v))
+            .map(py_str)
+            .unwrap_or_else(|| "Driver".to_string()),
+        path: Some(path.to_path_buf()),
+        line: newer_career_line(&data)?.to_string(),
+    })
+}
+
 /// Whether an on-disk save was created before the 1.9 line.
 ///
 /// Unreadable files are not legacy saves -- they fail the load gate on their
 /// own terms. Used by the new-career flow so starting over with the same
 /// driver name can never overwrite a career an earlier build still owns.
 pub fn is_pre_1_9_save_file(path: &Path) -> bool {
-    let Ok(raw) = std::fs::read(path) else {
+    let Ok((raw, _)) = sealed::read(&with_on_disk_casing(path)) else {
         return false;
     };
     match decode_save_bytes(&raw) {
@@ -457,6 +551,19 @@ pub struct Profile {
     /// the nudges toward it stop. Cleared by buying in or by reopening the
     /// plan from the same screen.
     pub owner_operator_declined: bool,
+    /// What the owner-operator buy-in paid for the first owned tractor: its
+    /// catalog price. 0 for a tractor from a 1.9 or earlier buy-in, the
+    /// owner-operator start, or a driver who owns nothing; going back to
+    /// company driving and repossession set it back to 0.
+    pub buy_in_paid: f64,
+    /// Where a career copied from 1.9 stands (see `models::carryover`):
+    /// native for a 2.0 start, settled, or a carrier choice still owed.
+    pub carryover: crate::models::carryover::Carryover,
+    /// An independent's authority to haul loads that leave the country (see
+    /// `models::border_authority`). Saved as `border_authority` and
+    /// `border_authority_ready_h`; written only by
+    /// `Profile::apply_border_authority_event`.
+    pub border_authority: crate::models::border_authority::BorderAuthority,
     pub career: Career,
     // Citations, serious violations, and CDL standing. Enforcement outlives a
     // trip: the old build kept the felony count on the trip snapshot and then
@@ -543,6 +650,9 @@ impl Default for Profile {
             owned_trailers: Vec::new(),
             turnpike_program_notice_seen: true,
             owner_operator_declined: false,
+            buy_in_paid: 0.0,
+            carryover: crate::models::carryover::Carryover::Native,
+            border_authority: crate::models::border_authority::BorderAuthority::NotHeld,
             career: Career::new(),
             driving_record: DrivingRecord::new(),
             selection_score: SAFETY_RECORD_BASELINE,
@@ -613,6 +723,13 @@ impl Profile {
         )
     }
 
+    /// The country this career is based in: the lane table's answer for
+    /// its carrier key ([`cross_border::carrier_base`]), so the course rows,
+    /// the move-up line and the board agree on it.
+    pub fn base_country(&self) -> &'static str {
+        crate::models::jobs::cross_border::carrier_base(&self.carrier_key).code()
+    }
+
     /// Re-derive `home_terminal_city` for the current hiring carrier: kept
     /// when it is already one of that carrier's terminal cities, otherwise
     /// the carrier's nearest terminal city to it (or to `current_city` when
@@ -626,13 +743,24 @@ impl Profile {
         );
     }
 
-    /// Switch to another carrier: its terminal becomes home (the truck stays
-    /// put) and the last delivered/dropped facility no longer applies.
+    /// Switch to another carrier: its terminal for where the driver lives
+    /// becomes home (the truck stays put) and the last delivered/dropped
+    /// facility no longer applies. Picked from the home city (else where
+    /// the truck is), never from the old terminal: a Fairbanks driver moved
+    /// to Chatanika Freight Lines kept the Milwaukee fallback terminal,
+    /// which is out of a regional's radius (2.0 review, 2026-11-21).
     pub fn change_carrier(&mut self, key: &str, name: &str) {
         self.carrier_key = key.to_string();
         self.carrier_name = name.to_string();
         self.parked_facility.clear();
-        self.rehome_to_carrier();
+        let lives = if self.home_city.trim().is_empty() {
+            self.current_city.clone()
+        } else {
+            self.home_city.clone()
+        };
+        self.home_terminal_city =
+            serialize::migrate_home_terminal_city(self.hiring_carrier(), "", &lives);
+        self.note_carrier_changed();
     }
 
     /// Where this driver lives: `home_city`, else the home terminal city,
@@ -697,6 +825,7 @@ impl Profile {
         self.driving_record.let_go_by = firing_key.to_string();
         self.parked_facility.clear();
         self.dispatch_board_cache = None;
+        self.note_carrier_changed();
         match crate::models::carriers::fallback_carrier_for(world, &pick_from, firing_key) {
             Some(carrier) => {
                 self.carrier_key = carrier.key.clone();
@@ -745,6 +874,7 @@ impl Profile {
         if crate::models::enforcement::carrier_termination_due(self) {
             self.driving_record.sufferance_carrier_key = opening.carrier.key.clone();
         }
+        self.note_carrier_changed();
     }
 
     /// The carrier's home terminal ("{Carrier} {City} terminal"), if any.
@@ -1157,7 +1287,7 @@ impl Profile {
         let expired: Vec<Value> = self
             .active_buffs
             .iter()
-            .filter(|b| now_h >= json_f64(b.get("expires_h"), 0.0))
+            .filter(|b| !Loan::is_entry(b) && now_h >= json_f64(b.get("expires_h"), 0.0))
             .cloned()
             .collect();
         if !expired.is_empty() {
@@ -1222,168 +1352,5 @@ impl Profile {
         self.calendar_offset_hours = 0.0;
         self.calendar_offset_hours =
             target_hour.rem_euclid(24.0) - self.calendar_game_hours().rem_euclid(24.0);
-    }
-
-    // -- persistence -----------------------------------------------------------
-
-    /// `profile.path`: where this profile saves.
-    pub fn path(&self) -> PathBuf {
-        save_path_for(&self.name)
-    }
-
-    /// Write the signed, packed save atomically; returns its path.
-    pub fn save(&self) -> std::io::Result<PathBuf> {
-        let path = self.path();
-        if !self.money_guard.matches(self.money) {
-            origin::forget_origin(&self.name);
-        }
-        let tmp = path.with_extension("ffsave.tmp");
-        std::fs::write(&tmp, encode_save_bytes(&self.to_dict()))?;
-        std::fs::rename(&tmp, &path)?;
-        // A converted legacy save keeps one plain-JSON copy as .json.bak so an
-        // older game version can be rolled back to; the live file is packed.
-        let legacy = path.with_extension("json");
-        if legacy.exists() {
-            let _ = std::fs::rename(&legacy, legacy.with_extension("json.bak"));
-        }
-        notify_save_listener(self);
-        Ok(path)
-    }
-
-    /// `Profile.load(path)` for the running build.
-    pub fn load(path: &Path) -> Result<Profile, LoadError> {
-        Self::load_with(path, is_frozen())
-    }
-
-    /// `Profile.load(path)` with `is_frozen()` pinned (the skip-signing flag
-    /// is honored only from source).
-    pub fn load_with(path: &Path, frozen: bool) -> Result<Profile, LoadError> {
-        let raw = std::fs::read(path)?;
-        let (data, packed) = match decode_save_bytes(&raw) {
-            Ok(decoded) => decoded,
-            Err(err) => {
-                // Unreadable beyond repair: move it aside so the picker's spoken
-                // warning stays truthful and the file is not re-tried every visit.
-                let _ = signing::quarantine(path);
-                return Err(err.into());
-            }
-        };
-        if is_pre_1_9_save(&data) {
-            // A career from the 1.8 line or earlier. 1.9 starts everyone fresh
-            // (the rebalanced arc cannot absorb old-scale careers), so refuse
-            // before any signature check, migration, or resave can touch the
-            // file: it stays intact on disk, still playable by the build that
-            // wrote it.
-            let name = match data.get("name") {
-                Some(v) if py_truthy(v) => py_str(v),
-                _ => "Driver".to_string(),
-            };
-            return Err(LegacyCareerError {
-                name,
-                path: Some(path.to_path_buf()),
-            }
-            .into());
-        }
-        let signed = data.contains_key(SIGNATURE_FIELD);
-        let skip = signing_checks_disabled_when(frozen);
-        let mut resign = false;
-        let mut tampered = false;
-        if signed && !is_signature_valid(&data) {
-            if skip {
-                // Re-save below so the file gets a valid local signature and
-                // keeps loading once the dev flag is off again.
-                log::warn!(
-                    "Signature check skipped for {} (FREIGHT_FATE_SKIP_SAVE_SIGNING)",
-                    path.display()
-                );
-                resign = true;
-            } else {
-                tampered = true;
-            }
-        } else if !signed && !skip {
-            // Every build of the 1.9 line signs what it writes, and a save
-            // from before the line was refused above, so a save that reaches
-            // here unsigned had its signature taken off by hand -- packed or
-            // plain. Plain unsigned JSON used to keep an amnesty as the shape
-            // of saves from before signing; none of those load any more, and
-            // the amnesty had become the easy way to edit a career: write the
-            // numbers as JSON and the game signed them for you.
-            tampered = true;
-        }
-        let mut profile = Profile::from_dict(&data);
-        let money_impossible =
-            plausibility::money_is_impossible(profile.money, profile.career.total_earnings);
-        if !skip && money_impossible {
-            // Signed or not: a balance rewritten while the game ran is signed
-            // by the game itself, so the file looks honest and the number
-            // does not.
-            log::warn!(
-                "{}: balance {} is more than {} of lifetime earnings could hold",
-                path.display(),
-                profile.money,
-                profile.career.total_earnings
-            );
-            tampered = true;
-        }
-        if tampered || resign {
-            // Only a copy from another computer (a good file whose signature
-            // this data directory cannot check) records where it came from:
-            // the raw dict, before migration or marking, is what the other
-            // computer backed up. Any other reason forgets an earlier record.
-            let copied = signed
-                && !skip
-                && !money_impossible
-                && !data.get("integrity_modified").is_some_and(py_truthy);
-            if copied {
-                let (_, hash) = origin::cloud_content(&Value::Object(data.clone()));
-                origin::record_origin(&profile.name, &hash);
-            } else {
-                origin::forget_origin(&profile.name);
-            }
-        }
-        if tampered && !profile.integrity_modified {
-            profile.integrity_modified = true;
-            profile.integrity_notice_pending = true;
-        }
-        if profile.needs_migration_resave || resign || !signed || tampered || !packed {
-            profile.save()?;
-        }
-        Ok(profile)
-    }
-
-    /// Every save on disk, newest first; a packed save shadows a leftover
-    /// legacy twin of the same career.
-    pub fn list_saves() -> Vec<PathBuf> {
-        let dir = profiles_dir();
-        let mut found: IndexMap<String, PathBuf> = IndexMap::new();
-        let entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        for suffix in [LEGACY_SAVE_SUFFIX, SAVE_SUFFIX] {
-            for path in &entries {
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string());
-                let Some(name) = name else { continue };
-                if let Some(stem) = name.strip_suffix(suffix) {
-                    found.insert(stem.to_string(), path.clone());
-                }
-            }
-        }
-        let mut saves: Vec<PathBuf> = found.into_values().collect();
-        saves.sort_by_key(|p| {
-            std::cmp::Reverse(
-                p.metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-            )
-        });
-        saves
-    }
-
-    /// Remove this profile's save files (packed and legacy).
-    pub fn delete(&self) {
-        let path = self.path();
-        origin::forget_origin(&self.name);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("json"));
     }
 }

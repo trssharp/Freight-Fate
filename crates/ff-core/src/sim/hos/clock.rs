@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::pyjson::{py_float_or, py_iter, py_max, py_repr_str, py_str, py_str_or};
 use super::{
     cycle_limit, duration_text, is_duty_status, is_non_enforced, limits, positive_minutes,
-    HosRules, ALASKA_CYCLE_LIMIT_MIN, ALASKA_DRIVE_LIMIT_MIN, ALASKA_ON_DUTY_LIMIT_MIN,
+    FullNight, HosRules, ALASKA_CYCLE_LIMIT_MIN, ALASKA_DRIVE_LIMIT_MIN, ALASKA_ON_DUTY_LIMIT_MIN,
     ALASKA_RESTART_MIN, BREAK_MIN, CANADA_CYCLE_WINDOW_MIN, CANADA_NORTH_CYCLE_LIMIT_MIN,
     CANADA_NORTH_DRIVE_LIMIT_MIN, CANADA_NORTH_ON_DUTY_LIMIT_MIN, CANADA_NORTH_SHIFT_LIMIT_MIN,
     CANADA_RESTART_MIN, CANADA_SOUTH_CYCLE_LIMIT_MIN, CANADA_SOUTH_DRIVE_LIMIT_MIN,
@@ -318,6 +318,10 @@ pub struct HosClock {
     /// consecutive off-duty/sleeper minutes toward the selected cycle restart;
     /// unlike `off_duty_min` this is never capped at `SLEEP_MIN`
     pub restart_off_min: f64,
+    /// Live cattle are aboard, so the 30-minute break does not apply
+    /// ([`Self::waive_break`]). Not saved: the drive sets it again on its
+    /// first frame, and the readouts stop naming a break that never comes.
+    pub break_waived: bool,
 }
 
 impl Default for HosClock {
@@ -341,6 +345,7 @@ impl Default for HosClock {
             cycle_clock_min: 0.0,
             cycle_entries: Vec::new(),
             restart_off_min: 0.0,
+            break_waived: false,
         }
     }
 }
@@ -380,6 +385,31 @@ impl HosClock {
         self.off_duty_min = 0.0;
         self.record_non_driving(minutes);
         self.advance_cycle(minutes, true);
+    }
+
+    /// Time the hours-of-service rules do not count: driving livestock
+    /// within 150 air miles of where they were loaded or where they go
+    /// (49 CFR 395.1(k)). The calendar moves on, so the 8-day window keeps
+    /// sliding, but no limit is spent and no rest is earned.
+    pub fn exempt(&mut self, minutes: f64) {
+        let minutes = positive_minutes(minutes);
+        self.cycle_clock_min += minutes;
+        self.cycle_entries
+            .retain(|e| e.end_min > self.cycle_clock_min - CYCLE_WINDOW_MIN);
+    }
+
+    /// The 30-minute break does not apply while livestock are aboard
+    /// (49 CFR 395.3(a)(3)(ii), as the FAST Act amended it): the clock that
+    /// would call for one is held at zero.
+    pub fn waive_break(&mut self) {
+        self.since_break_min = 0.0;
+        self.break_waived = true;
+        self.warned.retain(|w| !w.starts_with("break:"));
+    }
+
+    /// The cattle are off: the break counts again from zero.
+    pub fn restore_break(&mut self) {
+        self.break_waived = false;
     }
 
     /// Off-duty time. Short breaks do not extend the 14-hour window.
@@ -423,6 +453,12 @@ impl HosClock {
         self.off_duty(minutes);
     }
 
+    /// The full night on offer under the rules in force, with the road
+    /// ahead staying in Canada or not ([`FullNight::choose`]).
+    pub fn full_night(&self, road_ahead_stays_in_canada: bool) -> FullNight {
+        FullNight::choose(self.rules, road_ahead_stays_in_canada)
+    }
+
     /// A full 10-hour off-duty reset: a fresh shift (`sleep()` in Python,
     /// which defaults the status to the sleeper berth).
     pub fn sleep(&mut self) {
@@ -430,16 +466,38 @@ impl HosClock {
         self.sleep_as("sleeper_berth");
     }
 
-    /// A full cycle restart under the selected rules, recorded as a
-    /// sleeper-berth reset.
+    /// The full night: on an 8-hour night, the berth time still owed (8
+    /// hours from a fresh stop), which ends the Canadian counts and leaves
+    /// the US counts running; on a 10-hour night the full reset of
+    /// [`Self::sleep`], which ends both.
+    pub fn rest_reset(&mut self, night: FullNight) {
+        match night {
+            FullNight::EightHours => {
+                let owed = self.reset_minutes_left(night).unwrap_or(night.minutes());
+                self.sleeper(owed);
+            }
+            FullNight::TenHours => self.sleep(),
+        }
+    }
+
+    /// A full cycle restart under the selected rules, recorded as one
+    /// sleeper-berth reset of the restart's true length (34 hours, 36 in
+    /// Canada), not the 10 hours of a night.
     pub fn restart(&mut self) {
-        self.advance_cycle(self.restart_threshold_min(), false);
-        self.sleep_as("sleeper_berth");
+        let minutes = self.restart_threshold_min();
+        self.advance_cycle(minutes, false);
+        self.reset_as("sleeper_berth", minutes);
     }
 
     /// A full 10-hour off-duty reset recorded under `status`.
     pub fn sleep_as(&mut self, status: &str) {
-        self.record_event(status, SLEEP_MIN, "full_reset");
+        self.reset_as(status, SLEEP_MIN);
+    }
+
+    /// A full off-duty reset recorded under `status` as one rest period of
+    /// `minutes`: a fresh shift, whatever the length of the rest.
+    pub(super) fn reset_as(&mut self, status: &str, minutes: f64) {
+        self.record_event(status, minutes, "full_reset");
         self.driving_min = 0.0;
         self.duty_min = 0.0;
         self.shift_on_duty_min = 0.0;
@@ -461,7 +519,7 @@ impl HosClock {
     /// Advance the cycle ledger. `on_duty` minutes accrue; anything else
     /// builds toward the selected restart. An entry counts whole until its
     /// end falls out of the trailing 8-day window.
-    fn advance_cycle(&mut self, minutes: f64, on_duty: bool) {
+    pub(super) fn advance_cycle(&mut self, minutes: f64, on_duty: bool) {
         self.cycle_clock_min += minutes;
         if on_duty {
             self.restart_off_min = 0.0;
@@ -508,9 +566,23 @@ impl HosClock {
             .map(|limit| limit - self.cycle_used_min_within(self.cycle_window_min()))
     }
 
+    /// Whether the rest just taken finished a cycle restart: hours were on
+    /// the ledger before it (`used_before_min`, from [`Self::cycle_used_min`])
+    /// and the restart's off-duty time has now cleared them. A ledger that
+    /// only aged off is not a restart.
+    pub fn cycle_restarted_since(&self, used_before_min: f64) -> bool {
+        used_before_min > 0.0 && self.cycle_used_min() <= 0.0 && self.restart_remaining_min() <= 0.0
+    }
+
     /// Minutes of off-duty time still needed for the selected restart.
     pub fn restart_remaining_min(&self) -> f64 {
         (self.restart_threshold_min() - self.restart_off_min).max(0.0)
+    }
+
+    /// The off-duty time since the driver was last on duty has restarted
+    /// the cycle under the selected rules (34 hours, or 36 in Canada).
+    pub fn restart_complete(&self) -> bool {
+        self.restart_off_min >= self.restart_threshold_min()
     }
 
     /// Select new rules and clear limit warnings so the next thresholds fire.
@@ -527,7 +599,9 @@ impl HosClock {
         true
     }
 
-    fn restart_threshold_min(&self) -> f64 {
+    /// The off-duty time that restarts the cycle under the rules in force:
+    /// 34 hours under US and Alaska rules, 36 under either Canadian set.
+    pub fn restart_threshold_min(&self) -> f64 {
         match self.rules {
             HosRules::CanadaSouth60 | HosRules::CanadaNorth60 => CANADA_RESTART_MIN,
             HosRules::Alaska => ALASKA_RESTART_MIN,
@@ -667,11 +741,11 @@ impl HosClock {
         }
     }
 
-    /// Minutes still owed on a 10-hour reset already under way: resting
-    /// since the wheel, and not yet ten hours of it.
-    pub fn reset_minutes_left(&self) -> Option<f64> {
-        (self.off_duty_min > 0.0 && self.off_duty_min < SLEEP_MIN)
-            .then_some(SLEEP_MIN - self.off_duty_min)
+    /// Minutes still owed on a reset already under way: resting since the
+    /// wheel, and not yet the reset's hours of it (10, 8 in Canada).
+    pub fn reset_minutes_left(&self, night: FullNight) -> Option<f64> {
+        let reset = night.minutes();
+        (self.off_duty_min > 0.0 && self.off_duty_min < reset).then_some(reset - self.off_duty_min)
     }
 
     fn key_is_credited(&self, first: usize, second: usize) -> bool {
@@ -816,34 +890,65 @@ impl HosClock {
 
     // -- rule queries ----------------------------------------------------------
 
-    /// (kind, minutes remaining, what is due) per enforced limit.
-    pub(crate) fn statuses(&self, mode: &str) -> Vec<HosLimit> {
+    /// The US limits from the US counts, whatever rules are in force.
+    fn us_statuses(&self, mode: &str) -> Vec<HosLimit> {
         let Some((us_drive_limit, us_duty_limit, break_after)) = limits(mode) else {
             return Vec::new();
         };
+        let mut limits = vec![
+            HosLimit {
+                kind: "break",
+                remaining_min: break_after - self.since_break_min,
+                due: "you must take a 30 minute break at a rest stop",
+            },
+            HosLimit {
+                kind: "drive",
+                remaining_min: us_drive_limit - self.driving_min,
+                due: "your driving time for this shift ends. You need 10 hours of sleep",
+            },
+            HosLimit {
+                kind: "duty",
+                remaining_min: us_duty_limit - self.duty_min,
+                due: "your duty window closes. You need 10 hours of sleep",
+            },
+            HosLimit {
+                kind: "cycle",
+                remaining_min: cycle_limit(mode).unwrap_or(0.0) - self.cycle_used_min(),
+                due: "your 70-hour cycle is used up. You need a 34-hour restart",
+            },
+        ];
+        if self.break_waived {
+            limits.retain(|limit| limit.kind != "break");
+        }
+        limits
+    }
+
+    /// The limit that comes first on the road ahead. Under Canadian rules on
+    /// a road that enters the United States the US counts decide too, so the
+    /// nearer of the two rule sets' limits (director, 2026-11-25); otherwise
+    /// [`Self::next_limit`].
+    pub fn next_limit_ahead(
+        &self,
+        mode: &str,
+        road_ahead_stays_in_canada: bool,
+    ) -> Option<HosLimit> {
+        let here = self.next_limit(mode);
+        if !self.rules.is_canadian() || road_ahead_stays_in_canada {
+            return here;
+        }
+        self.us_statuses(mode)
+            .into_iter()
+            .chain(here)
+            .min_by(|a, b| a.remaining_min.total_cmp(&b.remaining_min))
+    }
+
+    /// (kind, minutes remaining, what is due) per enforced limit.
+    pub(crate) fn statuses(&self, mode: &str) -> Vec<HosLimit> {
+        if limits(mode).is_none() {
+            return Vec::new();
+        }
         if self.rules == HosRules::Us {
-            return vec![
-                HosLimit {
-                    kind: "break",
-                    remaining_min: break_after - self.since_break_min,
-                    due: "you must take a 30 minute break at a rest stop",
-                },
-                HosLimit {
-                    kind: "drive",
-                    remaining_min: us_drive_limit - self.driving_min,
-                    due: "your driving time for this shift ends. You need 10 hours of sleep",
-                },
-                HosLimit {
-                    kind: "duty",
-                    remaining_min: us_duty_limit - self.duty_min,
-                    due: "your duty window closes. You need 10 hours of sleep",
-                },
-                HosLimit {
-                    kind: "cycle",
-                    remaining_min: cycle_limit(mode).unwrap_or(0.0) - self.cycle_used_min(),
-                    due: "your 70-hour cycle is used up. You need a 34-hour restart",
-                },
-            ];
+            return self.us_statuses(mode);
         }
 
         let rule_limits = self.non_us_limits().expect("non-US rules selected");
@@ -897,6 +1002,30 @@ impl HosClock {
             due: cycle_due,
         });
         statuses
+    }
+
+    /// Driving time left and time left in the legal driving window, in game
+    /// minutes, under the rules the truck is under now: the 11 and 14 hours
+    /// in the US, 13 hours and the 16-hour shift in Canada. None when the
+    /// mode enforces nothing.
+    pub fn drive_and_window_left_min(&self, mode: &str) -> Option<(f64, f64)> {
+        let (drive_limit, duty_limit, _) = limits(mode)?;
+        Some(match self.non_us_limits() {
+            None => (
+                (drive_limit - self.driving_min).max(0.0),
+                (duty_limit - self.duty_min).max(0.0),
+            ),
+            Some(rule) => {
+                let window = match rule.shift_limit {
+                    Some(limit) => limit - rule.shift_used,
+                    None => rule.duty_limit - rule.duty_used,
+                };
+                (
+                    (rule.drive_limit - rule.drive_used).max(0.0),
+                    window.max(0.0),
+                )
+            }
+        })
     }
 
     /// Game minutes until the nearest limit, or None when not enforced.
@@ -1033,6 +1162,69 @@ impl HosClock {
 
     /// Spoken status for the C key and Tab report.
     pub fn summary(&self, mode: &str) -> String {
+        self.summary_with(mode, true)
+    }
+
+    /// The hours readout with the road ahead in it: under Canadian rules on
+    /// a road that enters the United States, the US hours line (and a split
+    /// rest under way, after it) follows the Canadian sentence, because the
+    /// US counts decide once the truck crosses (director, 2026-11-25). On a
+    /// road that stays in Canada, and under any other rules, it is
+    /// [`Self::summary`].
+    pub fn summary_ahead(&self, mode: &str, road_ahead_stays_in_canada: bool) -> String {
+        let summary = self.summary(mode);
+        if !self.rules.is_canadian() || road_ahead_stays_in_canada {
+            return summary;
+        }
+        match self.us_hours_readout(mode) {
+            Some(us) => format!("{summary} {us}"),
+            None => summary,
+        }
+    }
+
+    /// "US hours rules. {} of driving and {} on duty left.", from the US
+    /// counts whatever rules are in force, in the shape of the Alaska line;
+    /// None with enforcement off.
+    pub fn us_hours_line(&self, mode: &str) -> Option<String> {
+        if is_non_enforced(mode) {
+            return None;
+        }
+        let (drive_limit, duty_limit, _) = limits(mode)?;
+        Some(format!(
+            "US hours rules. {} of driving and {} on duty left.",
+            duration_text(py_max(0.0, drive_limit - self.driving_min) / 60.0),
+            duration_text(py_max(0.0, duty_limit - self.duty_min) / 60.0),
+        ))
+    }
+
+    /// [`Self::us_hours_line`] with a US split rest under way after it: the
+    /// one place a split sentence is spoken under Canadian rules.
+    pub fn us_hours_readout(&self, mode: &str) -> Option<String> {
+        let line = self.us_hours_line(mode)?;
+        Some(match self.split_pending_summary() {
+            Some(pending) => format!("{line} {pending}"),
+            None => line,
+        })
+    }
+
+    /// [`Self::split_pending_summary`] where it is spoken on its own: under
+    /// US and Alaska rules. The split is a US rule, so under Canadian rules
+    /// it is said only after the US hours line ([`Self::us_hours_readout`]).
+    pub fn split_pending_spoken(&self) -> Option<&'static str> {
+        if self.rules.is_canadian() {
+            None
+        } else {
+            self.split_pending_summary()
+        }
+    }
+
+    /// The summary without the ELD status sentence: the hours alone, for a
+    /// warning where the status tells the driver nothing.
+    pub fn hours_summary(&self, mode: &str) -> String {
+        self.summary_with(mode, false)
+    }
+
+    fn summary_with(&self, mode: &str, with_status: bool) -> String {
         if is_non_enforced(mode) {
             return ENFORCEMENT_OFF.to_string();
         }
@@ -1043,7 +1235,7 @@ impl HosClock {
             limits(mode).expect("HOS mode is realistic or relaxed");
         let drive_left = py_max(0.0, drive_limit - self.driving_min) / 60.0;
         let duty_left = py_max(0.0, duty_limit - self.duty_min) / 60.0;
-        let break_left = py_max(0.0, break_after - self.since_break_min) / 60.0;
+        let break_left = self.break_left_h(break_after);
         if self.in_violation(mode) {
             let blown: Vec<&str> = self
                 .statuses(mode)
@@ -1075,20 +1267,24 @@ impl HosClock {
         };
         let hours = if duty_left <= break_left {
             format!(
-                "Hours of service: {} of driving left, {} left in the 14-hour window.",
+                "Hours of service: {} of driving left, {} left in the duty window.",
                 duration_text(drive_left),
                 duration_text(duty_left),
             )
         } else {
             format!(
                 "Hours of service: {} of driving left, 30-minute break due in {}, \
-                 {} left in the 14-hour window.",
+                 {} left in the duty window.",
                 duration_text(drive_left),
                 duration_text(break_left),
                 duration_text(duty_left),
             )
         };
-        let mut sentences = vec![status, hours];
+        let mut sentences = if with_status {
+            vec![status, hours]
+        } else {
+            vec![hours]
+        };
         if let Some(remaining) = self
             .cycle_remaining_min(mode)
             .filter(|r| *r <= CYCLE_SPEAK_MIN)
@@ -1226,12 +1422,21 @@ impl HosClock {
         (
             py_max(0.0, drive_limit - self.driving_min) / 60.0,
             py_max(0.0, duty_limit - self.duty_min) / 60.0,
-            py_max(0.0, break_after - self.since_break_min) / 60.0,
+            self.break_left_h(break_after),
         )
     }
 
+    /// Hours until the 30-minute break, or infinity while it is waived.
+    fn break_left_h(&self, break_after: f64) -> f64 {
+        if self.break_waived {
+            f64::INFINITY
+        } else {
+            py_max(0.0, break_after - self.since_break_min) / 60.0
+        }
+    }
+
     /// Which blown limit ended the shift, or None; the driving clock leads.
-    fn shift_over_kind(&self, mode: &str) -> Option<&'static str> {
+    pub fn shift_over_kind(&self, mode: &str) -> Option<&'static str> {
         let statuses = self.statuses(mode);
         let blown = |kind: &str| {
             statuses
@@ -1339,6 +1544,9 @@ impl HosClock {
         if limits(mode).is_none() {
             return format!("Break: none required. {ENFORCEMENT_OFF}");
         }
+        if self.break_waived && self.shift_over_kind(mode).is_none() {
+            return "No 30-minute break is required with cattle aboard.".to_string();
+        }
         let (_drive_left, duty_left, break_left) = self.hours_left(mode);
         let over = self.shift_over_kind(mode);
         let mut answer;
@@ -1363,7 +1571,7 @@ impl HosClock {
                 answer.push_str(&if terse {
                     format!(", duty window {}", duration_text(duty_left))
                 } else {
-                    format!(", {} left in the 14-hour window", duration_text(duty_left))
+                    format!(", {} left in the duty window", duration_text(duty_left))
                 });
             }
         }
@@ -1443,7 +1651,7 @@ impl HosClock {
                 ". Your 30-minute break is overdue and comes first"
             });
         }
-        match self.split_pending_summary() {
+        match self.split_pending_spoken() {
             Some(pending) => format!("{text}. {pending}"),
             None => format!("{text}."),
         }
@@ -1544,7 +1752,7 @@ impl HosClock {
             ("duty", duty_left, "your duty window closes"),
             ("cycle", cycle_left, "your 70-hour cycle runs out"),
         ];
-        if duty_left > break_left {
+        if duty_left > break_left && !self.break_waived {
             candidates.push(("break", break_left, "your 30-minute break is due"));
         }
         let mut nearest = candidates[0];
@@ -1584,16 +1792,16 @@ impl HosClock {
         }
         let last = rest_events.last()?;
         if last.status == "sleeper_berth" && last.minutes >= SPLIT_LONG_ALT_MIN {
-            return Some("Sleeper split open: 2 more hours off duty or in the sleeper to pair it.");
+            return Some("Split rest started: 2 more hours off duty or in the sleeper finish it.");
         }
         if last.status == "sleeper_berth" && last.minutes >= SPLIT_LONG_MIN {
-            return Some("Sleeper split open: 3 more hours off duty or in the sleeper to pair it.");
+            return Some("Split rest started: 3 more hours off duty or in the sleeper finish it.");
         }
         if last.minutes >= SPLIT_SHORT_ALT_MIN {
-            return Some("Sleeper split open: 7 more hours in the sleeper to pair it.");
+            return Some("Split rest started: 7 more hours in the sleeper finish it.");
         }
         if last.minutes >= SPLIT_SHORT_MIN {
-            return Some("Sleeper split open: 8 more hours in the sleeper to pair it.");
+            return Some("Split rest started: 8 more hours in the sleeper finish it.");
         }
         None
     }
@@ -1743,6 +1951,7 @@ impl HosClock {
             cycle_clock_min: py_float_or(obj.get("cycle_clock_min"), 0.0).unwrap_or(0.0),
             cycle_entries,
             restart_off_min: py_float_or(obj.get("restart_off_min"), 0.0).unwrap_or(0.0),
+            break_waived: false,
         })
     }
 }

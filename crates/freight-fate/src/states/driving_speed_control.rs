@@ -11,6 +11,7 @@
 //! and where the cruise loop imports them; they are re-exported here so this
 //! module's own surface reads like the Python file's.
 
+use ff_core::pyfmt::round_py;
 use ff_core::sim::trip::is_highway_zone_reason;
 use ff_core::sim::trip_route_helpers::zone_key;
 use ff_core::sim::vehicle::MIN_STOPPING_DECEL_MPS2;
@@ -106,15 +107,21 @@ impl DrivingState {
         self.cruise_jake_last_step = 0;
         self.cruise_snubbing = false;
         self.pcc_phase = String::new();
+        self.predictive_cruise = self
+            .predictive_cruise
+            .next(ff_core::sim::predictive_cruise::PredictiveCruiseEvent::Disengaged);
         self.climb_cue_said = false;
         self.limp_cruise_said = false;
         self.acc_following = false;
         self.acc_weather_gap_said = false;
         self.acc_limit_capped = false;
-        self.acc_limit_cap_said = None;
-        self.acc_limit_hold = None;
         self.acc_weather_cap_said = None;
-        self.construction_slowdown = None;
+        // The limit drop or work zone cruise was slowing for, and what it
+        // said about it, stay: they are the road ahead, not this session.
+        // `engage_cruise` keeps them while they still apply. Cleared here, a
+        // hazard stop in a work-zone approach made cruise say "cruise easing
+        // to 55" and "to 45" a second time once it was back up to speed
+        // (owner's NVDA drives, 2026-11-03).
     }
 
     /// `_clear_keeper()`.
@@ -129,6 +136,16 @@ impl DrivingState {
         self.keeper_held_reason = String::new();
         self.keeper_snub = 0.0;
         self.keeper_corner_braking = false;
+        self.keeper_follow = Default::default();
+        if self.keeper_jake_stage > 0 {
+            self.keeper_jake_stage = 0;
+            self.trip.truck.engine_brake_stage = 0;
+        }
+        if self.cruise_mph.is_none() {
+            self.predictive_cruise = self
+                .predictive_cruise
+                .next(ff_core::sim::predictive_cruise::PredictiveCruiseEvent::Disengaged);
+        }
         self.keeper_droop_s = 0.0;
         self.keeper_droop_said = false;
         self.keeper_overrun_s = 0.0;
@@ -158,6 +175,7 @@ impl DrivingState {
         self.clear_stop_pause();
         self.speed_control_target_mph = None;
         self.speed_control_floor_said = false;
+        self.bridge_resume_said = None;
         // A curve pause dies with the session it was holding open: a manual
         // K, the driver's own emergency brake, or any other disarm during the
         // bend must not leave a resume mile behind to re-engage a session
@@ -179,11 +197,29 @@ impl DrivingState {
     /// remembered set speed.
     pub fn resume_cruise(&mut self, ctx: &mut GameContext) {
         if self.speed_control_armed || self.cruise_mph.is_some() || self.keeper_mph.is_some() {
-            ctx.say("Automatic speed control is already on.");
+            ctx.say("Cruise is already on.");
             return;
         }
         let Some(target) = self.resume_target_mph else {
-            let key = ctx.control_name(crate::bindings::Action::Cruise);
+            // With cruise off, a flick up sets it at this speed, while flick
+            // up is still on Raise the cruise target.
+            if ctx.touch_hints() {
+                use crate::bindings::{Action, TouchCommand};
+                let flick = ctx.bindings.touch_command(crate::touch::Gesture::SwipeUp)
+                    == Some(TouchCommand::Action(Action::CruiseUp));
+                if flick {
+                    ctx.say("No remembered cruise speed yet. Flick up to set one.");
+                } else {
+                    ctx.say(&format!(
+                        "No remembered cruise speed yet. {} to set one.",
+                        ctx.touch_instruction(Action::Cruise)
+                    ));
+                }
+                return;
+            }
+            let key = ff_core::speech_text::sentence_start(
+                &ctx.control_name(crate::bindings::Action::Cruise),
+            );
             ctx.say(&format!("No remembered cruise speed yet. {key} sets one."));
             return;
         };
@@ -193,10 +229,7 @@ impl DrivingState {
         }
         self.restore_speed_control_session(ctx, true, Some(target));
         let spoken = ctx.settings.speed_text(target);
-        ctx.say_with(
-            format!("Resuming automatic speed control at {spoken}."),
-            Say::new(),
-        );
+        ctx.say_with(format!("Resuming cruise at {spoken}."), Say::new());
         // The per-frame resume helper engages cruise or the keeper as soon as
         // the truck is rolling and off the brakes -- pressing resume while
         // still slowing arms it for the moment conditions clear.
@@ -296,6 +329,11 @@ impl DrivingState {
         if !self.speed_control_armed || self.cruise_mph.is_some() || self.keeper_mph.is_some() {
             return;
         }
+        // All assists is stopping at a customs booth: cruise waits for the
+        // booth, not for the brake to ease on the way in.
+        if self.trip.booth_stop_active {
+            return;
+        }
         if self.speed_control_paused_at_stop && !self.lift_transit_pause(braking) {
             return;
         }
@@ -305,7 +343,7 @@ impl DrivingState {
             // throttle (automation-handoff sweep, 2026-08-20, the deferred
             // 2026-08-15 audit).
             ctx.say_event_with(
-                "Automatic speed control canceled.",
+                "Cruise canceled.",
                 SayEvent::queued()
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Confirmation),
@@ -411,7 +449,7 @@ impl DrivingState {
             // 2026-08-15 audit).
             let held = ctx.settings.speed_text(self.keeper_mph.unwrap_or(0.0));
             let resuming = if zone_reason == "acceleration lane" {
-                format!("Speed keeper building to {held} for the merge.")
+                format!("Cruise building to {held} for the merge.")
             } else {
                 crate::states::driving_events::cruise::keeper_holding_line(&held, &zone_reason)
             };
@@ -449,15 +487,51 @@ impl DrivingState {
                 return;
             }
             self.engage_keeper(ctx, limit, KEEPER_OPEN_ROAD_BRIDGE, Some(limit), false);
+            // One resume line, with the number cruise will hold: the bridge
+            // used to say "Cruise resuming." and the handoff at road speed
+            // "Cruise resuming, 45." a few seconds later (R1 review drive,
+            // Chicago to Gary, 2026-11-22). The handoff stays quiet when it
+            // lands on this same number.
+            //
+            // The number is the one cruise will hold under the posting here,
+            // as the handoff names it. Pulling away from a customs booth into
+            // a 30 km/h zone with cruise set at 72, the bridge said "Cruise
+            // resuming, 72." and the handoff "Cruise resuming, 38 for the 30
+            // limit." moments later (owner: say it once, 2026-12-03).
+            let set = round_py(self.speed_control_target_mph.unwrap_or(limit))
+                .clamp(CRUISE_MIN_MPH, CRUISE_MAX_MPH);
+            // The posting is read the way the handoff reads it, so a lower
+            // limit just past the booth counts too.
+            let (posted, cap_reason) = self.acc_posted_limit_ahead(ctx);
+            let restricted = cap_reason.as_deref().is_some_and(is_highway_zone_reason);
+            let cap = if restricted {
+                posted
+            } else {
+                posted + ACC_LIMIT_OFFSET_MPH
+            };
+            let (target, exit_note) = if cap < set {
+                (cap, self.limit_cap_note(ctx, cap_reason.as_deref(), posted))
+            } else {
+                (set, String::new())
+            };
+            self.bridge_resume_said = Some((round_py(target), exit_note.clone()));
+            let speed_value = ctx.settings.speed_value(target);
+            let line = if exit_note.is_empty() {
+                format!("Cruise resuming, {speed_value}.")
+            } else {
+                format!("Cruise resuming, {speed_value}{exit_note}.")
+            };
             ctx.say_event_with(
-                "Speed control resuming.",
+                line,
                 SayEvent::queued()
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Confirmation),
             );
             return;
         }
-        let target = self.speed_control_target_mph.unwrap_or(limit);
+        let target = self
+            .speed_control_target_mph
+            .unwrap_or_else(|| self.handoff_cruise_target(limit));
         self.engage_cruise(ctx, target, true);
     }
 
@@ -503,12 +577,22 @@ impl DrivingState {
     /// distance and whose limit is lower than the current corridor limit.
     /// `None` when there is nothing to pre-brake for.
     pub fn restricted_zone_limit_ahead(&mut self, ctx: &mut GameContext) -> Option<(f64, String)> {
+        let position = self.trip.position_mi;
         if !self.speed_control_armed || !ctx.settings.speed_keeper {
-            self.construction_slowdown = None;
-            self.construction_taper_stage = None;
+            // A zone already slowed for stays known while cruise is off, so
+            // setting cruise again inside its approach does not announce it
+            // a second time (owner's NVDA drives, 2026-11-03). Past its end,
+            // or with the keeper switched off, it is forgotten.
+            let passed = self
+                .construction_slowdown
+                .as_ref()
+                .is_none_or(|(end_mi, _, _)| position >= *end_mi);
+            if passed || !ctx.settings.speed_keeper {
+                self.construction_slowdown = None;
+                self.construction_taper_stage = None;
+            }
             return None;
         }
-        let position = self.trip.position_mi;
         let held = self.construction_slowdown.clone();
         let (limit_mph, reason) = match held {
             // Keep aiming at a zone already being slowed for. The warning
@@ -873,12 +957,7 @@ impl DrivingState {
         if capped && !self.chain_cap_said {
             self.chain_cap_said = true;
             let held = ctx.settings.speed_text(CHAIN_SAFE_MPH);
-            let line = if self.cruise_mph.is_some() {
-                format!("Cruise held to {held} for chains.")
-            } else {
-                format!("Speed keeper held to {held} for chains.")
-            };
-            self.say_route_confirmation(ctx, line);
+            self.say_route_confirmation(ctx, format!("Cruise held to {held} for chains."));
         }
     }
 }

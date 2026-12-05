@@ -10,10 +10,10 @@ use serde_json::{Map, Value};
 use super::{
     data_dir, lane_keeping_from_legacy, lane_keeping_to_legacy, Settings, ACC_GAP_CHOICES,
     ACC_GAP_DEFAULT, BACKUP_ANNOUNCEMENT_MODES, DESCENT_SPEED_CONTROL_MODES, DRIVING_ASSIST_FIELDS,
-    DRIVING_ASSIST_PRESETS, LANE_CUE_LOUDNESS_MODES, LANE_KEEPING_FALLBACK, LANE_KEEPING_MODES,
-    LANE_KEEPING_RENAME_NOTICES, PACE_RETIRED_NOTICES, PEDAL_LATCH_MODES, PLACE_CALLOUT_MODES,
-    PROFILE_SHARING_CONSENT_VERSION, RETIRED_TIME_SCALE, SETTINGS_VERSION, TIME_SCALE_FALLBACK,
-    UPDATE_CHANNELS,
+    DRIVING_ASSIST_PRESETS, DRIVING_PHYSICS_MODES, LANE_CUE_LOUDNESS_MODES, LANE_KEEPING_FALLBACK,
+    LANE_KEEPING_MODES, LANE_KEEPING_RENAME_NOTICES, PACE_RETIRED_NOTICES, PEDAL_LATCH_MODES,
+    PLACE_CALLOUT_MODES, PROFILE_SHARING_CONSENT_VERSION, RETIRED_TIME_SCALE, SETTINGS_VERSION,
+    TIME_SCALE_FALLBACK, UPDATE_CHANNELS,
 };
 use crate::pyfmt::py_str_float;
 use crate::sim::hos::HOS_MODES;
@@ -308,6 +308,12 @@ impl Settings {
             "steering_assist",
             Value::from(lane_keeping_to_legacy(&self.lane_keeping)),
         ));
+        // A 1.9 build reads only this key. Automatic is miles there: 1.9
+        // has no Canada on its map, and miles was its default.
+        pairs.push((
+            "imperial_units",
+            Value::from(self.units_mode() != crate::units::UnitsMode::Metric),
+        ));
         pairs
     }
 
@@ -371,6 +377,25 @@ impl Settings {
                 s.online_presence = false;
             }
         }
+        // ``imperial_units`` became the three-way ``units`` row in 2.0. A
+        // file that already says ``units`` is read as-is. A 1.9 file's true
+        // was the old default and becomes Automatic, which still says miles
+        // everywhere the 1.9 map went; its false was a player choosing
+        // kilometers, and stays Metric.
+        if let Some(data) = data {
+            if !data.contains_key("units") {
+                if let Some(legacy) = data.get("imperial_units") {
+                    let mut imperial = true;
+                    coerce::bool_truthy(&mut imperial, legacy, "imperial_units");
+                    s.set_units_mode(if imperial {
+                        crate::units::UnitsMode::Automatic
+                    } else {
+                        crate::units::UnitsMode::Metric
+                    });
+                }
+            }
+        }
+        s.normalize_units();
         // ``steering_assist`` became ``lane_keeping`` in 1.9. A save that
         // already carries the new key is read as-is; anything older has its
         // legacy value carried across to the mode that behaves identically,
@@ -404,6 +429,9 @@ impl Settings {
         // below. debug_off stays valid as an internal dev/test bypass only.
         if !HOS_MODES.contains(&s.hos_mode.as_str()) {
             s.hos_mode = "realistic".to_string();
+        }
+        if !DRIVING_PHYSICS_MODES.contains(&s.driving_physics.as_str()) {
+            s.driving_physics = "chill".to_string();
         }
         // Realistic pacing is no longer offered. A save that chose it lands
         // on standard rather than keeping a value the row cannot show, and
@@ -465,6 +493,16 @@ impl Settings {
         }
         // (The assist bools and selected_stop_assist were type-checked in
         // the raw copy: a non-bool holds the class default.)
+        if let Some(raw) = data {
+            if !raw.contains_key("auto_wipers") {
+                let saved_preset = raw.get("driving_assistance_preset").and_then(Value::as_str);
+                s.auto_wipers = saved_preset == Some("all");
+            }
+            if !raw.contains_key("auto_climate") {
+                let saved_preset = raw.get("driving_assistance_preset").and_then(Value::as_str);
+                s.auto_climate = saved_preset == Some("all");
+            }
+        }
         if !DESCENT_SPEED_CONTROL_MODES.contains(&s.descent_speed_control.as_str()) {
             s.descent_speed_control = "realistic".to_string();
         }
@@ -477,11 +515,15 @@ impl Settings {
         }
         if data.is_none_or(|data| data.contains_key("driving_assistance_preset")) {
             s.refresh_driving_assistance_preset();
+        } else {
+            s.refresh_assist_modes();
         }
         if !["simple", "deliberate"].contains(&s.automatic_direction_changes.as_str()) {
             s.automatic_direction_changes = "simple".to_string();
         }
-        if !["real", "classic"].contains(&s.jake_voice.as_str()) {
+        // The synthesized classic engine brake was removed; map any saved
+        // classic or unknown jake_voice value to recorded playback.
+        if s.jake_voice != "real" {
             s.jake_voice = "real".to_string();
         }
         if !ACC_GAP_CHOICES
@@ -521,8 +563,14 @@ impl Settings {
             // lands on the setting they were already hearing.
             s.driving_speech = DEFAULT_DRIVING_SPEECH.to_string();
         }
+        if s.update_channel == "dev" {
+            s.update_channel = "beta".to_string();
+        }
         if !UPDATE_CHANNELS.contains(&s.update_channel.as_str()) {
             s.update_channel = String::new();
+        }
+        if s.main_backend == coerce::JUNK {
+            s.main_backend = String::new();
         }
         if s.event_backend.is_empty() || s.event_backend == coerce::JUNK {
             s.event_backend = "SAPI".to_string();
@@ -548,12 +596,25 @@ impl Settings {
         }
         // (cloud_saves, live_weather_controls_calendar and
         // duck_audio_for_speech were type-checked in the raw copy.)
+        // Outside sounds and Road surface split off Weather sounds and
+        // Gameplay cues (1.9.8). A file from before them keeps the mix its
+        // player set: each starts at the volume its sounds rode until now.
+        if let Some(data) = data {
+            if !data.contains_key("outside_volume") {
+                s.outside_volume = s.weather_volume;
+            }
+            if !data.contains_key("road_surface_volume") {
+                s.road_surface_volume = s.sfx_volume;
+            }
+        }
         for level in [
             &mut s.master_volume,
             &mut s.sfx_volume,
             &mut s.music_volume,
             &mut s.radio_volume,
             &mut s.weather_volume,
+            &mut s.outside_volume,
+            &mut s.road_surface_volume,
             &mut s.engine_volume,
             &mut s.ui_volume,
             &mut s.speech_rate,

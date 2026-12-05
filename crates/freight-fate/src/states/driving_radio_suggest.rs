@@ -91,7 +91,7 @@ impl Menu for SuggestKindState {
             MenuItem::new("On AM or FM, and online", |s: &mut Self, ctx| {
                 s.choose(ctx, "terrestrial")
             })
-            .help("A broadcast station. You'll be asked its call sign and state."),
+            .help("A broadcast station. You'll be asked its call sign and state or province."),
             MenuItem::new("Online only", |s: &mut Self, ctx| s.choose(ctx, "web"))
                 .help("A station that streams on the internet and has no AM or FM signal."),
             MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)).help("Go back."),
@@ -137,7 +137,7 @@ impl Question {
             Question::Name => "Station name",
             Question::StreamUrl => "Stream address",
             Question::CallSign => "Call sign",
-            Question::State => "State",
+            Question::State => "State or province",
             Question::City => "City",
             Question::Frequency => "Frequency",
             Question::Genre => "Format",
@@ -152,10 +152,23 @@ impl Question {
                 "The direct link to the audio stream, not the station's web page. streamurl.link finds one. Control V pastes."
             }
             Question::CallSign => "Like W X Y Z, or K A B C dash F M.",
-            Question::State => "The state it broadcasts from.",
+            Question::State => "The state or province it broadcasts from.",
             Question::City => "Optional. Enter skips.",
             Question::Frequency => "Optional, like 101.5 or 1090. Enter skips.",
             Question::Genre => "Optional, like classic country. Enter skips.",
+        }
+    }
+
+    /// [`Self::hint`] on a touch screen, where a double tap skips.
+    fn touch_hint(self) -> &'static str {
+        match self {
+            Question::StreamUrl => {
+                "The direct link to the audio stream, not the station's web page. streamurl.link finds one."
+            }
+            Question::City => "Optional. Double tap skips.",
+            Question::Frequency => "Optional, like 101.5 or 1090. Double tap skips.",
+            Question::Genre => "Optional, like classic country. Double tap skips.",
+            other => other.hint(),
         }
     }
 
@@ -283,13 +296,18 @@ impl StationSuggestionEntryState {
         self.entry.set_text(&previous);
     }
 
-    fn prompt(&self) -> String {
+    fn prompt(&self, ctx: &GameContext) -> String {
         let question = self.question();
         let typed = self.entry.text();
         let mut text = format!("{}.", question.heading());
-        if !question.hint().is_empty() {
+        let hint = if crate::states::text_entry::touch_prompt(ctx) {
+            question.touch_hint()
+        } else {
+            question.hint()
+        };
+        if !hint.is_empty() {
             text.push(' ');
-            text.push_str(question.hint());
+            text.push_str(hint);
         }
         if !typed.is_empty() {
             text.push_str(&format!(" Filled in: {typed}."));
@@ -350,7 +368,7 @@ impl StationSuggestionEntryState {
         match back_to {
             Some(step) => {
                 self.load_step(step);
-                ctx.say(&format!("{} {}", outcome.message, self.prompt()));
+                ctx.say(&format!("{} {}", outcome.message, self.prompt(ctx)));
             }
             None => {
                 ctx.say(&outcome.message);
@@ -370,18 +388,18 @@ impl TextEntry for StationSuggestionEntryState {
     }
 
     fn enter(&mut self, ctx: &mut GameContext) {
-        if crate::states::text_entry::touch_prompt(ctx) {
+        if let Some(help) = crate::states::text_entry::touch_field_help(ctx) {
             ctx.say(&format!(
-                "{} {}",
-                self.prompt(),
-                crate::states::text_entry::TOUCH_FIELD_HELP
+                "{} {TOUCH_FIELD_HELP}",
+                self.prompt(ctx),
+                TOUCH_FIELD_HELP = help
             ));
             return;
         }
         ctx.say(&format!(
             "{} Type each answer, then Enter. Left and Right review the letters, Escape \
              cancels.",
-            self.prompt()
+            self.prompt(ctx)
         ));
     }
 
@@ -419,7 +437,7 @@ impl TextEntry for StationSuggestionEntryState {
         if self.step + 1 < questions(&self.suggestion.kind).len() {
             ctx.audio.play("ui/menu_select");
             self.load_step(self.step + 1);
-            let prompt = self.prompt();
+            let prompt = self.prompt(ctx);
             ctx.say(&prompt);
             return;
         }

@@ -16,11 +16,11 @@ use crate::cloud_saves::{self, AUTH_HELP};
 use crate::impl_state_for_menu;
 use crate::states::base::{Menu, MenuCore, MenuItem};
 use crate::states::main_menu::{
-    career_location, career_summary, legacy_saves, loadable_saves, pending_notice_state,
-    world_entry_state, MainMenuState,
+    career_location, career_summary, legacy_saves, loadable_saves, newer_saves,
+    pending_notice_state, world_entry_state, MainMenuState,
 };
 use crate::states::online_states::{load_identity, run_worker, Mailbox};
-use crate::states::save_notice::LegacyCareerNoticeState;
+use crate::states::save_notice::{LegacyCareerNoticeState, NewerCareerNoticeState};
 
 pub struct LoadDriverState {
     menu: MenuCore<Self>,
@@ -38,7 +38,18 @@ impl LoadDriverState {
         ctx.push_state(LegacyCareerNoticeState::new(&legacy.name));
     }
 
-    fn pick(&mut self, ctx: &mut GameContext, profile: &Profile) {
+    fn pick(&mut self, ctx: &mut GameContext, path: &std::path::Path) {
+        if ctx.cloud_saves_service().resume_pending() {
+            ctx.say(crate::cloud_saves::RESUME_CHECKING);
+            return;
+        }
+        let profile = match Profile::load(path) {
+            Ok(profile) => profile,
+            Err(error) => {
+                ctx.say(&error.to_string());
+                return;
+            }
+        };
         ctx.profile = Some(profile.clone());
         let lever_notes = apply_continue_levers(ctx);
         ctx.say(&format!("Welcome back, {}.", profile.name));
@@ -72,9 +83,8 @@ impl Menu for LoadDriverState {
         for (path, profile) in loadable_saves() {
             let label = career_summary(ctx, &path, &profile, true);
             let help = format!("Load {}, {}.", profile.name, career_location(ctx, &profile));
-            items.push(
-                MenuItem::new(label, move |s: &mut Self, ctx| s.pick(ctx, &profile)).help(help),
-            );
+            items
+                .push(MenuItem::new(label, move |s: &mut Self, ctx| s.pick(ctx, &path)).help(help));
         }
         // Careers the 1.9 load gate refused stay on the list with a spoken
         // label -- silently dropping them reads as data loss. Picking one
@@ -90,9 +100,17 @@ impl Menu for LoadDriverState {
                 )
                 .help(
                     "This career cannot continue in version 1.9. Enter \
-                     explains and offers a new career; the save is not touched.",
+                     explains and offers a new career. The save is not touched.",
                 ),
             );
+        }
+        for newer in newer_saves() {
+            items.push(MenuItem::new(
+                format!("{}: career from Freight Fate {}", newer.name, newer.line),
+                move |_s: &mut Self, ctx| {
+                    ctx.push_state(NewerCareerNoticeState::new(&newer.name, &newer.line));
+                },
+            ).help("This career needs a newer version. Choose it for details. The save is not touched."));
         }
         items.push(MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)));
         items
@@ -135,7 +153,7 @@ impl Menu for ManageCareersState {
         for (path, profile) in loadable_saves() {
             let label = career_summary(ctx, &path, &profile, true);
             let help = format!(
-                "Manage {}. Reset starts the career over; delete removes the save.",
+                "Manage {}. Reset starts the career over. Delete removes the save.",
                 profile.name
             );
             items.push(
@@ -159,8 +177,21 @@ impl Menu for ManageCareersState {
                         ctx.push_state(ConfirmCareerActionState::delete_legacy(path.clone(), &name))
                     },
                 )
-                .help("Enter offers to delete this save. It still works in Freight Fate 1.8."),
+                .help("Enter offers to delete this save. It still works in Freight Fate 1.8.")
+                .touch_help(if crate::device::phone() {
+                    "Double tap offers to delete this save."
+                } else {
+                    "Double tap offers to delete this save. It still works in Freight Fate 1.8."
+                }),
             );
+        }
+        for newer in newer_saves() {
+            items.push(MenuItem::new(
+                format!("{}: career from Freight Fate {}", newer.name, newer.line),
+                move |_s: &mut Self, ctx| {
+                    ctx.push_state(NewerCareerNoticeState::new(&newer.name, &newer.line));
+                },
+            ).help("This career needs a newer version. Choose it for details. The save is not touched."));
         }
         items.push(MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)));
         items
@@ -296,11 +327,23 @@ impl ConfirmCareerActionState {
             && !ctx
                 .cloud_saves_service()
                 .sync_state()
-                .slot(&self.name)
+                .slot(&self.cloud_save_name())
                 .is_empty()
     }
 
+    fn cloud_save_name(&self) -> String {
+        if self.profile.is_none() {
+            cloud_saves::save_slot_name(&self.name)
+        } else {
+            cloud_saves::cloud_slot_name(&self.name)
+        }
+    }
+
     fn reset(&mut self, ctx: &mut GameContext) {
+        if ctx.cloud_saves_service().resume_pending() {
+            ctx.say(crate::cloud_saves::RESUME_CHECKING);
+            return;
+        }
         let Some(old) = &self.profile else {
             return;
         };
@@ -338,7 +381,7 @@ impl ConfirmCareerActionState {
             // A career loaded from a file named apart from it: the reset went
             // to the file its name points at, so the old career goes.
             Ok(written) if written != self.path => {
-                if let Err(e) = std::fs::remove_file(&self.path) {
+                if let Err(e) = ff_core::models::profile::sealed::remove(&self.path) {
                     log::warn!("Could not remove {}: {e}", self.path.display());
                 }
             }
@@ -362,6 +405,10 @@ impl ConfirmCareerActionState {
     /// Delete the save here; with `with_cloud`, ask orinks.net to remove its
     /// backups first, so the player hears one outcome that covers both.
     fn delete(&mut self, ctx: &mut GameContext, with_cloud: bool) {
+        if ctx.cloud_saves_service().resume_pending() {
+            ctx.say(crate::cloud_saves::RESUME_CHECKING);
+            return;
+        }
         if self.busy {
             ctx.say("Still deleting. One moment.");
             return;
@@ -377,7 +424,7 @@ impl ConfirmCareerActionState {
         };
         self.busy = true;
         ctx.say("Removing the cloud backups.");
-        let save_name = self.name.clone();
+        let save_name = self.cloud_save_name();
         let outcome = self.outcome.clone();
         let transport = ctx.cloud_saves_service().transport().clone();
         run_worker(self.threaded, "career-delete-cloud", move || {
@@ -392,7 +439,7 @@ impl ConfirmCareerActionState {
 
     fn finish_delete(&mut self, ctx: &mut GameContext, cloud_line: &str) {
         let name = self.name.clone();
-        if let Err(e) = std::fs::remove_file(&self.path) {
+        if let Err(e) = ff_core::models::profile::sealed::remove(&self.path) {
             if self.path.exists() {
                 log::error!("Could not delete {}: {e}", self.path.display());
                 ctx.reset_to(MainMenuState::new());
@@ -407,7 +454,9 @@ impl ConfirmCareerActionState {
         // means a new career with the same name meets those backups as a
         // choice, instead of quietly uploading over them as their next
         // revision.
-        ctx.cloud_saves_service().sync_state().forget(&name);
+        ctx.cloud_saves_service()
+            .sync_state()
+            .forget(&self.cloud_save_name());
         if ctx.profile.as_ref().is_some_and(|p| p.name == name) {
             ctx.profile = None;
         }
@@ -439,7 +488,7 @@ impl Menu for ConfirmCareerActionState {
             ),
             _ if self.has_cloud_backups(ctx) => {
                 "Delete removes this saved career from this computer for good. It also has \
-                 cloud backups on your orinks.net account; choose whether they go too."
+                 cloud backups on your orinks.net account. Choose whether they go too."
                     .to_string()
             }
             _ => "Delete removes this saved career for good.".to_string(),
@@ -513,10 +562,10 @@ impl Menu for ConfirmCareerActionState {
                 "Every cloud backup of it was removed from your orinks.net account.".to_string()
             }
             "delete_auth_failed" => format!(
-                "{AUTH_HELP} The cloud backups were not removed; Cloud backup on the Online \
+                "{AUTH_HELP} The cloud backups were not removed. Cloud backup on the Online \
                  menu can remove them once this computer is signed in again."
             ),
-            _ => "The site could not be reached, so the cloud backups are still there; Cloud \
+            _ => "The site could not be reached, so the cloud backups are still there. Cloud \
                   backup on the Online menu can remove them later."
                 .to_string(),
         };

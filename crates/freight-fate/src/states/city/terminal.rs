@@ -1,7 +1,8 @@
 //! The hub screen while parked at a company terminal or yard
 //! (`CityMenuState`).
 
-use ff_core::models::business::{is_owner_operator, COMPANY_DRIVER};
+use ff_core::ambient_bed::BedClaim;
+use ff_core::models::business::{display_rank_for, is_owner_operator, COMPANY_DRIVER};
 use ff_core::models::career_objectives::career_objective;
 use ff_core::models::career_training::{
     is_company_training_profile, training_guidance, TrainingStage,
@@ -14,14 +15,12 @@ use ff_core::models::enforcement;
 use ff_core::models::solvency;
 use ff_core::music::{select_menu_music_sequence, MenuMusicProfile};
 use ff_core::pyfmt::{fmt_f, fmt_grouped, round_py_n};
-use ff_core::sim::hos::{clock_text, time_of_day};
+use ff_core::sim::alertness::Alertness;
+use ff_core::sim::hos::{self, clock_text, time_of_day};
 use ff_core::sim::roadside_inspection::walk_around;
 use ff_core::sim::timezones::{city_zone, to_local, TimeZone, EASTERN};
 
 use crate::app::{GameContext, Say};
-use crate::cloud_saves::{
-    conflict_status, eviction_status, rejection_status, save_slot_name, AUTH_PAUSED_STATUS,
-};
 use crate::discord_presence::PresenceState;
 use crate::impl_state_for_menu;
 use crate::meaningful_play::MeaningfulPlayReason;
@@ -30,12 +29,12 @@ use crate::states::career_setback::CareerSetbackNoticeState;
 use crate::states::career_stats::{fully_rested, CareerStatsState};
 use crate::states::city::weather::time_and_weather_lines;
 use crate::states::city::{
-    base_menu_enter, board_candidates, first_day_guidance_active, first_day_orientation_lines,
-    open_freight_market, parked_at, profile, profile_mut, record_city_duty, warm_dispatch_board,
-    ApplyToCarrierState, BobtailDestState, BusinessStatusState, EndorsementCourseState,
-    GarageState, PayDebtState, TruckShopState, BACKUP_RESULT_WAIT_S, BOBTAIL_RANGE_MI,
-    DRIVING_SCHOOL_ENABLED,
+    base_menu_enter, first_day_guidance_active, first_day_orientation_lines, open_freight_market,
+    parked_at, profile, profile_mut, record_city_duty, warm_dispatch_board, ApplyToCarrierState,
+    BobtailDestState, BusinessStatusState, EndorsementCourseState, GarageState, PayDebtState,
+    TruckShopState, BACKUP_RESULT_WAIT_S, BOBTAIL_RANGE_MI, DRIVING_SCHOOL_ENABLED,
 };
+use crate::states::driving_core::{town_hand_work_min, WALK_AROUND_MIN};
 use crate::states::driving_school::DrivingSchoolState;
 use crate::states::logbook::LogbookState;
 use crate::states::main_menu::{
@@ -44,6 +43,15 @@ use crate::states::main_menu::{
 
 use super::close_out::CloseOutCareerState;
 use super::truck_status::TruckStatusState;
+
+mod backup;
+mod restart;
+
+use restart::at_home_terminal;
+
+const BRIEFING_BACK_CUE: &str = "Choose Back or use a two-finger scrub to return to the terminal.";
+const TERMINAL_QUIT_CUE: &str =
+    "Quit to main menu saves your career and returns you to the title screen.";
 
 /// The hub screen while parked at a company terminal or yard.
 pub struct CityMenuState {
@@ -64,6 +72,9 @@ pub struct CityMenuState {
     /// state: the briefing already said where the truck is parked (and, for
     /// an owner-operator, the cash), so the first entry line does not repeat it.
     after_briefing: bool,
+    briefing_navigation: BriefingNavigation,
+    /// This screen's hold on the gate bed, while it is the holder's.
+    ambience: Option<BedClaim>,
 }
 
 /// Where a driver with no carrier is: the city, with no truck parked
@@ -74,6 +85,14 @@ pub fn no_truck_location_line(city_name: &str, city_state: &str) -> String {
     } else {
         format!("You are in {city_name}, {city_state}.")
     }
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum BriefingNavigation {
+    #[default]
+    Unseen,
+    Returning,
+    Complete,
 }
 
 /// The wall-clock zone of the city the driver is standing in.
@@ -93,6 +112,8 @@ impl CityMenuState {
             queue_entry_announcement,
             backup_watch: None,
             after_briefing: false,
+            briefing_navigation: BriefingNavigation::default(),
+            ambience: None,
         }
     }
 
@@ -134,7 +155,19 @@ impl CityMenuState {
 
     fn first_day_briefing(&mut self, ctx: &mut GameContext) {
         let lines = first_day_orientation_lines(ctx, "");
-        ctx.push_state(SimpleMenuState::readout("First-day briefing", lines));
+        if !crate::device::phone() {
+            ctx.push_state(SimpleMenuState::readout("First-day briefing", lines));
+            return;
+        }
+        ctx.push_state(SimpleMenuState::readout_with_back_help(
+            "First-day briefing",
+            lines,
+            BRIEFING_BACK_CUE,
+        ));
+        if self.briefing_navigation == BriefingNavigation::Unseen {
+            self.briefing_navigation = BriefingNavigation::Returning;
+            ctx.say_with(BRIEFING_BACK_CUE, Say::queued());
+        }
     }
 
     fn career_plan(&mut self, ctx: &mut GameContext) {
@@ -151,6 +184,36 @@ impl CityMenuState {
         open_freight_market(ctx);
     }
 
+    /// A carried 1.9 career whose carrier changed shape, with no load in
+    /// hand: the terminal offers the one-time carrier choice.
+    pub fn carrier_choice_open(ctx: &GameContext) -> bool {
+        let p = profile(ctx);
+        p.carrier_choice_due()
+            && p.active_trip.is_none()
+            && super::held_load::held_load(p, ctx.world).is_none()
+    }
+
+    fn choose_carrier(&mut self, ctx: &mut GameContext) {
+        let state = super::ChooseCarrierState::new(ctx);
+        ctx.push_state(state);
+    }
+
+    fn choose_carrier_help(ctx: &GameContext) -> String {
+        let p = profile(ctx);
+        let carrier = p
+            .hiring_carrier()
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        if p.carrier_still_serves_home() {
+            format!("{carrier} changed where it runs. Stay, or pick who you drive for next.")
+        } else {
+            format!(
+                "{carrier} no longer dispatches from {}. Pick who you drive for next.",
+                ctx.world.spoken_city(&p.carryover_home(), None)
+            )
+        }
+    }
+
     /// A company driver with no carrier looks for a seat.
     fn apply_to_carrier(&mut self, ctx: &mut GameContext) {
         let state = ApplyToCarrierState::new(ctx);
@@ -165,7 +228,12 @@ impl CityMenuState {
             ctx.say(&line);
             return;
         }
-        let mut cands = board_candidates(ctx.world, &profile(ctx).current_city);
+        let p = profile(ctx);
+        let mut cands = ff_core::models::jobs::reachable_cities_with(
+            ctx.world,
+            &p.current_city,
+            p.lane_authority(),
+        );
         cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         let mut nearby: Vec<String> = cands
             .iter()
@@ -197,9 +265,16 @@ impl CityMenuState {
         } else {
             ""
         };
-        if canada_diesel_usd_per_gal(&state_code).is_some() {
+        let canadian = canada_diesel_usd_per_gal(&state_code).is_some();
+        if !ctx.settings.imperial() {
             return format!(
-                "Garage: fuel {} per gallon, {} Canadian dollars a litre{live}",
+                "Garage: fuel {}{live}",
+                ctx.settings.diesel_price_text(price, canadian)
+            );
+        }
+        if canadian {
+            return format!(
+                "Garage: fuel {} per gallon, {} Canadian dollars a liter{live}",
                 fmt_f(price, 2),
                 fmt_f(cad_per_litre(price), 2)
             );
@@ -328,10 +403,11 @@ impl CityMenuState {
                 ),
             )
         };
+        let minutes = town_hand_work_min(ctx, WALK_AROUND_MIN);
         let end = {
             let p = profile_mut(ctx);
-            p.game_hours += crate::states::driving_core::WALK_AROUND_MIN / 60.0;
-            p.hos.on_duty(crate::states::driving_core::WALK_AROUND_MIN);
+            p.game_hours += minutes / 60.0;
+            p.hos.on_duty(minutes);
             p.game_hours
         };
         record_city_duty(
@@ -345,7 +421,11 @@ impl CityMenuState {
         let line = if lines.is_empty() {
             "Walk-around clean.".to_string()
         } else {
-            format!("Walk-around done, 15 minutes. {}", lines.join(" "))
+            format!(
+                "Walk-around done, {} minutes. {}",
+                ff_core::pyfmt::fmt_f(minutes, 0),
+                lines.join(" ")
+            )
         };
         ctx.audio.play("ui/notify");
         ctx.say(&line);
@@ -356,7 +436,11 @@ impl CityMenuState {
         if fully_rested(profile(ctx)) && !self.confirm_sleep_rested {
             self.confirm_sleep_rested = true;
             ctx.audio.play("ui/warning");
-            ctx.say("Already rested. Enter again to sleep anyway.");
+            if ctx.touch_hints() {
+                ctx.say("Already rested. Double tap again to sleep anyway.");
+            } else {
+                ctx.say("Already rested. Enter again to sleep anyway.");
+            }
             return;
         }
         self.confirm_sleep_rested = false;
@@ -368,25 +452,48 @@ impl CityMenuState {
             (before_fatigue, start, p.game_hours)
         };
         record_city_duty(ctx, "sleeper_berth", start, end, "terminal sleep");
-        {
+        let mode = ctx.settings.hos_mode.clone();
+        let (cycle_restarted, used_up) = {
             let p = profile_mut(ctx);
+            let cycle_before = p.hos.cycle_used_min();
             p.hos.sleep();
-            p.fatigue = 0.0;
+            p.fatigue = hos::rest_sleep(p.fatigue, hos::SLEEP_MIN);
             let day = p.market_day();
             p.market.advance_to(day);
-        }
+            (
+                p.hos.cycle_restarted_since(cycle_before),
+                p.hos.cycle_still_used_up_text(&mode),
+            )
+        };
         ctx.save_profile();
         ctx.audio.play("ui/notify");
         let zone = local_zone(ctx);
         let hour = to_local(profile(ctx).game_hours, zone).rem_euclid(24.0);
-        ctx.say(&format!(
-            "Slept 10 hours. It is {}, {}.",
+        // The week starting over is news; every other night is not.
+        let cycle = if cycle_restarted {
+            " Cycle clock reset."
+        } else {
+            ""
+        };
+        // A night that leaves the cycle used up says how much more rest
+        // restarts it, so the restart row is not the only place to learn it.
+        let slept = format!(
+            "Slept 10 hours. It is {}, {}.{cycle}",
             clock_text(hour),
             time_of_day(hour)
-        ));
-        if before_fatigue < 70.0 {
+        );
+        match used_up {
+            Some(used_up) => ctx.say(&format!("{slept} {used_up}")),
+            None => ctx.say(&slept),
+        }
+        // The same judgement as a rest stop's: asleep before the band
+        // where the nods begin.
+        if Alertness::from_fatigue(before_fatigue) < Alertness::Severe {
             ctx.award_achievement("sleep_before_exhaustion");
         }
+        ctx.award_restart_badges(at_home_terminal(ctx));
+        // The restart row reads the rest so far, or goes once it is done.
+        self.refresh(ctx, true);
     }
 
     /// Sit out the rest of a CDL suspension in one go.
@@ -418,8 +525,14 @@ impl CityMenuState {
             let p = profile_mut(ctx);
             let now = p.game_hours;
             p.driving_record.serve_until(now);
-            p.hos.sleep();
-            p.fatigue = 0.0;
+            // The whole wait is off duty on the hours clock, so a long
+            // suspension ages the cycle out and restarts it.
+            if hours * 60.0 >= hos::SLEEP_MIN {
+                p.hos.off_duty(hours * 60.0);
+            } else {
+                p.hos.sleep();
+            }
+            p.fatigue = hos::rest_sleep(p.fatigue, hours * 60.0);
             let day = p.market_day();
             p.market.advance_to(day);
         }
@@ -446,7 +559,8 @@ impl CityMenuState {
         let (activated, reminders) = {
             let p = profile_mut(ctx);
             let now = p.game_hours;
-            let activated = p.career.activate_pending(now, false);
+            let mut activated = p.career.activate_pending(now, false);
+            activated.extend(p.approve_border_authority_if_due(false));
             let reminders = p.career.take_unacknowledged_grants();
             if !activated.is_empty() {
                 p.dispatch_board_cache = None;
@@ -460,6 +574,21 @@ impl CityMenuState {
             ctx.save_profile();
         }
         for line in activated.into_iter().chain(reminders) {
+            ctx.say_with(line, Say::queued());
+        }
+    }
+
+    /// The one-time line for experience earned past level 30 before the
+    /// ladder went to 40. Said here and never at the wheel, saved at once so
+    /// it is never said twice, and left owed by a quit before a terminal.
+    fn check_banked_levels(&mut self, ctx: &mut GameContext) {
+        let line = {
+            let p = profile_mut(ctx);
+            let title = display_rank_for(&*p).title;
+            p.career.take_banked_levels_line(title)
+        };
+        if let Some(line) = line {
+            ctx.save_profile();
             ctx.say_with(line, Say::queued());
         }
     }
@@ -587,71 +716,6 @@ impl CityMenuState {
         ctx.push_state(LogbookState::new(None));
     }
 
-    /// `_save`: write the career and, with cloud backup on, back it up now.
-    pub fn save(&mut self, ctx: &mut GameContext) {
-        ctx.save_profile();
-        ctx.audio.play("ui/notify");
-        // A manual save is the player asking for certainty (Shane's report,
-        // 2026-08-14): the cloud backup runs right away and the result is
-        // spoken, because a silent background upload is indistinguishable
-        // from no backup for a screen reader user. update() speaks exactly
-        // one result line when the attempt lands.
-        // Sandbox runs (driving school, forced playtest scenarios) never reach
-        // disk in save_profile, so their throwaway profile must never reach
-        // the cloud either -- it would overwrite the real career's slot.
-        let sandbox = ctx.school_sandbox || ctx.playtest_sandbox;
-        let cloud = ctx.cloud_saves_service();
-        if cloud.enabled() && ctx.profile.is_some() && !sandbox {
-            let p = profile(ctx);
-            let token = cloud.backup_now(&p.name, serde_json::Value::Object(p.to_dict()));
-            if let Some(token) = token {
-                self.backup_watch = Some((save_slot_name(&p.name), token, BACKUP_RESULT_WAIT_S));
-                ctx.say("Game saved. Backing up.");
-                return;
-            }
-        }
-        ctx.say("Game saved.");
-        let cloud = ctx.cloud_saves_service();
-        if cloud.identity().is_some() && !cloud.enabled() {
-            // The player set up an account but backup is off: say so here,
-            // where they asked to save, instead of only in the Online menu.
-            // With no account configured, saving stays local and quiet.
-            let status = cloud.status();
-            ctx.say_with(status, Say::queued());
-        }
-    }
-
-    /// One spoken line per cloud backup outcome family, reusing the
-    /// standing status wording wherever one already exists.
-    fn backup_outcome_text(name: &str, outcome: &str) -> String {
-        if outcome == "accepted" {
-            return "Backed up to the cloud.".to_string();
-        }
-        if let Some(name) = outcome.strip_prefix("accepted:evicted:") {
-            return eviction_status(name);
-        }
-        if outcome == "unchanged" {
-            // "Already backed up" alone reads as a refusal to a driver who
-            // just fuelled and bought tires: they know the career changed, so
-            // being told there is nothing to send sounds like the game is
-            // wrong (Shane, 2026-08-15). It is not -- every one of those
-            // actions saves, and a save backs up on its own, so the server
-            // really is current. Say the part that answers his worry: the
-            // copy up there matches the one on this computer.
-            return "Already backed up. The cloud copy matches this computer's save.".to_string();
-        }
-        if let Some(reason) = outcome.strip_prefix("rejected:") {
-            return rejection_status(name, Some(reason));
-        }
-        if outcome == "conflict" {
-            return conflict_status(name);
-        }
-        if outcome == "auth" {
-            return AUTH_PAUSED_STATUS.to_string();
-        }
-        "The backup will keep retrying in the background.".to_string()
-    }
-
     fn settings(&mut self, ctx: &mut GameContext) {
         ctx.push_state(SettingsState::new());
     }
@@ -670,6 +734,11 @@ impl CityMenuState {
 }
 
 impl Menu for CityMenuState {
+    /// Escape at the terminal quits to the main menu, which has its own row.
+    fn touch_back_row(&self) -> bool {
+        false
+    }
+
     fn menu(&self) -> &MenuCore<Self> {
         &self.menu
     }
@@ -680,6 +749,14 @@ impl Menu for CityMenuState {
 
     fn enter(&mut self, ctx: &mut GameContext) {
         self.confirm_sleep_rested = false;
+        // Every screen in town speaks in the city's own units (Automatic).
+        let country = ctx
+            .world
+            .city(&profile(ctx).current_city)
+            .map(|city| city.country.clone())
+            .unwrap_or_default();
+        ctx.settings
+            .move_units(ff_core::units::UnitsEvent::ScreenAt(country));
         // Entering -- first arrival or coming back from a submenu -- drops any
         // backup announcement still owed to an earlier save: spoken text is
         // the interface, and a stale "Backed up to the cloud" landing minutes
@@ -690,7 +767,7 @@ impl Menu for CityMenuState {
             select_menu_music_sequence(ctx.profile.as_ref().map(|p| p as &dyn MenuMusicProfile));
         let refs: Vec<&str> = sequence.iter().map(String::as_str).collect();
         ctx.play_music_sequence("menu", &refs);
-        ctx.audio.set_ambient(Some("poi/facility_gate"));
+        self.ambience = Some(ctx.claim_ambient("poi/facility_gate"));
         // Parked at the terminal the truck's location is known: warm the live
         // weather now so the next drive starts on real conditions, not
         // "loading" (the provider shares observations per station).
@@ -728,7 +805,9 @@ impl Menu for CityMenuState {
 
     fn exit(&mut self, ctx: &mut GameContext) {
         self.backup_watch = None;
-        ctx.audio.set_ambient(None);
+        if let Some(claim) = self.ambience.take() {
+            ctx.release_ambient(claim);
+        }
     }
 
     fn presence(&self, ctx: &GameContext) -> Option<PresenceState> {
@@ -742,6 +821,14 @@ impl Menu for CityMenuState {
             format!("{city} service area")
         };
         Some(PresenceState::new("At the terminal", &detail))
+    }
+
+    /// Between loads the driver stays on the drivers list as at the
+    /// terminal, once they have driven this session; quitting to the main
+    /// menu or half an hour here takes them off (`ff_core::online_duty`).
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
+        self.presence(ctx)
+            .map(crate::online_presence::OnlineReport::terminal)
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
@@ -766,6 +853,12 @@ impl Menu for CityMenuState {
         } else {
             self.take_carrier_termination(ctx)
         };
+        // A choice whose carrier is already gone (a termination just now,
+        // or own authority) is settled and never said.
+        if profile_mut(ctx).settle_stale_carrier_choice() {
+            ctx.save_profile();
+            self.refresh(ctx, true);
+        }
         let interrupt = match fired {
             Some(firing) => {
                 ctx.audio.play("ui/error");
@@ -844,21 +937,43 @@ impl Menu for CityMenuState {
                         "{city_name}. {} dollars.{cdl}{record}",
                         fmt_grouped(p.money(), 0)
                     ),
-                    _ => format!(
-                        "{} in {city_name}. {} dollars.{cdl}{record}",
-                        parked.name,
-                        fmt_grouped(p.money(), 0)
-                    ),
+                    _ => {
+                        // "Sheboygan Company Yard in Sheboygan" says the city twice.
+                        let short_city = city_name.split(',').next().unwrap_or(&city_name).trim();
+                        let place = if parked.name.contains(short_city) {
+                            parked.name.clone()
+                        } else {
+                            format!("{} in {city_name}", parked.name)
+                        };
+                        format!(
+                            "{place}. {} dollars.{cdl}{record}",
+                            fmt_grouped(p.money(), 0)
+                        )
+                    }
                 }
             }
         };
         if !line.is_empty() {
             ctx.say_with(line, Say::new().interrupt(interrupt));
         }
+        if Self::carrier_choice_open(ctx) {
+            if let Some(notice) = profile(ctx).carrier_choice_notice() {
+                ctx.audio.play("ui/notify");
+                ctx.say_with(notice, Say::queued());
+            }
+        }
         let current = self.current_text(ctx);
         ctx.say_with(current, Say::queued().review(false));
         self.check_standing(ctx);
         self.check_credentials(ctx);
+        self.check_banked_levels(ctx);
+        // After a let-go line, or on a career that was let go and taken on
+        // before the badge existed.
+        ctx.award_rehire_badge();
+        if self.briefing_navigation == BriefingNavigation::Returning {
+            self.briefing_navigation = BriefingNavigation::Complete;
+            ctx.say_with(TERMINAL_QUIT_CUE, Say::queued());
+        }
     }
 
     fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
@@ -881,6 +996,13 @@ impl Menu for CityMenuState {
                 "Carriers that would take you on from your home. There is no dispatch \
                  board until one does.",
             )]
+        } else if Self::carrier_choice_open(ctx) {
+            // The carried career's one choice sits where the board would;
+            // the board opens again once it is made.
+            vec![MenuItem::new("Choose a carrier", |s: &mut Self, ctx| {
+                s.choose_carrier(ctx)
+            })
+            .help(Self::choose_carrier_help(ctx))]
         } else {
             vec![
                 MenuItem::new("Dispatch board", |s: &mut Self, ctx| s.job_board(ctx)).help(
@@ -904,15 +1026,39 @@ impl Menu for CityMenuState {
         // fuel. Company drivers will get ASSIGNED repositions from
         // dispatch instead (ROADMAP).
         if is_owner_operator(status) {
-            items.push(
-                MenuItem::new("Bobtail to a nearby city", |s: &mut Self, ctx| {
-                    s.bobtail(ctx)
-                })
-                .help(
-                    "Drive empty to a nearby city for its dispatch board. Costs fuel and hours \
-                     of service, no load, no pay.",
-                ),
-            );
+            // In Alaska the help also names the ferry, where an
+            // owner-operator who wants out without a load already looks
+            // (director, 2026-11-30). Whole lines, so each is translated.
+            let bobtail_help = if crate::states::city::in_alaska(ctx) {
+                "Drive empty to a nearby city for its dispatch board. Costs fuel and hours of \
+                 service, no load, no pay. The ferry to Bellingham sails from Haines and Skagway."
+            } else {
+                "Drive empty to a nearby city for its dispatch board. Costs fuel and hours of \
+                 service, no load, no pay."
+            };
+            // No road leaves a town only the ferry reaches, so the row
+            // would lead nowhere there.
+            if !crate::states::city::ferry::no_road_here(ctx) {
+                items.push(
+                    MenuItem::new(
+                        "Drive to a nearby city without a trailer",
+                        |s: &mut Self, ctx| s.bobtail(ctx),
+                    )
+                    .help(bobtail_help),
+                );
+            }
+            // The same owner-operator test as the bobtail (the director's
+            // decision of 2026-11-30, following the owner's 2026-08-20
+            // bobtail ruling): the truck is the driver's to put on a ship.
+            if crate::states::city::has_sailings(ctx) {
+                items.push(
+                    MenuItem::new("Ferry sailings", |_s: &mut Self, ctx| {
+                        let state = crate::states::city::FerrySailingsState::new(ctx);
+                        ctx.push_state(state);
+                    })
+                    .help(crate::states::city::ferry_row_help(ctx)),
+                );
+            }
         }
         if !no_carrier {
             items.push(
@@ -975,10 +1121,11 @@ impl Menu for CityMenuState {
                 MenuItem::new("Walk around the truck", |s: &mut Self, ctx| {
                     s.walk_around(ctx)
                 })
-                .help(
+                .help(format!(
                     "A pre-trip walk-around: what a roadside inspector would find on the \
-                     tractor. Fifteen minutes on duty.",
-                ),
+                     tractor. {} minutes on duty.",
+                    ff_core::pyfmt::fmt_f(town_hand_work_min(ctx, WALK_AROUND_MIN), 0)
+                )),
             );
         }
         items.push(
@@ -987,24 +1134,31 @@ impl Menu for CityMenuState {
         );
         items.push(
             MenuItem::new("Logbook", |s: &mut Self, ctx| s.logbook(ctx))
-                .help("Recent Record of Duty Status entries."),
+                .help("Recent logbook entries."),
         );
         items.push(
-            MenuItem::new("Sleep 10 hours", |s: &mut Self, ctx| s.sleep(ctx))
-                .help("Fresh hours of service and zero fatigue. Clock advances 10 hours."),
+            MenuItem::new("Sleep 10 hours", |s: &mut Self, ctx| s.sleep(ctx)).help(
+                "Fresh hours of service. Sleep takes off 8 points of fatigue an hour. Clock \
+                 advances 10 hours.",
+            ),
         );
+        items.extend(Self::restart_item(ctx));
         items.push(
             MenuItem::new("Save game", |s: &mut Self, ctx| s.save(ctx)).help("Saves the career."),
         );
         items.push(
             MenuItem::new("Settings", |s: &mut Self, ctx| s.settings(ctx))
-                .help("Units, transmission, volumes, weather, voices, update channel, and pacing."),
+                .help(crate::states::main_menu::settings_help()),
         );
         items.push(
             MenuItem::new("Quit to main menu", |s: &mut Self, ctx| {
                 s.quit_to_main_menu(ctx)
             })
-            .help("Save your career and return to the title menu."),
+            .help(if crate::device::phone() {
+                TERMINAL_QUIT_CUE
+            } else {
+                "Save your career and return to the title menu."
+            }),
         );
         if Self::show_first_day_briefing(ctx) {
             items.insert(
@@ -1029,8 +1183,8 @@ impl Menu for CityMenuState {
                     s.wait_out_suspension(ctx)
                 })
                 .help(format!(
-                    "Sits out the {} in one go. The clock jumps to the day it ends, money, \
-                     truck, and record untouched.",
+                    "Waits out the {} in one go. The clock jumps to the day it ends. Your \
+                     money, truck and record stay as they are.",
                     enforcement::status_noun(record)
                 )),
             );

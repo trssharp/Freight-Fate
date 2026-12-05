@@ -442,7 +442,11 @@ fn test_winter_tires_on_a_level_1_law_still_get_the_checkpoint() {
 
 fn over_speed_line(imperial: bool) -> String {
     let mut app = TestApp::new();
-    app.ctx.settings.imperial_units = imperial;
+    app.ctx.settings.set_units_mode(if imperial {
+        ff_core::units::UnitsMode::Imperial
+    } else {
+        ff_core::units::UnitsMode::Metric
+    });
     let drive = a_drive(&mut app);
     with_drive(&drive, |d| {
         d.trip.truck.chains_on = true;
@@ -509,7 +513,7 @@ fn test_a_cited_truck_with_chains_aboard_is_held_until_they_are_on() {
     assert!(with_drive(&drive, |d| d.trip.truck.parking_brake));
     assert!(spoken(&app)
         .iter()
-        .any(|s| s.starts_with("Held at the chain checkpoint")));
+        .any(|s| s.starts_with("Held at the chain control")));
 
     // Chains on: waved through.
     with_drive(&drive, |d| d.trip.truck.chains_on = true);
@@ -808,7 +812,7 @@ fn test_a_held_truck_with_no_chains_to_put_on_hears_the_ways_out() {
     let drive = held_with_a_worn_out_set(&mut app);
     assert!(
         spoken(&app).iter().any(|s| s
-            == "Held at the chain checkpoint. You have no chains. Call dispatch for a set, wait \
+            == "Held at the chain control. You have no chains. Call dispatch for a set, wait \
                 here until the chain law lifts, or turn back."),
         "{:?}",
         spoken(&app)
@@ -923,7 +927,7 @@ fn test_a_truck_that_turns_back_and_returns_is_held_again_but_not_fined_twice() 
     assert!(
         spoken(&app)
             .iter()
-            .any(|s| s.starts_with("Chain checkpoint. The officer stops you again.")),
+            .any(|s| s.starts_with("Chain control. The officer stops you again.")),
         "{:?}",
         spoken(&app)
     );
@@ -986,7 +990,7 @@ fn test_waiting_stops_at_the_duty_window() {
     let line = drive_and_ctx(&drive, &mut app, |d, ctx| d.wait_for_chain_law_to_lift(ctx))
         .expect("held, so it waits");
     assert!(
-        line.starts_with("You waited 30 minutes, and your 14-hour duty window"),
+        line.starts_with("You waited 30 minutes, and your duty window"),
         "{line}"
     );
     assert!(with_drive(&drive, |d| d.chain_checkpoint_hold));
@@ -1051,17 +1055,19 @@ impl ff_core::sim::real_traffic::HttpTransport for ClearedFeed {
 }
 
 #[test]
-fn test_a_live_alert_that_expires_mid_wait_lifts_the_hold() {
+fn test_a_live_alert_that_expires_mid_wait_lowers_the_law_to_the_roads() {
     use ff_core::sim::real_weather_alerts::{WeatherAlert, WeatherAlertsProvider};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     let mut app = TestApp::new();
     app.ctx.settings.hos_mode = "off".to_string();
     let drive = held_with_no_chains(&mut app);
-    // A clear sky; only the Winter Storm Warning posts the law.
+    // Snow on the road posts Level 1; the Blizzard Warning raises it to 2.
+    // The law follows the road (player report, 2026-11-21): a warning only
+    // raises a posted law, so when it expires the snow still holds Level 1.
     let (lat, lon) = with_drive(&drive, |d| {
-        d.trip.weather.forced = Some(WeatherKind::Clear);
-        d.trip.weather.current = WeatherKind::Clear;
+        d.trip.weather.forced = Some(WeatherKind::Snow);
+        d.trip.weather.current = WeatherKind::Snow;
         d.trip.latlon_at(None)
     });
     assert!(lat != 0.0 || lon != 0.0, "the route has geometry");
@@ -1078,23 +1084,58 @@ fn test_a_live_alert_that_expires_mid_wait_lifts_the_hold() {
     );
     let storm = WeatherAlert {
         id: "storm".to_string(),
-        event: "Winter Storm Warning".to_string(),
+        event: "Blizzard Warning".to_string(),
         severity: "Severe".to_string(),
-        headline: "Winter Storm Warning issued".to_string(),
+        headline: "Blizzard Warning issued".to_string(),
         area: "Here".to_string(),
         description: "* WHAT...Heavy snow.".to_string(),
     };
     alerts.seed(lat, lon, vec![storm.clone()]);
     app.ctx.settings.real_weather = true;
     app.ctx.set_weather_alerts_provider(alerts);
-    with_drive(&drive, |d| d.trip.live_alerts = vec![storm]);
-    assert!(with_drive(&drive, |d| d.trip.chain_law_level()) > 0);
+    with_drive(&drive, |d| d.trip.live_alerts = vec![storm.clone()]);
+    assert_eq!(with_drive(&drive, |d| d.trip.chain_law_level()), 2);
+    let line = drive_and_ctx(&drive, &mut app, |d, ctx| d.wait_for_chain_law_to_lift(ctx))
+        .expect("held, so it waits");
+    assert!(line.contains("The chain law still stands."), "{line}");
+    assert!(with_drive(&drive, |d| d.chain_checkpoint_hold));
+    assert!(ticks.load(Ordering::SeqCst) > 0);
+    assert!(with_drive(&drive, |d| d.trip.live_alerts.is_empty()));
+    assert_eq!(with_drive(&drive, |d| d.trip.chain_law_level()), 1);
+    // The same warning over a bare road posts no law at all.
+    with_drive(&drive, |d| {
+        d.trip.weather.forced = Some(WeatherKind::Cloudy);
+        d.trip.weather.current = WeatherKind::Cloudy;
+        d.trip.live_alerts = vec![storm];
+    });
+    assert_eq!(with_drive(&drive, |d| d.trip.chain_law_level()), 0);
+}
+
+#[test]
+fn test_snow_that_ends_mid_wait_lifts_the_hold_and_only_the_officer_says_so() {
+    let mut app = TestApp::new();
+    app.ctx.settings.hos_mode = "off".to_string();
+    let drive = held_with_no_chains(&mut app);
+    // The sky clears on the first step of the wait.
+    with_drive(&drive, |d| {
+        d.trip.weather.forced = Some(WeatherKind::Cloudy)
+    });
     let line = drive_and_ctx(&drive, &mut app, |d, ctx| d.wait_for_chain_law_to_lift(ctx))
         .expect("held, so it waits");
     assert!(line.starts_with("The chain law lifted after "), "{line}");
-    assert!(!line.contains("8 hours"), "{line}");
     assert!(!with_drive(&drive, |d| d.chain_checkpoint_hold));
-    assert!(ticks.load(Ordering::SeqCst) > 0);
+    // Back on the road, the officer's line was the lift line.
+    app.clear_speech();
+    with_drive(&drive, |d| {
+        d.trip.truck.parking_brake = false;
+        d.trip.truck.velocity_mps = 10.0;
+    });
+    tick(&mut app, &drive);
+    assert!(
+        !spoken(&app).iter().any(|l| l.contains("Chain law lifted.")),
+        "{:?}",
+        spoken(&app)
+    );
 }
 
 #[test]
@@ -1117,7 +1158,7 @@ fn test_turning_back_past_the_drive_limit_is_refused() {
     assert_eq!(
         line,
         "Turning back takes 8 minutes of driving, more than your hours allow. Wait here for the \
-         chain law to lift, or sleep at the checkpoint from the pause menu."
+         chain law to lift, or sleep at the chain control from the pause menu."
     );
     assert!(
         with_drive(&drive, |d| d.chain_checkpoint_hold),
@@ -1153,7 +1194,7 @@ fn test_a_held_truck_out_of_hours_can_always_sleep_at_the_checkpoint() {
     assert!(
         labels
             .iter()
-            .any(|l| l == "Sleep at the checkpoint (10 hours)"),
+            .any(|l| l == "Sleep at the chain control, 10 hours"),
         "{labels:?}"
     );
     let (money_before, damage_before) =
@@ -1164,7 +1205,7 @@ fn test_a_held_truck_out_of_hours_can_always_sleep_at_the_checkpoint() {
     let items = confirm.build_items(&mut app.ctx);
     let index = items
         .iter()
-        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the checkpoint")
+        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the chain control")
         .expect("the sleep row");
     confirm.menu_mut().items = items;
     confirm.menu_mut().index = index;
@@ -1203,7 +1244,7 @@ fn test_turning_back_past_the_8_hour_break_limit_is_refused() {
     assert_eq!(
         line,
         "Turning back takes 20 minutes, more driving than you have before your 30-minute break. \
-         Wait here, which counts as your break, or sleep at the checkpoint."
+         Wait here, which counts as your break, or sleep at the chain control."
     );
     assert!(with_drive(&drive, |d| d.chain_checkpoint_hold));
     assert_eq!(with_drive(&drive, |d| d.trip.position_mi), position);
@@ -1219,50 +1260,23 @@ fn test_an_expired_window_does_not_offer_a_turn_back_that_would_be_refused() {
     let line = drive_and_ctx(&drive, &mut app, |d, ctx| d.wait_for_chain_law_to_lift(ctx))
         .expect("held, so it answers");
     assert!(
-        line.starts_with("Your 14-hour duty window is nearly used up.")
+        line.starts_with("Your duty window is nearly used up.")
             && line.ends_with(
-                "The chain law still stands. Sleep at the checkpoint from the pause menu."
+                "The chain law still stands. Sleep at the chain control from the pause menu."
             ),
         "{line}"
     );
 }
 
 #[test]
-fn test_an_alert_that_expires_overnight_lifts_the_hold_after_a_checkpoint_sleep() {
-    use ff_core::sim::real_weather_alerts::{WeatherAlert, WeatherAlertsProvider};
+fn test_snow_that_ends_overnight_lifts_the_hold_after_a_checkpoint_sleep() {
     use freight_fate::states::base::Menu;
     use freight_fate::states::driving_rest_states::ShoulderSleepConfirmationState;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
     let mut app = TestApp::new();
     app.ctx.settings.hos_mode = "realistic".to_string();
     let drive = held_with_no_chains(&mut app);
-    let (lat, lon) = with_drive(&drive, |d| {
-        d.trip.weather.forced = Some(WeatherKind::Clear);
-        d.trip.weather.current = WeatherKind::Clear;
-        d.trip.latlon_at(None)
-    });
-    let ticks = Arc::new(AtomicU64::new(0));
-    let clock_ticks = Arc::clone(&ticks);
-    let alerts = Arc::new(
-        WeatherAlertsProvider::new(Arc::new(ClearedFeed))
-            .with_threaded(false)
-            .with_clock(Arc::new(move || {
-                clock_ticks.fetch_add(1, Ordering::SeqCst) as f64 * 3600.0
-            })),
-    );
-    let storm = WeatherAlert {
-        id: "storm".to_string(),
-        event: "Winter Storm Warning".to_string(),
-        severity: "Severe".to_string(),
-        headline: "Winter Storm Warning issued".to_string(),
-        area: "Here".to_string(),
-        description: "* WHAT...Heavy snow.".to_string(),
-    };
-    alerts.seed(lat, lon, vec![storm.clone()]);
-    app.ctx.settings.real_weather = true;
-    app.ctx.set_weather_alerts_provider(alerts);
-    with_drive(&drive, |d| d.trip.live_alerts = vec![storm]);
+    // Still snowing as the driver lies down; clear by morning.
+    with_drive(&drive, |d| d.trip.weather.forced = Some(WeatherKind::Clear));
     assert!(with_drive(&drive, |d| d.trip.chain_law_level()) > 0);
     let anchor = with_drive(&drive, |d| d.trip.position_mi);
     let mut confirm =
@@ -1270,7 +1284,7 @@ fn test_an_alert_that_expires_overnight_lifts_the_hold_after_a_checkpoint_sleep(
     let items = confirm.build_items(&mut app.ctx);
     let index = items
         .iter()
-        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the checkpoint")
+        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the chain control")
         .expect("the sleep row");
     confirm.menu_mut().items = items;
     confirm.menu_mut().index = index;
@@ -1307,7 +1321,7 @@ fn test_a_checkpoint_sleep_says_the_chain_law_still_stands() {
     let items = confirm.build_items(&mut app.ctx);
     let index = items
         .iter()
-        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the checkpoint")
+        .position(|item| item.text(&confirm, &app.ctx) == "Sleep at the chain control")
         .expect("the sleep row");
     confirm.menu_mut().items = items;
     confirm.menu_mut().index = index;

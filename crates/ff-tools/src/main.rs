@@ -13,6 +13,7 @@
 //! feature, so a CI job that runs one of them does not compile the game's
 //! core crate: `cargo run -p ff-tools --no-default-features -- <command>`.
 
+mod agent_script;
 mod check_test_targets;
 mod cli;
 mod http;
@@ -23,13 +24,18 @@ mod pyjson;
 mod radio;
 mod release;
 mod release_notes;
+mod release_notes_reword;
 mod translation_kit;
 mod util;
 mod windows_runtime;
 
 #[cfg(feature = "world")]
+mod pack_radio_rap;
+#[cfg(feature = "world")]
 mod pack_sounds;
 mod playtest_watch;
+#[cfg(feature = "world")]
+mod radio_packs;
 #[cfg(feature = "world")]
 mod world;
 
@@ -37,6 +43,11 @@ type Command = fn(&[String]) -> util::Result<i32>;
 
 /// Every command: its name, what it does, and its entry point.
 const COMMANDS: &[(&str, &str, Command)] = &[
+    (
+        "seal-key",
+        "prepare and check the local career sealing key",
+        release::seal::main,
+    ),
     (
         "build-release",
         "build, verify and archive the player release for this platform",
@@ -48,6 +59,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         release::appimage::main,
     ),
     (
+        "build-android",
+        "build the Android app (a signed .apk; --install and --launch over USB)",
+        release::android::main,
+    ),
+    (
         "build-ios",
         "build the iPhone and iPad app (Simulator, device or TestFlight .ipa)",
         release::ios::main,
@@ -55,7 +71,17 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     (
         "ios-signing",
         "find the TestFlight signing profile and manage uploads (App Store Connect)",
-        release::ios_signing::main,
+        release::ios::signing::main,
+    ),
+    (
+        "update-manifests",
+        "sign the release's update manifests and write its file indexes",
+        release::updates::manifests_main,
+    ),
+    (
+        "update-key",
+        "show the game's update key (--new makes it, --print shows the CI secret)",
+        release::updates::key_main,
     ),
     (
         "windows-imports",
@@ -83,6 +109,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         release::version_main,
     ),
     (
+        "agent-script",
+        "run a batched JSON script against `freightfate --agent-server` in one command",
+        agent_script::main,
+    ),
+    (
         "test-targets",
         "check that every crate's integration tests stay in one test binary",
         check_test_targets::main,
@@ -97,10 +128,22 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "check every language file for mistakes the game cannot fix (--stats)",
         l10n::check::main,
     ),
+    #[cfg(feature = "world")]
+    (
+        "l10n-diff",
+        "translate the tests' English lines with lang/ at --base and now, list what changed",
+        l10n::diff::main,
+    ),
     (
         "fold-community-stations",
         "copy the accepted community radio stations into data/radio_community.json",
         radio::fold_community::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "import-canada-stations",
+        "build data/radio_imported_canada.json from Radio Browser and ISED (--fetch, --check)",
+        radio::import_canada::main,
     ),
     (
         "check-radio-streams",
@@ -125,6 +168,30 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     #[cfg(feature = "world")]
     (
+        "pack-radio-rap",
+        "build radio-rap.pak from a folder of clips and assets/radio-rap/tracks.json",
+        pack_radio_rap::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "split-music-pack",
+        "cut the 2.0 music pack into music.pak and the station packs (build/radio-packs/)",
+        radio_packs::split_main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "fetch-radio-packs",
+        "download every pinned radio station pack into assets/",
+        radio_packs::fetch_main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "verify-radio-packs",
+        "download every pinned radio station pack and check its digest and clips (--published: sizes only)",
+        radio_packs::verify_main,
+    ),
+    #[cfg(feature = "world")]
+    (
         "index-world",
         "regenerate data/world_data/ from data/world_source/ (--check: verify in sync)",
         world::index::main,
@@ -137,9 +204,123 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     #[cfg(feature = "world")]
     (
+        "census-counties",
+        "write the county each stretch of every leg runs through, from Census county lines",
+        world::counties::main,
+    ),
+    #[cfg(feature = "world")]
+    (
         "osm-exits",
         "re-read the map's exits and their ramps from an OpenStreetMap extract",
         world::osm::exits::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-lanes",
+        "re-read every leg's lane counts from an OpenStreetMap extract",
+        world::layers::lanes::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-restrictions",
+        "re-read the low bridges and weight limits along every leg from an OpenStreetMap extract",
+        world::layers::restrictions::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-landmarks",
+        "re-place the parks, forests, rivers, passes and museums along every leg",
+        world::layers::landmarks::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-villages",
+        "re-place the towns and villages every leg passes (run after osm-landmarks)",
+        world::layers::villages::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-bridges",
+        "place the named bridges every leg drives over, with their real span, from OpenStreetMap",
+        world::layers::bridges::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-exit-routes",
+        "name the Canadian roads exits sign by bare number (Route 255, Highway 8), from OpenStreetMap",
+        world::layers::exit_routes::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "facility-endpoints",
+        "match each freight facility to a real OpenStreetMap site (dry run unless --write)",
+        world::facilities::endpoints::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "local-approaches",
+        "name the nearest road to each curated facility, or a generated context for stand-ins (dry run unless --write)",
+        world::facilities::local_approaches::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "local-geometry",
+        "turn each facility approach into a local geometry row, no OpenStreetMap (dry run unless --write)",
+        world::facilities::local_geometry::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "facility-approaches",
+        "write each facility's street chain or a labelled fallback row (dry run unless --write)",
+        world::facilities::approaches::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-stops",
+        "list stop leads near a leg from OpenStreetMap, or place a curated stop list on the legs",
+        world::layers::stops::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "hpms-traffic",
+        "re-read every leg's traffic volumes and lane count from FHWA HPMS",
+        world::layers::hpms::traffic::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "hpms-terrain",
+        "re-read every leg's terrain class from FHWA HPMS",
+        world::layers::hpms::terrain::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "hpms-pavement",
+        "re-read every leg's surface type, bridges and tunnels from FHWA HPMS",
+        world::layers::hpms::pavement::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "bake-billboards",
+        "place an approved sign sheet's billboards on the legs, checking sign law and spacing",
+        world::billboards::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "nbi-decks",
+        "read every bridge's deck from the National Bridge Inventory (after hpms-pavement)",
+        world::layers::nbi::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "reroute-leg",
+        "put a leg on the road a loaded truck takes, from the Valhalla truck router",
+        world::reroute::leg_main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "reroute-enrich",
+        "rebuild a rerouted leg's curves, grades, state lines, exits and limits",
+        world::reroute::enrich_main,
     ),
 ];
 

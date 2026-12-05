@@ -116,7 +116,7 @@ fn test_shift_k_resumes_the_braked_away_cruise_speed() {
         set_speed,
         1.0
     ));
-    assert!(said_any(&harness, "Resuming automatic speed control"));
+    assert!(said_any(&harness, "Resuming cruise"));
     frame(&mut harness, DT);
     assert!(approx_abs(
         harness
@@ -339,7 +339,7 @@ fn test_speed_keeper_holds_through_a_facility_zone() {
         10.0,
         0.5
     ));
-    assert!(said_any(&harness, "Speed keeper holding"));
+    assert!(said_any(&harness, "Cruise holding"));
     frames(&mut harness, 60 * 10, DT); // ten seconds, no keys held
     assert!(harness.read_drive(|d| d.keeper_mph).is_some());
     assert!((harness.read_drive(|d| d.truck().speed_mph()) - 10.0).abs() < 4.0);
@@ -363,7 +363,7 @@ fn test_speed_keeper_cancels_on_braking() {
     frame(&mut harness, DT);
     assert!(harness.read_drive(|d| d.keeper_mph).is_none());
     assert!(!harness.read_drive(|d| d.speed_control_armed));
-    assert!(said_any(&harness, "Speed keeper off."));
+    assert!(said_any(&harness, "Cruise off."));
 
     // The access stretch ends.
     harness.with_drive(|d, _| d.trip.zones.clear());
@@ -605,7 +605,7 @@ fn test_speed_keeper_eases_for_a_lower_posted_limit_and_says_so() {
     assert!(
         lines
             .iter()
-            .any(|e| e == "Posted limit lower; speed keeper easing to 15 miles per hour."),
+            .any(|e| e == "Posted limit lower, cruise easing to 15 miles per hour."),
         "{lines:#?}"
     );
     assert!(harness.read_drive(|d| d.truck().speed_mph()) <= 15.0 + KEEPER_SNUB_OVER_MPH);
@@ -617,7 +617,7 @@ fn test_speed_keeper_eases_for_a_lower_posted_limit_and_says_so() {
     assert_eq!(
         lines
             .iter()
-            .filter(|e| e.contains("speed keeper easing to 15"))
+            .filter(|e| e.contains("cruise easing to 15"))
             .count(),
         1
     );
@@ -628,7 +628,7 @@ fn test_speed_keeper_eases_for_a_lower_posted_limit_and_says_so() {
     assert!(harness.read_drive(|d| d.trip.limit_drop_preannounced.contains(&15.0)));
 }
 
-/// Agent drive A (2026-09-24): "Posted limit lower; speed keeper easing to
+/// Agent drive A (2026-09-24): "Posted limit lower, cruise easing to
 /// 15" said again while the truck was building speed from 9. A truck under
 /// the number is not being eased, so nothing is said.
 #[test]
@@ -670,7 +670,7 @@ fn test_speed_keeper_says_nothing_of_easing_when_already_under_the_number() {
         "{lines:#?}"
     );
     assert!(
-        !lines.iter().any(|e| e.contains("speed keeper easing")),
+        !lines.iter().any(|e| e.contains("cruise easing")),
         "{lines:#?}"
     );
 }
@@ -716,7 +716,7 @@ fn test_speed_keeper_takes_the_next_street_up_to_its_posted_number() {
     assert!(
         spoken(&harness)
             .iter()
-            .any(|e| e == "Speed keeper holding 25 miles per hour."),
+            .any(|e| e == "Cruise holding 25 miles per hour."),
         "{:#?}",
         spoken(&harness)
     );
@@ -726,7 +726,7 @@ fn test_speed_keeper_takes_the_next_street_up_to_its_posted_number() {
     // the assist raising it again as the frames run on.
     let said_at_the_street = spoken(&harness)
         .iter()
-        .filter(|e| e.contains("Speed keeper holding 25"))
+        .filter(|e| e.contains("Cruise holding 25"))
         .count();
     assert_eq!(said_at_the_street, 1, "{:#?}", spoken(&harness));
     frames(&mut harness, 60 * 40, DT);
@@ -736,7 +736,7 @@ fn test_speed_keeper_takes_the_next_street_up_to_its_posted_number() {
     assert_eq!(
         spoken(&harness)
             .iter()
-            .filter(|e| e.contains("Speed keeper holding 25"))
+            .filter(|e| e.contains("Cruise holding 25"))
             .count(),
         said_at_the_street,
         "{:#?}",
@@ -754,7 +754,7 @@ fn test_speed_keeper_takes_the_next_street_up_to_its_posted_number() {
     )); // the number it was handed
     assert!(!spoken(&harness)[before..]
         .iter()
-        .any(|e| e.contains("Speed keeper holding")));
+        .any(|e| e.contains("Cruise holding")));
 }
 
 #[test]
@@ -962,9 +962,8 @@ fn test_automatic_shift_uses_shift_cue_not_brake_air() {
 
     frame(&mut harness, 0.0);
 
-    // The shift cue is the auto-shift bank when the licensed cuts are
-    // installed (volume carries a small per-trigger jitter around 0.65), the
-    // classic gear_shift on a clean clone.
+    // The opening cue is deliberately quiet. The rev drop and the later
+    // engagement clunk carry most of the sound of the shift.
     let played = log.borrow().played.clone();
     let shifts: Vec<(String, f64)> = played
         .iter()
@@ -972,9 +971,171 @@ fn test_automatic_shift_uses_shift_cue_not_brake_air() {
         .map(|(key, volume, _)| (key.clone(), *volume))
         .collect();
     assert!(!shifts.is_empty(), "{played:?}");
+    let expected_start_vol = freight_fate::states::driving_updates::AUTO_SHIFT_START_CLUNK_VOLUME;
     assert!(
-        shifts.iter().all(|(_, vol)| (0.5..=0.8).contains(vol)),
+        shifts
+            .iter()
+            .all(|(_, vol)| (*vol - expected_start_vol).abs() < 1e-6),
         "{shifts:?}"
     );
     assert!(played.iter().all(|(key, _, _)| key != "vehicle/brake_air"));
+}
+
+#[test]
+fn test_powered_upshift_clunks_only_when_the_next_gear_takes() {
+    let mut harness = bench_drive("Powered Upshift", 200.0, 0.0);
+    let log = harness.app.record_audio();
+    harness.with_drive(|d, _| {
+        let truck = d.truck_mut();
+        truck.start_engine();
+        truck.cargo_kg = 18_000.0;
+        truck.transmission.gear = 3;
+        truck.velocity_mps = 4.3;
+        truck.rpm = truck.coupled_rpm(None);
+        truck.throttle = 1.0;
+    });
+    hold(&mut harness, &[Key::Up]);
+
+    let shift_volumes = || -> Vec<f64> {
+        log.borrow()
+            .played
+            .iter()
+            .filter(|(key, _, _)| {
+                key == "vehicle/gear_shift" || key.starts_with("vehicle/shift_auto")
+            })
+            .map(|(_, volume, _)| *volume)
+            .collect()
+    };
+    let shifting =
+        |d: &freight_fate::states::driving::DrivingState| d.truck().transmission.shifting();
+    for _ in 0..60 {
+        frame(&mut harness, DT);
+        if harness.read_drive(shifting) {
+            break;
+        }
+    }
+    assert!(
+        harness.read_drive(shifting),
+        "the truck must start an upshift"
+    );
+    assert!(harness.read_drive(|d| d.truck().transmission.gear) > 3);
+    assert!(
+        shift_volumes().is_empty(),
+        "cue at torque cut: {:?}",
+        shift_volumes()
+    );
+    for _ in 0..60 {
+        frame(&mut harness, DT);
+        if !harness.read_drive(shifting) {
+            break;
+        }
+        assert!(shift_volumes().is_empty(), "cue during rev-match");
+    }
+    assert!(!harness.read_drive(shifting), "the next gear must engage");
+    assert_eq!(
+        shift_volumes(),
+        [freight_fate::states::driving_updates::SHIFT_END_CLUNK_VOLUME]
+    );
+    frames(&mut harness, 2, DT);
+    assert_eq!(shift_volumes().len(), 1, "no repeat after engagement");
+}
+
+#[test]
+fn test_braking_downshift_skips_opening_clunk_and_engages_softly() {
+    let mut harness = bench_drive("Brake Downshift", 200.0, 0.0);
+    let log = harness.app.record_audio();
+    harness.with_drive(|d, _| {
+        let truck = d.truck_mut();
+        truck.start_engine();
+        truck.transmission.gear = 6;
+        truck.velocity_mps = 6.0;
+        truck.rpm = truck.coupled_rpm(None);
+        truck.brake = 0.6;
+    });
+    hold(&mut harness, &[Key::Down]);
+
+    let shift_volumes = || -> Vec<f64> {
+        log.borrow()
+            .played
+            .iter()
+            .filter(|(key, _, _)| {
+                key == "vehicle/gear_shift" || key.starts_with("vehicle/shift_auto")
+            })
+            .map(|(_, volume, _)| *volume)
+            .collect()
+    };
+    let shifting =
+        |d: &freight_fate::states::driving::DrivingState| d.truck().transmission.shifting();
+    for _ in 0..30 {
+        frame(&mut harness, DT);
+        if harness.read_drive(shifting) {
+            break;
+        }
+    }
+    assert!(
+        harness.read_drive(shifting),
+        "the truck must start a braking downshift"
+    );
+    assert!(
+        shift_volumes().is_empty(),
+        "braking downshift must skip opening clunk: {:?}",
+        shift_volumes()
+    );
+    for _ in 0..60 {
+        frame(&mut harness, DT);
+        if !harness.read_drive(shifting) {
+            break;
+        }
+    }
+    let vols = shift_volumes();
+    assert!(!vols.is_empty(), "expected soft engagement cue");
+    let expected = freight_fate::states::driving_updates::AUTO_BRAKE_DOWNSHIFT_VOLUME;
+    assert!(
+        vols.iter().all(|v| (*v - expected).abs() < 1e-6),
+        "expected braking downshift volume {expected}, got {vols:?}"
+    );
+}
+
+#[test]
+fn test_engine_shutdown_clears_pending_shift_engagement_clunk() {
+    let mut harness = bench_drive("Shutdown During Shift", 200.0, 0.0);
+    let log = harness.app.record_audio();
+    harness.with_drive(|d, _| {
+        let truck = d.truck_mut();
+        truck.start_engine();
+        truck.transmission.gear = 6;
+        truck.velocity_mps = 6.0;
+        truck.rpm = truck.coupled_rpm(None);
+        truck.brake = 0.6;
+    });
+    hold(&mut harness, &[Key::Down]);
+    for _ in 0..30 {
+        frame(&mut harness, DT);
+        if harness.read_drive(|d| d.truck().transmission.shifting()) {
+            break;
+        }
+    }
+    assert!(harness.read_drive(|d| d.truck().transmission.shifting()));
+    log.borrow_mut().played.clear();
+
+    // Shut down the engine via the engine key while the shift is still in flight
+    // (at safe low speed so toggle_engine_with accepts shutdown directly).
+    harness.with_drive(|d, _| {
+        d.truck_mut().velocity_mps = 1.0;
+    });
+    press(&mut harness, Key::E, Some('e'));
+    assert!(!harness.read_drive(|d| d.truck().engine_on));
+    frames(&mut harness, 30, DT);
+
+    let shifts: Vec<_> = log
+        .borrow()
+        .played
+        .iter()
+        .filter(|(key, _, _)| key == "vehicle/gear_shift" || key.starts_with("vehicle/shift_auto"))
+        .cloned()
+        .collect();
+    assert!(
+        shifts.is_empty(),
+        "no orphan shift clunk should play after engine shutdown: {shifts:?}"
+    );
 }

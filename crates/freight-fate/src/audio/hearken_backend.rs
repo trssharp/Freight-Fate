@@ -20,17 +20,17 @@
 //!
 //! Split over four files: this one (construction, one-shots, loops, the
 //! sustain loop, volumes, shutdown, inspection), `hearken_engine` (the
-//! engine ring, the ignition crossfade, `update`), `hearken_music` (music
+//! engine ring, ignition, `update`), `hearken_music` (music
 //! tracks and playlist files) and `hearken_radio` (live stations).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ff_core::audio_fades::FadeScheduler;
 use ff_core::audio_loops::SustainLoopSpec;
-use ff_core::pyrandom::PyRandom;
 use hearken::audio::{
     Audio as Pool, Backend, Bus, CabSpeakers, CabSpeakersParams, GainCurve, Insert, KiraBackend,
     LoopRegion, PanLaw, SilentBackend, Sound, Start,
@@ -105,6 +105,8 @@ pub(super) fn bus_of(category: Category) -> Bus {
     match category {
         Category::Engine => Bus("engine"),
         Category::Weather => Bus("weather"),
+        Category::Outside => Bus("outside"),
+        Category::Road => Bus("road"),
         Category::Ui => Bus::UI,
         Category::Siren => Bus("siren"),
         Category::Sfx => Bus::EFFECTS,
@@ -125,32 +127,67 @@ pub(super) struct LoopEntry {
     pub rate: Option<f64>,
 }
 
-/// One band of the multisample ring, as BASS kept it, with the playback
+/// What one engine loop plays within its RPM band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandRole {
+    /// The band's only loop, at the band's whole weight.
+    Solo,
+    /// The on-throttle half of a pair, weighted by the square root of throttle.
+    Pull,
+    /// The off-throttle half, weighted by the square root of what is left.
+    Coast,
+}
+
+/// One loop of the multisample ring, as BASS kept it, with the playback
 /// rate in place of BASS's frequency.
 pub(super) struct EngineBand {
     pub native: f64,
     pub sound: Sound,
     pub last_rate: f64,
     pub last_volume: f64,
+    /// The RPM band this loop belongs to, from idle (0) up.
+    pub band: usize,
+    pub role: BandRole,
 }
 
-/// A read-only view of one engine band, for tests and diagnostics.
+/// A read-only view of one engine loop, for tests and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HearkenEngineBand {
     pub native: f64,
     pub sound: Sound,
-    /// The playback-rate target of the last slide (`rate` x the wobble):
-    /// BASS's `last_rate_target` over the cut's own frequency.
+    /// The playback rate last applied to the recording.
     pub last_rate: f64,
     /// The last volume applied to the band.
     pub last_volume: f64,
+    pub band: usize,
+    pub role: BandRole,
+}
+
+/// A previous music sound still fading out during a crossfade, along with
+/// its gain trim and fade schedule so mute / ducking / volume changes apply
+/// to it immediately without cancelling its fade-out.
+pub(super) struct OutgoingMusic {
+    pub sound: Sound,
+    pub gain: f32,
+    pub started: Instant,
+    pub fade_ms: u32,
 }
 
 /// The music request to play again when the sound device opens: a track or
 /// a file started on the silent stand-in was a one-shot the swap let go.
 pub(super) enum MusicReplay {
-    Track { track: String, fade_ms: u32 },
-    File { path: String, fade_ms: u32 },
+    Track {
+        track: String,
+        transition: ff_core::music_playback::MusicTransition,
+    },
+    Loop {
+        track: String,
+        fade_ms: u32,
+    },
+    File {
+        path: String,
+        fade_ms: u32,
+    },
 }
 
 /// Whether this run asked for no sound (`SDL_AUDIODRIVER=dummy`: headless
@@ -186,6 +223,11 @@ pub struct HearkenBackend {
     pub(super) exclusive_cues: HashMap<String, Sound>,
     pub(super) music_track: Option<String>,
     pub(super) music_sound: Option<Sound>,
+    /// The previous music sound still fading out during a crossfade, so
+    /// `stop_music`, `set_volumes`, and overlapping segues keep it in sync.
+    pub(super) music_outgoing: Option<OutgoingMusic>,
+    /// Per-track linear loudness trim applied on top of `buses.music_level()`.
+    pub(super) music_gain: f32,
     /// The playing track's length, read when it started.
     pub(super) music_length: Option<f64>,
     /// The track or file on the music channel, to play again if the sound
@@ -196,34 +238,30 @@ pub struct HearkenBackend {
     /// A station still connecting.
     pub(super) radio_connect: Option<RadioConnect>,
     pub(super) radio_failed_url: Option<String>,
+    /// Stream addresses YouTube links resolved to, while they last.
+    pub(super) youtube: super::youtube::Resolved,
     /// The device is still opening behind the silent stand-in.
     pub(super) opening: bool,
     /// A deferred open failed and the facade has not been told.
     pub(super) device_notice: bool,
     pub(super) engine_pan: f64,
     pub(super) engine_running: bool,
-    /// The legacy single pitched loop, when that model is running.
+    /// The recorded classic loop, when that voice is selected.
     pub(super) engine_sound: Option<Sound>,
     pub(super) engine_bands: Vec<EngineBand>,
+    /// The stepped engine's loops, one per band; empty for five bands.
+    pub(super) engine_ladder: Vec<super::hearken_ladder::LadderLoop>,
+    pub(super) engine_stereo_ring: bool,
     pub(super) engine_voice_classic: bool,
-    /// The ignition one-shot, its level before the crossfade, and the
-    /// crossfade multiplier the fade writes.
-    pub(super) engine_intro_sound: Option<Sound>,
-    pub(super) crank_base: f32,
-    pub(super) crank_gain: Rc<Cell<f64>>,
-    pub(super) crank_applied: f64,
+    pub(super) engine_ignition: ff_core::engine_audio::IgnitionPlayback<Sound>,
     pub(super) engine_intro_gain: Rc<Cell<f64>>,
-    pub(super) engine_intro_load: Rc<Cell<f64>>,
-    pub(super) engine_starting: Rc<Cell<bool>>,
-    pub(super) intro_applied: (f64, f64),
+    pub(super) intro_applied: f64,
     pub(super) engine_last_rpm: f64,
     pub(super) engine_last_throttle: f64,
     /// The driver window's lift on the tire loop, 1.0 with it up.
     pub(super) road_lift: f64,
     pub(super) engine_duck: f64,
     pub(super) fades: FadeScheduler,
-    pub(super) engine_wobble: Vec<[f64; 2]>,
-    pub(super) wobble_rng: PyRandom,
     pub(super) key_filter: Option<KeyProbe>,
     pub(super) requested_keys: Option<Vec<String>>,
     /// The cab-speaker voicing the radio plays through while driving,
@@ -301,33 +339,31 @@ impl HearkenBackend {
             exclusive_cues: HashMap::new(),
             music_track: None,
             music_sound: None,
+            music_outgoing: None,
+            music_gain: 1.0,
             music_length: None,
             music_request: None,
             radio: None,
             radio_connect: None,
             radio_failed_url: None,
+            youtube: Default::default(),
             opening: false,
             device_notice: false,
             engine_pan: 0.0,
             engine_running: false,
             engine_sound: None,
             engine_bands: Vec::new(),
+            engine_ladder: Vec::new(),
+            engine_stereo_ring: false,
             engine_voice_classic: false,
-            engine_intro_sound: None,
-            crank_base: 0.0,
-            crank_gain: Rc::new(Cell::new(1.0)),
-            crank_applied: 1.0,
+            engine_ignition: ff_core::engine_audio::IgnitionPlayback::Inactive,
             engine_intro_gain: Rc::new(Cell::new(1.0)),
-            engine_intro_load: Rc::new(Cell::new(0.0)),
-            engine_starting: Rc::new(Cell::new(false)),
-            intro_applied: (1.0, 0.0),
+            intro_applied: 1.0,
             engine_last_rpm: ENGINE_RPM_IDLE,
             engine_last_throttle: 0.0,
             road_lift: 1.0,
             engine_duck: 1.0,
             fades: FadeScheduler::new(),
-            engine_wobble: Vec::new(),
-            wobble_rng: PyRandom::new_unseeded(),
             key_filter: None,
             requested_keys: None,
             radio_cab,
@@ -417,19 +453,23 @@ impl HearkenBackend {
     /// The bytes for one playback of `key`, through the recorder and the
     /// key filter, as BASS's `sfx_stream` asked for them.
     pub(super) fn sfx_bytes(&mut self, key: &str) -> Option<Arc<[u8]>> {
-        if let Some(recorder) = self.requested_keys.as_mut() {
-            recorder.push(key.to_string());
-        }
-        if let Some(filter) = &self.key_filter {
-            if !filter(key) {
-                return None;
-            }
+        if !self.sfx_allowed(key) {
+            return None;
         }
         let Some((data, _ext)) = FfClips::sfx(key) else {
             log::warn!("Missing sound: {key}");
             return None;
         };
         Some(data)
+    }
+
+    /// Notes `key` as requested and says whether the key filter lets it
+    /// play; every sound start passes through here.
+    pub(super) fn sfx_allowed(&mut self, key: &str) -> bool {
+        if let Some(recorder) = self.requested_keys.as_mut() {
+            recorder.push(key.to_string());
+        }
+        self.key_filter.as_ref().is_none_or(|filter| filter(key))
     }
 
     /// Start `key` as `start` says, on `bus`; `None` when there is nothing
@@ -689,8 +729,30 @@ impl HearkenBackend {
         // load contour.
         self.set_engine_rpm(self.engine_last_rpm, self.engine_last_throttle);
         if let Some(sound) = self.music_sound {
-            let level = self.buses.music_level() as f32;
+            let level = (self.buses.music_level() as f32 * self.music_gain).clamp(0.0, 1.0);
             self.audio.set_volume_over(sound, level, 0);
+        }
+        if let Some(outgoing) = self.music_outgoing.as_ref() {
+            let sound = outgoing.sound;
+            let gain = outgoing.gain;
+            let elapsed_ms = outgoing
+                .started
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u32::MAX)) as u32;
+            let rem_ms = outgoing.fade_ms.saturating_sub(elapsed_ms);
+            let music_level = self.buses.music_level() as f32;
+            if !self.audio.is_playing(sound) {
+                self.music_outgoing = None;
+            } else if music_level <= 0.0 || rem_ms == 0 {
+                self.audio.stop(sound, 0);
+                self.music_outgoing = None;
+            } else {
+                let frac = rem_ms as f32 / outgoing.fade_ms.max(1) as f32;
+                let level = (music_level * gain * frac).clamp(0.0, 1.0);
+                self.audio.set_volume_over(sound, level, 0);
+                self.audio.set_volume_over(sound, 0.0, rem_ms);
+            }
         }
     }
 
@@ -752,7 +814,7 @@ impl HearkenBackend {
         self.exclusive_cues.get(key).copied()
     }
 
-    /// Fades still running (the ignition crossfade schedules three).
+    /// Fades still running on the game thread.
     pub fn fade_count(&self) -> usize {
         self.fades.len()
     }
@@ -765,31 +827,19 @@ impl HearkenBackend {
                 sound: band.sound,
                 last_rate: band.last_rate,
                 last_volume: band.last_volume,
+                band: band.band,
+                role: band.role,
             })
             .collect()
     }
 
-    /// The legacy single pitched loop, when that model is running.
+    /// The recorded classic loop, when that voice is selected.
     pub fn engine_sound(&self) -> Option<Sound> {
         self.engine_sound
     }
 
     pub fn engine_intro_gain(&self) -> f64 {
         self.engine_intro_gain.get()
-    }
-
-    pub fn engine_intro_load(&self) -> f64 {
-        self.engine_intro_load.get()
-    }
-
-    /// The per-band `[rate walk, gain walk]` pairs.
-    pub fn engine_wobble(&self) -> Vec<[f64; 2]> {
-        self.engine_wobble.clone()
-    }
-
-    /// Seed the anti-repetition walk.
-    pub fn set_wobble_rng(&mut self, rng: PyRandom) {
-        self.wobble_rng = rng;
     }
 
     /// The road loop's last playback-rate target: BASS's slide target over

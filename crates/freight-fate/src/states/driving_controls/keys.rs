@@ -78,7 +78,15 @@ impl DrivingState {
             return;
         }
         if let Some(action) = ctx.bindings.action_for(key, mods) {
-            if repeat && matches!(action, Action::CruiseUp | Action::CruiseDown) {
+            if repeat
+                && matches!(
+                    action,
+                    Action::CruiseUp
+                        | Action::CruiseDown
+                        | Action::RadioFavorite
+                        | Action::RadioRemoveFavorite
+                )
+            {
                 return;
             }
             // The co-driver's truck: a control is a no-op, a question
@@ -102,9 +110,7 @@ impl DrivingState {
                 self.adjust_cruise(ctx, -1, mods.ctrl);
             }
         } else if matches!(key, Key::Return | Key::KpEnter) {
-            if self.assisted_facility_confirmation_ready(ctx) {
-                self.open_ready_facility_arrival(ctx);
-            }
+            self.confirm_facility_arrival(ctx);
         } else if matches!(key, Key::PageUp | Key::Semicolon) {
             // Page Down walks to the next station, Page Up to the previous,
             // matching the help browser's Page Up and Page Down paging; with
@@ -148,6 +154,7 @@ impl DrivingState {
     pub(crate) fn run_key_action(&mut self, ctx: &mut GameContext, action: Action) {
         let automatic = self.trip.truck.transmission.automatic;
         match action {
+            Action::Engine if ctx.touch_hints() => self.touch_toggle_engine(ctx),
             Action::Engine => self.toggle_engine(ctx),
             Action::Reefer => self.toggle_reefer(ctx),
             Action::Apu => self.toggle_apu(ctx),
@@ -158,7 +165,7 @@ impl DrivingState {
                 let result = self.trip.truck.transmission.request_gear(0);
                 if result.ok {
                     ctx.audio
-                        .play_bank("vehicle/shift_manual", "vehicle/gear_shift");
+                        .play_bank("vehicle/shift_auto", "vehicle/gear_shift");
                     ctx.say("Neutral.");
                 }
             }
@@ -172,7 +179,12 @@ impl DrivingState {
                     return;
                 }
                 let tr = &self.trip.truck.transmission;
-                if tr.in_reverse() || tr.in_neutral() {
+                if tr.in_neutral() && ctx.touch_hints() {
+                    // Touch only: the gear that fits the road speed, so a
+                    // truck that took neutral rolling pulls on again.
+                    let gear = self.trip.truck.lowest_gear_for_road_speed();
+                    self.manual_shift(ctx, gear);
+                } else if tr.in_reverse() || tr.in_neutral() {
                     self.manual_shift(ctx, 1);
                 } else if tr.gear < 10 {
                     let next = tr.gear + 1;
@@ -192,6 +204,7 @@ impl DrivingState {
             Action::PlaceRoad => self.speak_current_road(ctx),
             Action::PlaceTown => self.speak_current_town(ctx),
             Action::PlaceDirection => self.speak_current_direction(ctx),
+            Action::PlaceCounty => self.speak_current_county(ctx),
             Action::JakeStage1 => self.select_jake_stage(ctx, 1),
             Action::JakeStage2 => self.select_jake_stage(ctx, 2),
             Action::JakeStage3 => self.select_jake_stage(ctx, 3),
@@ -200,6 +213,7 @@ impl DrivingState {
             Action::DriverWindow => self.toggle_driver_window(ctx),
             Action::Fan => self.step_cab_fan(ctx),
             Action::Climate => self.toggle_cab_climate(ctx),
+            Action::Wipers => self.step_wipers(ctx),
             Action::Horn => {
                 ctx.audio.horn_start();
                 self.trip.truck.horn_on = true;
@@ -212,7 +226,7 @@ impl DrivingState {
             }
             Action::Rest => {
                 if self.manual_facility_arrival_ready(ctx) {
-                    self.open_ready_facility_arrival(ctx);
+                    self.confirm_facility_arrival(ctx);
                 } else {
                     self.try_rest_stop(ctx);
                 }
@@ -269,9 +283,16 @@ impl DrivingState {
             Action::CopyLastSpoken => crate::states::base::copy_last_spoken(ctx),
             Action::Grade => self.speak_grade(ctx),
             Action::LaneLocator => self.toggle_lane_locator(ctx),
+            Action::MirrorLeft => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Left)
+            }
+            Action::MirrorRight => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Right)
+            }
             Action::Upcoming => self.speak_upcoming(ctx, 15.0),
             Action::Radio => self.toggle_radio(ctx),
-            Action::RadioFavorite => self.toggle_radio_favorite(ctx),
+            Action::RadioFavorite => self.set_radio_favorite(ctx, true),
+            Action::RadioRemoveFavorite => self.set_radio_favorite(ctx, false),
             Action::RadioTuneNext
             | Action::RadioTunePrev
             | Action::RadioVolumeUp
@@ -290,22 +311,40 @@ impl DrivingState {
     /// -1 moves right. With steering assist on, the held wheel does this
     /// instead, so the tap handler never runs there.
     pub fn tap_lane_change(&mut self, ctx: &mut GameContext, direction: i64) {
-        if self.microsleep_deadline.is_some() {
+        if self.nod.demands_driver() {
             return; // the held-key wake-up check owns the arrows right now
         }
         if self.ramp_mi.is_some() {
             ctx.say("On the exit ramp. No lanes to change.");
             return;
         }
+        if let Some((waiting_target, _)) = self.assisted_lane_change.waiting_target() {
+            let waiting_dir = (waiting_target - self.lane.lane).signum();
+            if waiting_dir != 0 && direction != waiting_dir {
+                self.assisted_lane_change = self
+                    .assisted_lane_change
+                    .next(ff_core::sim::lane_change_assist::LaneChangeAssistEvent::Cancel);
+                if !self.exit_blinker_on() {
+                    ctx.audio.release_cue("vehicle/turn_signal");
+                }
+                ctx.say("Lane change canceled.");
+                return;
+            }
+            ctx.say("Already waiting for a gap.");
+            return;
+        }
         if self.lane_change_target.is_some() {
             ctx.say("Still changing lanes.");
             return;
         }
-        if !self.trip.truck.engine_on || self.trip.truck.speed_mph() < LANE_MIN_MPH {
+        // Parked or engine off: the arrows do nothing and say nothing
+        // (owner, 2026-11-05). Rolling too slowly is worth a word.
+        if !self.trip.truck.engine_on || self.trip.truck.speed_mph() < 0.5 {
+            return;
+        }
+        if self.trip.truck.speed_mph() < LANE_MIN_MPH {
             let minimum = ctx.settings.speed_text(LANE_MIN_MPH);
-            ctx.say(&format!(
-                "Lane changes need the engine running and at least {minimum}."
-            ));
+            ctx.say(&format!("Lane changes need at least {minimum}."));
             return;
         }
         let lane_count = self.lane.lane_count;
@@ -328,20 +367,62 @@ impl DrivingState {
             let closing = closure.is_some_and(|zone| zone.reason != "construction");
             ctx.audio.play("ui/error");
             if closing {
-                ctx.say(&format!("The {name} lane closes at the work zone ahead."));
+                ctx.say(&format!("The {name} lane closes at the work zone."));
             } else {
                 ctx.say(&format!("The {name} lane is closed here."));
             }
             return;
         }
         // Lane keeping on full makes the move, so it checks the lane first,
-        // the same reading the L key gives. A tap back right while lane
-        // keeping was still passing a trooper put the truck into its side
-        // (issue #356); the move waits for the lane to open instead.
+        // the same reading the L key gives. When an adjacent lane is occupied:
+        // - Balanced/All play a directional non-verbal blind-spot chirp.
+        // - All signals, waits for a safe gap (letting PR #789 courtesy traffic
+        //   yield), and glides smoothly once the lane opens.
         if let Some(blocked) = self.lane_blocked_text(target) {
+            let side = ff_core::sim::lane_change_assist::BlindSpotSide::from_direction(direction);
+            let mode = if self.lane_keep_availability.is_dropped_out() {
+                "off"
+            } else {
+                ctx.settings.lane_keeping.as_str()
+            };
+            if let Some(side) = side {
+                if mode == "partial" || mode == "full" {
+                    ctx.audio
+                        .play_with(assist_cues::BLIND_SPOT_CHIRP_KEY, 0.85, side.pan());
+                }
+                if mode == "full" {
+                    self.assisted_lane_change = self.assisted_lane_change.next(
+                        ff_core::sim::lane_change_assist::LaneChangeAssistEvent::TapWaitForGap {
+                            target_lane: target,
+                            side,
+                        },
+                    );
+                    self.lane_signal_timer = 0.0;
+                    let pan = if direction > 0 { -0.6 } else { 0.6 };
+                    if !self.exit_blinker_on() {
+                        ctx.audio.play_if_idle("vehicle/turn_signal", 0.8, pan);
+                    }
+                    let side_word = if direction > 0 { "left" } else { "right" };
+                    let prefix = blocked.trim_end_matches('.');
+                    ctx.say(&format!(
+                        "{prefix}. Signaling {side_word}, waiting for a gap."
+                    ));
+                    return;
+                }
+            }
             ctx.audio.play("ui/error");
             ctx.say(&blocked);
             return;
+        }
+        if let Some(side) =
+            ff_core::sim::lane_change_assist::BlindSpotSide::from_direction(direction)
+        {
+            self.assisted_lane_change = self.assisted_lane_change.next(
+                ff_core::sim::lane_change_assist::LaneChangeAssistEvent::TapGlideNow {
+                    target_lane: target,
+                    side,
+                },
+            );
         }
         self.lane_change_target = Some(target);
         self.pass_returning = false; // the driver's own move now
@@ -390,5 +471,6 @@ pub fn co_driver_leaves_to_player(action: Action) -> bool {
             | Action::Neutral
             | Action::Reverse
             | Action::TransmissionMode
+            | Action::Wipers
     )
 }

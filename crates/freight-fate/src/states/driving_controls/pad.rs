@@ -7,11 +7,6 @@ use crate::controller::ControllerButton;
 use crate::states::base::InputEvent;
 use crate::states::driving::DrivingState;
 
-/// How far the left stick goes over to ask for a lane change with lane
-/// keeping on full, and how near the center it must return before the next.
-const STICK_LANE_PUSH: f64 = 0.5;
-const STICK_LANE_RESET: f64 = 0.25;
-
 impl DrivingState {
     /// `handle_controller(event, manager)`.
     ///
@@ -78,10 +73,9 @@ impl DrivingState {
                     return;
                 }
                 ControllerButton::A
-                    if self.assisted_facility_confirmation_ready(ctx)
-                        && !self.co_driver_driving() =>
+                    if self.facility_confirmation_ready(ctx) && !self.co_driver_driving() =>
                 {
-                    self.open_ready_facility_arrival(ctx);
+                    self.confirm_facility_arrival(ctx);
                     return;
                 }
                 _ => {}
@@ -127,7 +121,7 @@ impl DrivingState {
             Action::Clock => self.speak_clock(ctx, true),
             Action::Rest => {
                 if self.manual_facility_arrival_ready(ctx) {
-                    self.open_ready_facility_arrival(ctx);
+                    self.confirm_facility_arrival(ctx);
                 } else {
                     self.try_rest_stop(ctx);
                 }
@@ -146,6 +140,7 @@ impl DrivingState {
             Action::DriverWindow => self.toggle_driver_window(ctx),
             Action::Fan => self.step_cab_fan(ctx),
             Action::Climate => self.toggle_cab_climate(ctx),
+            Action::Wipers => self.step_wipers(ctx),
             Action::CycleJake => self.cycle_jake_stage(ctx),
             Action::JakeStage1 => self.select_jake_stage(ctx, 1),
             Action::JakeStage2 => self.select_jake_stage(ctx, 2),
@@ -157,6 +152,12 @@ impl DrivingState {
                 ctx.say(&text);
             }
             Action::LaneLocator => self.toggle_lane_locator(ctx),
+            Action::MirrorLeft => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Left)
+            }
+            Action::MirrorRight => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Right)
+            }
             Action::Grade => self.speak_grade(ctx),
             Action::Upcoming => self.speak_upcoming(ctx, 15.0),
             Action::LastAnnouncement => self.speak_last_announcement(ctx),
@@ -169,9 +170,11 @@ impl DrivingState {
             Action::PlaceRoad => self.speak_current_road(ctx),
             Action::PlaceTown => self.speak_current_town(ctx),
             Action::PlaceDirection => self.speak_current_direction(ctx),
+            Action::PlaceCounty => self.speak_current_county(ctx),
             Action::Neutral | Action::Reverse | Action::TransmissionMode => {}
             Action::Radio => self.toggle_radio(ctx),
             Action::RadioFavorite => self.toggle_radio_favorite(ctx),
+            Action::RadioRemoveFavorite => self.set_radio_favorite(ctx, false),
             Action::RadioTuneNext => self.tune_radio(ctx, 1),
             Action::RadioTunePrev => self.tune_radio(ctx, -1),
             Action::RadioVolumeUp => self.adjust_radio_volume(ctx, 1),
@@ -193,24 +196,30 @@ impl DrivingState {
     /// pushing it past halfway asks for one lane change that way, as a tap
     /// of an arrow key does. It has to come back near the center before it
     /// asks again, so a stick held over changes one lane, not every lane.
+    /// A tilt of the phone arrives here the same way
+    /// ([`ff_core::sim::lane_push`]).
     pub fn update_stick_lane_change(&mut self, ctx: &mut GameContext, stick: f64) {
-        if stick.abs() < STICK_LANE_RESET {
-            self.stick_lane_request = 0;
-            return;
-        }
-        if stick.abs() < STICK_LANE_PUSH || self.stick_lane_request != 0 {
-            return;
-        }
-        let side: i8 = if stick < 0.0 { -1 } else { 1 };
-        self.stick_lane_request = side;
+        let (push, side) = self.lane_push.next(stick);
+        self.lane_push = push;
         // +1 moves left, the way the Left arrow asks.
-        self.tap_lane_change(ctx, -i64::from(side));
+        match side {
+            Some(ff_core::sim::lane_push::LaneSide::Left) => self.tap_lane_change(ctx, 1),
+            Some(ff_core::sim::lane_push::LaneSide::Right) => self.tap_lane_change(ctx, -1),
+            None => {}
+        }
     }
 
     /// `on_controller_disconnect()`.
     ///
     /// Pause so an unplugged pad mid-drive does not leave the truck rolling.
     pub fn handle_controller_disconnect(&mut self, ctx: &mut GameContext) {
+        self.pause_for_leaving(ctx);
+    }
+
+    /// The pause a lost control asks for: an unplugged pad, or a phone app
+    /// leaving the foreground or losing its sound. The horn stops and the
+    /// pause menu opens, as Escape does.
+    pub fn pause_for_leaving(&mut self, ctx: &mut GameContext) {
         ctx.audio.horn_stop();
         self.trip.truck.horn_on = false;
         self.push_pause_menu(ctx);

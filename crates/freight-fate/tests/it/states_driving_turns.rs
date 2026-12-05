@@ -13,7 +13,8 @@ use ff_core::data::world::get_world;
 use ff_core::data::world_models::{CorridorDetail, Landmark, Leg, Route, RouteCheckpoint};
 use ff_core::models::jobs::{Job, CARGO_CATALOG};
 use ff_core::models::profile::Profile;
-use ff_core::settings::Settings;
+use ff_core::settings::{DrivingPhysicsMode, Settings};
+use ff_core::sim::alertness::Nod;
 use ff_core::sim::trip::{Trip, TripOptions};
 use ff_core::sim::trip_models::TripEventKind;
 use ff_core::sim::weather::{WeatherKind, WeatherSystem};
@@ -124,6 +125,28 @@ fn street_chain(d: &mut DrivingState, time_scale: f64, short_block_mi: f64) {
 
 fn a_street_chain(d: &mut DrivingState) {
     street_chain(d, 1.0, 0.5);
+}
+
+#[test]
+fn hos_uses_trip_elapsed_minutes_when_the_turn_changes_pacing() {
+    let mut app = TestApp::new();
+    let mut d = a_drive(&mut app);
+    street_chain(&mut d, 20.0, 0.5);
+    d.departure_checked = true;
+    d.trip.position_mi = 0.56;
+    d.trip.truck.set_air_ready(false);
+    mph(&mut d, 24.0);
+    let before_min = d.trip.game_minutes;
+    let before_hos = hos_of(&app.ctx).driving_min;
+
+    app.ctx.input.begin_frame(DT);
+    d.update_frame(&mut app.ctx, DT);
+
+    let elapsed_min = d.trip.game_minutes - before_min;
+    let resampled_min = DT * d.trip.effective_time_scale() / 60.0;
+    assert!(elapsed_min > 0.0);
+    assert!((elapsed_min - resampled_min).abs() > 1e-6);
+    assert!((hos_of(&app.ctx).driving_min - before_hos - elapsed_min).abs() < 1e-9);
 }
 
 fn alt(k: Key) -> InputEvent {
@@ -295,7 +318,7 @@ fn test_a_turn_the_truck_is_already_slow_for_is_still_called_with_its_speed() {
 
 #[test]
 fn test_the_approach_call_under_the_speed_keeper_is_just_the_corner_and_its_speed() {
-    // Owner, 2026-10-25: "Speed keeper easing." on every corner made the
+    // Owner, 2026-10-25: "Cruise easing." on every corner made the
     // street transition too wordy. The advise speed already tells the
     // driver the truck will slow, so the call ends there.
     let mut app = TestApp::new();
@@ -750,7 +773,7 @@ fn test_a_microsleep_never_reads_as_a_missed_turn() {
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
     a_street_chain(&mut d);
-    d.microsleep_deadline = Some(3.0);
+    d.nod.nod = Nod::Nodding { left_s: 3.0 };
     at_turn(&mut d, &mut app, 0.6, 45.0);
     assert_eq!(d.turn_miss_count, 0);
 }
@@ -893,6 +916,8 @@ fn test_the_speed_limit_readout_leaves_a_connector_arc_unnamed() {
     // acts on. The readout names mainline bends only now.
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
+    // Out on the corridor, past Buffalo's 30 mph streets.
+    d.trip.position_mi = 5.0;
     let mut arc = RouteCurve {
         start_mi: d.trip.position_mi - 0.05,
         apex_mi: d.trip.position_mi,
@@ -1115,7 +1140,7 @@ fn test_short_distance_text_units() {
     assert_eq!(s.short_distance_text(0.74), "three quarters of a mile");
     assert_eq!(s.short_distance_text(1.0), "one mile");
     let m = Settings {
-        imperial_units: false,
+        units: "metric".to_string(),
         ..Default::default()
     };
     assert_eq!(m.short_distance_text(0.25), "400 meters");
@@ -1274,6 +1299,8 @@ fn test_safe_speed_folds_in_the_bend() {
 fn test_upcoming_lists_the_next_bends() {
     let mut app = TestApp::new();
     let mut d = a_drive(&mut app);
+    // Out on the corridor, past Buffalo's 30 mph streets.
+    d.trip.position_mi = 5.0;
     app.clear_speech();
     let pos = d.trip.position_mi;
     d.trip.curves = vec![
@@ -1571,13 +1598,11 @@ fn test_a_bend_under_cruises_floor_pauses_the_session_instead_of_dropping_it() {
 
     assert!(!spoken.is_empty(), "a 15 mph bend at 60 demands a call");
     assert!(
-        spoken[0].contains("Adaptive cruise paused for the bend"),
+        spoken[0].contains("Cruise paused for the bend"),
         "{spoken:#?}"
     );
     assert!(
-        !spoken
-            .iter()
-            .any(|line| line.contains("Adaptive cruise off")),
+        !spoken.iter().any(|line| line.contains("Cruise off")),
         "{spoken:#?}"
     );
     // Cruise is off the pedal for the bend, the session is not over, and the
@@ -1663,7 +1688,7 @@ fn test_a_manual_k_during_the_curve_pause_disarms_and_forgets_the_resume_mile() 
         .speech()
         .lines()
         .iter()
-        .any(|line| line.contains("Automatic speed control off.")));
+        .any(|line| line.contains("Cruise off.")));
 
     // And with the session gone, the road past the bend brings nothing back.
     d.trip.position_mi = tight.end_mi + TURN_COMMIT_TAIL_MI + 0.01;
@@ -1961,7 +1986,7 @@ fn test_route_status_leads_with_progress_then_places_the_truck() {
     let said = app.main_lines().last().expect("a route status").clone();
     assert!(said.contains(" percent there, "));
     assert!(said.contains(" On "));
-    assert!(said.contains(", toward "));
+    assert!(said.contains(" toward "));
 }
 
 #[test]
@@ -2150,7 +2175,7 @@ fn test_cruise_into_a_hot_bend_arrives_at_the_advisory() {
     assert!(
         run.lines
             .iter()
-            .any(|line| line.contains("Adaptive cruise easing to 35 miles per hour.")),
+            .any(|line| line.contains("Cruise easing to 35 miles per hour.")),
         "{:#?}",
         run.lines
     );
@@ -2241,7 +2266,7 @@ fn test_a_bend_under_cruises_floor_is_braked_down_and_cruise_comes_back() {
     let call = run
         .lines
         .iter()
-        .find(|line| line.contains("Adaptive cruise paused for the bend"))
+        .find(|line| line.contains("Cruise paused for the bend"))
         .expect("the pause line");
     assert!(
         call.contains("curve assistance slowing. Cruise resumes past the bend"),
@@ -2341,7 +2366,7 @@ fn test_the_servo_holds_a_bend_on_a_downgrade_on_one_application() {
     for _ in 0..(45.0 / DT) as usize {
         d.trip.truck.grade = -0.061; // the trip normally stamps this each frame
         d.trip.truck.brake = 0.0; // no pedal: the servo is the only thing braking
-        d.update_curve_speed_servo(&app.ctx);
+        d.update_curve_speed_servo(&mut app.ctx);
         applied_total += (d.trip.truck.brake - last).max(0.0);
         last = d.trip.truck.brake;
         d.trip.truck.update(DT);
@@ -2392,7 +2417,7 @@ fn test_the_servo_never_fans_the_pedal_on_any_grade_at_any_advisory() {
                     // a light push on the truck the whole way through, so the
                     // hold never quite balances and the band edge is revisited.
                     d.trip.truck.throttle = push;
-                    d.update_curve_speed_servo(&app.ctx);
+                    d.update_curve_speed_servo(&mut app.ctx);
                     applied_total += (d.trip.truck.brake - last).max(0.0);
                     last = d.trip.truck.brake;
                     d.trip.truck.update(DT);
@@ -2481,7 +2506,8 @@ fn worst_offset_at_the_advisory(lane_keeping: &str) -> (f64, Vec<String>) {
 #[test]
 fn test_the_cab_never_speaks_an_advisory_the_load_cannot_hold() {
     // A 141 ft bend on a banked road, posted 30 because the bake rounded 27.6
-    // up: at 30 it asks a full trailer 0.37 g of its 0.35. The cab speaks the
+    // up: at 30 it asks a full trailer 0.37 g of its 0.35 in Realistic, while
+    // Chill (0.50 g) holds 30 mph cleanly. In Realistic the cab speaks the
     // load's own number there, in the 5 mph steps a plaque comes in; an empty
     // trailer is told the sign.
     let mut app = TestApp::new();
@@ -2490,6 +2516,8 @@ fn test_the_cab_never_speaks_an_advisory_the_load_cannot_hold() {
     d.trip.truck.trailer_attached = true;
     d.trip.truck.cargo_kg = ff_core::sim::vehicle::REFERENCE_CARGO_KG;
     d.trip.truck.liquid = None;
+    assert_eq!(d.spoken_advisory_mph(&bend), 30);
+    d.trip.truck.physics_mode = DrivingPhysicsMode::Realistic;
     assert_eq!(d.spoken_advisory_mph(&bend), 25);
     d.trip.truck.cargo_kg = 0.0;
     assert_eq!(d.spoken_advisory_mph(&bend), 30);

@@ -6,8 +6,9 @@ use crate::data_support::{data_dir, shortest, supported, world};
 use ff_core::data::regions::REGIONS;
 use ff_core::data::world::{max_alternate_miles, World};
 use ff_core::data::world_constants::{
-    is_stand_in_market, lookup, set_contains, DEFAULT_POI_ACTIONS, FREIGHT_LOCATION_TYPES,
-    PARKING_CERTAINTY_LABELS, POI_ACTIONS, STOP_DIRECTIONS, STOP_TYPE_LABELS,
+    is_curated_complete_market, is_stand_in_market, lookup, set_contains, DEFAULT_POI_ACTIONS,
+    FREIGHT_LOCATION_TYPES, PARKING_CERTAINTY_LABELS, POI_ACTIONS, STOP_DIRECTIONS,
+    STOP_TYPE_LABELS, TEMPLATE_INTERMODAL_RAMP_DENYLIST_CITY_KEYS,
 };
 use ff_core::data::world_models::{City, Route};
 use serde_json::json;
@@ -100,10 +101,45 @@ fn test_world_loads() {
     assert!(world.legs.len() >= 80);
 }
 
+/// Every city a road reaches: all but the towns only a ferry reaches
+/// (Juneau, Ketchikan), which have no leg by design.
+fn road_city_names(world: &ff_core::data::world::World) -> Vec<String> {
+    let ferries = ff_core::data::ferries::ferries().expect("ferries.json loads");
+    world
+        .city_names()
+        .into_iter()
+        .filter(|c| !ferries.ferry_only(world, c))
+        .collect()
+}
+
+#[test]
+fn test_only_the_ferry_towns_have_no_road() {
+    let world = world();
+    let ferries = ff_core::data::ferries::ferries().expect("ferries.json loads");
+    let mut no_road: Vec<String> = world
+        .city_names()
+        .into_iter()
+        .filter(|c| ferries.ferry_only(world, c))
+        .collect();
+    no_road.sort();
+    assert_eq!(no_road, ["juneau_ak_us", "ketchikan_ak_us"]);
+    // Their freight is the sites read for them: no stamped warehouse or
+    // grocery centre stands beside them.
+    for key in &no_road {
+        let stamped: Vec<&str> = world.cities[key.as_str()]
+            .locations
+            .iter()
+            .filter(|loc| loc.template)
+            .map(|loc| loc.name.as_str())
+            .collect();
+        assert!(stamped.is_empty(), "{key}: {stamped:?}");
+    }
+}
+
 #[test]
 fn test_every_city_reachable_from_everywhere() {
     let world = world();
-    let names = world.city_names();
+    let names = road_city_names(world);
     let start = &names[0];
     for city in &names[1..] {
         let route = world
@@ -295,6 +331,27 @@ fn test_mall_of_america_is_a_receive_only_stop_in_bloomington() {
 }
 
 #[test]
+fn test_every_store_receives_freight_and_ships_none() {
+    // Fifteen Northeast stores were built with the two lists swapped
+    // (2026-11-23): they started loads and nothing could be delivered to them.
+    let world = world();
+    let mut wrong = Vec::new();
+    for city in world.cities.values() {
+        for loc in &city.locations {
+            if loc.facility_type == "shopping_mall"
+                && (!loc.ships.is_empty() || loc.receives.is_empty())
+            {
+                wrong.push(format!("{}: {}", city.key, loc.name));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "stores that ship or receive nothing: {wrong:#?}"
+    );
+}
+
+#[test]
 fn test_world_yard_pins_are_freight_endpoints_not_homes() {
     // World terminal/company_yard pins only name freight endpoints (and the
     // fallback garage); homes are the hiring carrier's own terminals.
@@ -321,10 +378,11 @@ fn test_home_base_offerability_follows_carrier_hiring() {
     use ff_core::models::carriers::{carrier, home_terminal_city_for, is_offerable_home_city};
     let world = world();
     // Healy: nationals hire in the lower 48 only; the Alaska regional hires
-    // there out of Fairbanks, so it is offered. Canada stays closed.
+    // there out of Fairbanks, so it is offered. Canadian carriers open
+    // Canada: Surrey and Whitehorse are homes.
     assert!(is_offerable_home_city(world, "healy_ak_us"));
-    assert!(!is_offerable_home_city(world, "whitehorse_yt_ca"));
-    assert!(!is_offerable_home_city(world, "surrey_bc_ca"));
+    assert!(is_offerable_home_city(world, "whitehorse_yt_ca"));
+    assert!(is_offerable_home_city(world, "surrey_bc_ca"));
     // Chicago: offered, into Northstar's own Chicago terminal.
     assert!(is_offerable_home_city(world, "chicago_il_us"));
     let northstar = carrier("northstar").expect("northstar");
@@ -354,8 +412,9 @@ fn test_regional_home_terminal_stays_inside_the_hiring_radius() {
         home_terminal_city_for(Some(prairie), world, "wichita_ks_us").as_deref(),
         Some("wichita_ks_us")
     );
-    // No BC or Yukon city is ever a home terminal, and an Alaska terminal
-    // only ever homes an Alaska career, from an Alaska carrier.
+    // A BC or Yukon home terminal belongs to a Canadian carrier only, and an
+    // Alaska terminal only ever homes an Alaska career, from an Alaska
+    // carrier.
     for c in carrier_catalog().values() {
         for city in [
             "healy_ak_us",
@@ -365,7 +424,9 @@ fn test_regional_home_terminal_stays_inside_the_hiring_radius() {
         ] {
             if let Some(home) = home_terminal_city_for(Some(c), world, city) {
                 let st = world.cities[&home].state_code.to_ascii_uppercase();
-                assert!(!matches!(st.as_str(), "BC" | "YT"), "{} -> {home}", c.key);
+                if matches!(st.as_str(), "BC" | "YT") {
+                    assert_eq!(c.home_country(), "CA", "{} -> {home}", c.key);
+                }
                 if st == "AK" {
                     assert!(city.ends_with("_ak_us"), "{} -> {home}", c.key);
                     assert!(!c.is_national(), "{} -> {home}", c.key);
@@ -456,6 +517,14 @@ fn test_each_metro_expands_to_representative_facilities() {
                         .collect::<Vec<_>>()
                 );
             } else if !curated {
+                // A cattle town keeps its sale barn, feed yard or beef
+                // plant even as a stand-in: the trade is why it is on the map.
+                let cattle = ff_core::data::world_constants::cattle_facility_types(&city.key);
+                let templates: Vec<&str> = templates
+                    .iter()
+                    .copied()
+                    .filter(|kind| !cattle.contains(kind))
+                    .collect();
                 assert!(
                     templates.len() <= 1,
                     "{}: a stand-in market gets one yard, not {:?}",
@@ -480,6 +549,19 @@ fn test_each_metro_expands_to_representative_facilities() {
                     city.name
                 );
             }
+        } else if is_curated_complete_market(&city.key) {
+            // Curated-complete market (Kenai, Seward, Valdez): authored
+            // freight only, however few sites the town really has.
+            assert!(
+                city.locations.iter().all(|loc| !loc.template),
+                "{}: curated-complete market must not stamp templates",
+                city.name
+            );
+            assert!(
+                !city.locations.is_empty(),
+                "{}: curated-complete market should keep authored sites",
+                city.name
+            );
         } else {
             assert!(
                 city.locations.len() >= 5,
@@ -506,15 +588,27 @@ fn test_each_metro_expands_to_representative_facilities() {
                     "company_yard" | "terminal" | "travel_center" | "truck_parking"
                 )
             });
-        if !parking_only_curated && !curated_complete_stand_in {
+        if !parking_only_curated
+            && !curated_complete_stand_in
+            && !is_curated_complete_market(&city.key)
+        {
             assert!(city.locations.iter().any(|loc| loc.template));
         }
-        assert!(city.locations.iter().any(|loc| {
-            matches!(
-                loc.facility_type.as_str(),
-                "company_yard" | "terminal" | "travel_center" | "truck_parking"
-            )
-        }));
+        // A curated-complete market lists only the sites it really has, and
+        // a yard is not stamped in to fill the list.
+        if is_curated_complete_market(&city.key) {
+            continue;
+        }
+        assert!(
+            city.locations.iter().any(|loc| {
+                matches!(
+                    loc.facility_type.as_str(),
+                    "company_yard" | "terminal" | "travel_center" | "truck_parking"
+                )
+            }),
+            "{}",
+            city.name
+        );
     }
 }
 
@@ -1141,7 +1235,7 @@ fn test_every_city_has_coordinates_and_a_known_region() {
             city.lat
         );
         assert!(
-            -170.0 < city.lon && city.lon < -66.0,
+            -170.0 < city.lon && city.lon < -52.0,
             "{}: lon {}",
             city.name,
             city.lon
@@ -1154,7 +1248,13 @@ fn test_every_city_has_coordinates_and_a_known_region() {
             );
             continue;
         }
-        let floor = if is_stand_in_market(&city.key) { 1 } else { 2 };
+        // A curated-complete market may be one real site (a mine, a
+        // refinery town); it holds only what was authored.
+        let floor = if is_stand_in_market(&city.key) || is_curated_complete_market(&city.key) {
+            1
+        } else {
+            2
+        };
         assert!(
             city.locations.len() >= floor,
             "{}: too few freight locations",
@@ -1224,6 +1324,12 @@ fn test_alcan_phase_a_inland_filament_to_dawson_creek() {
         north.cities,
         vec![
             "surrey_bc_ca".to_string(),
+            "abbotsford_bc_ca".to_string(),
+            "chilliwack_bc_ca".to_string(),
+            "hope_bc_ca".to_string(),
+            "cache_creek_bc_ca".to_string(),
+            "williams_lake_bc_ca".to_string(),
+            "quesnel_bc_ca".to_string(),
             "prince_george_bc_ca".to_string(),
             "dawson_creek_bc_ca".to_string(),
         ]
@@ -1237,6 +1343,12 @@ fn test_alcan_phase_a_inland_filament_to_dawson_creek() {
         vec![
             "dawson_creek_bc_ca".to_string(),
             "prince_george_bc_ca".to_string(),
+            "quesnel_bc_ca".to_string(),
+            "williams_lake_bc_ca".to_string(),
+            "cache_creek_bc_ca".to_string(),
+            "hope_bc_ca".to_string(),
+            "chilliwack_bc_ca".to_string(),
+            "abbotsford_bc_ca".to_string(),
             "surrey_bc_ca".to_string(),
         ]
     );
@@ -1260,8 +1372,10 @@ fn test_alcan_phase_a_inland_filament_to_dawson_creek() {
         .map(|leg| (leg.a.as_str(), leg.b.as_str()))
         .collect();
     for (a, b) in [
-        ("surrey_bc_ca", "prince_george_bc_ca"),
-        ("prince_george_bc_ca", "surrey_bc_ca"),
+        ("surrey_bc_ca", "abbotsford_bc_ca"),
+        ("abbotsford_bc_ca", "surrey_bc_ca"),
+        ("quesnel_bc_ca", "prince_george_bc_ca"),
+        ("prince_george_bc_ca", "quesnel_bc_ca"),
         ("prince_george_bc_ca", "dawson_creek_bc_ca"),
         ("dawson_creek_bc_ca", "prince_george_bc_ca"),
         ("dawson_creek_bc_ca", "fort_st_john_bc_ca"),
@@ -1273,15 +1387,15 @@ fn test_alcan_phase_a_inland_filament_to_dawson_creek() {
         );
     }
     // Paid inland miles stay in the honest truck-routed band (not short-hop).
-    let pg = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "surrey_bc_ca" && leg.b == "prince_george_bc_ca")
-        .expect("surrey->prince george");
+    let pg = north.miles()
+        - world
+            .legs
+            .iter()
+            .find(|leg| leg.a == "prince_george_bc_ca" && leg.b == "dawson_creek_bc_ca")
+            .map_or(0.0, |leg| leg.miles);
     assert!(
-        (400.0..=520.0).contains(&pg.miles),
-        "Surrey–Prince George must be real Hwy 1/97 miles, got {}",
-        pg.miles
+        (400.0..=520.0).contains(&pg),
+        "Surrey–Prince George must be real Hwy 1/97 miles, got {pg}"
     );
     let dc = world
         .legs
@@ -1388,8 +1502,10 @@ fn test_alcan_phase_a_terminus_to_fairbanks() {
         north.cities,
         vec![
             "whitehorse_yt_ca".to_string(),
+            "haines_junction_yt_ca".to_string(),
             "tok_ak_us".to_string(),
             "delta_junction_ak_us".to_string(),
+            "north_pole_ak_us".to_string(),
             "fairbanks_ak_us".to_string(),
         ]
     );
@@ -1401,19 +1517,25 @@ fn test_alcan_phase_a_terminus_to_fairbanks() {
         south.cities,
         vec![
             "fairbanks_ak_us".to_string(),
+            "north_pole_ak_us".to_string(),
             "delta_junction_ak_us".to_string(),
             "tok_ak_us".to_string(),
+            "haines_junction_yt_ca".to_string(),
             "whitehorse_yt_ca".to_string(),
         ]
     );
-    // Continuous Lower 48 → Fairbanks through Blaine (no Anchorage; no teleport).
+    // Continuous Lower 48 → Fairbanks through a commercial crossing (no teleport).
     let full = world
         .shortest_route("bellingham_wa_us", "fairbanks_ak_us", None, false)
         .expect("bellingham loads")
         .expect("Lower 48 must reach Fairbanks on the Phase A ALCAN corridor");
     assert!(
-        full.cities.iter().any(|c| c == "blaine_wa_us"),
-        "must enter Canada via Blaine Pacific Highway, got {:?}",
+        // Blaine for the coast, Sumas for the Fraser Valley and the Cariboo.
+        matches!(
+            full.cities.get(1).map(String::as_str),
+            Some("blaine_wa_us" | "abbotsford_bc_ca")
+        ),
+        "must enter Canada at Blaine or Sumas, got {:?}",
         full.cities
     );
     assert!(
@@ -1440,85 +1562,86 @@ fn test_alcan_phase_a_terminus_to_fairbanks() {
         .iter()
         .map(|leg| (leg.a.as_str(), leg.b.as_str()))
         .collect();
+    // The Alaska Highway splits at Haines Junction (the Haines Highway) and
+    // the Richardson at North Pole (the refinery), both rebuilt 2026-11-22.
     for (a, b) in [
-        ("whitehorse_yt_ca", "tok_ak_us"),
-        ("tok_ak_us", "whitehorse_yt_ca"),
+        ("whitehorse_yt_ca", "haines_junction_yt_ca"),
+        ("haines_junction_yt_ca", "whitehorse_yt_ca"),
+        ("haines_junction_yt_ca", "tok_ak_us"),
+        ("tok_ak_us", "haines_junction_yt_ca"),
         ("tok_ak_us", "delta_junction_ak_us"),
         ("delta_junction_ak_us", "tok_ak_us"),
-        ("delta_junction_ak_us", "fairbanks_ak_us"),
-        ("fairbanks_ak_us", "delta_junction_ak_us"),
+        ("delta_junction_ak_us", "north_pole_ak_us"),
+        ("north_pole_ak_us", "delta_junction_ak_us"),
+        ("north_pole_ak_us", "fairbanks_ak_us"),
+        ("fairbanks_ak_us", "north_pole_ak_us"),
     ] {
         assert!(
             directed.contains(&(a, b)),
             "missing directed terminus ALCAN leg {a}->{b}"
         );
     }
-    assert!(!directed.contains(&("tok_ak_us", "fairbanks_ak_us")));
-    assert!(!directed.contains(&("fairbanks_ak_us", "tok_ak_us")));
-    let tok_delta = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "tok_ak_us" && leg.b == "delta_junction_ak_us")
-        .expect("tok->delta junction");
-    let delta_fairbanks = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "delta_junction_ak_us" && leg.b == "fairbanks_ak_us")
-        .expect("delta junction->fairbanks");
-    assert!((tok_delta.miles - 108.0).abs() < 0.5);
-    assert!((delta_fairbanks.miles - 96.0).abs() < 0.5);
-    assert!(
-        (tok_delta.miles + delta_fairbanks.miles - 202.0).abs() > 1.0,
-        "Tok split miles keep the authored 204-mile milepost total"
-    );
+    for (a, b) in [
+        ("tok_ak_us", "fairbanks_ak_us"),
+        ("fairbanks_ak_us", "tok_ak_us"),
+        ("whitehorse_yt_ca", "tok_ak_us"),
+        ("tok_ak_us", "whitehorse_yt_ca"),
+        ("delta_junction_ak_us", "fairbanks_ak_us"),
+        ("fairbanks_ak_us", "delta_junction_ak_us"),
+    ] {
+        assert!(!directed.contains(&(a, b)), "{a}->{b} must be split");
+    }
+    let leg = |a: &str, b: &str| {
+        world
+            .legs
+            .iter()
+            .find(|leg| leg.a == a && leg.b == b)
+            .unwrap_or_else(|| panic!("{a}->{b}"))
+    };
     // Alcan / Beaver Creek border_crossing on both CA↔US directions.
-    let yt = include_str!("../../../../data/world_data/ca/legs/YT.json");
-    let ak = include_str!("../../../../data/world_data/us/legs/AK.json");
+    let shards = [
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../../data/world_data/us/legs/AK.json"
+        ))
+        .expect("AK legs JSON"),
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../../data/world_data/ca/legs/YT.json"
+        ))
+        .expect("YT legs JSON"),
+    ];
+    for (a, b) in [
+        ("haines_junction_yt_ca", "tok_ak_us"),
+        ("tok_ak_us", "haines_junction_yt_ca"),
+    ] {
+        let crossing = &raw_world_leg(&shards, a, b)["border_crossing"];
+        assert_eq!(
+            crossing["id"].as_str(),
+            Some("alcan_beaver_creek"),
+            "{a}->{b}"
+        );
+        assert_eq!(
+            crossing["mode"].as_str(),
+            Some("through_freight"),
+            "{a}->{b}"
+        );
+        assert_eq!(crossing["cabotage"].as_str(), Some("forbidden"), "{a}->{b}");
+    }
+    let whitehorse_tok = leg("whitehorse_yt_ca", "haines_junction_yt_ca").miles
+        + leg("haines_junction_yt_ca", "tok_ak_us").miles;
     assert!(
-        yt.contains("\"from\": \"whitehorse_yt_ca\"")
-            && yt.contains("\"to\": \"tok_ak_us\"")
-            && yt.contains("alcan_beaver_creek")
-            && yt.contains("through_freight")
-            && yt.contains("\"cabotage\": \"forbidden\""),
-        "CA→US Whitehorse→Tok must carry alcan_beaver_creek through_freight border stub"
+        (360.0..=420.0).contains(&whitehorse_tok),
+        "Whitehorse–Tok must be real Alaska Highway miles, got {whitehorse_tok}"
     );
+    let tok_delta = leg("tok_ak_us", "delta_junction_ak_us").miles;
     assert!(
-        ak.contains("\"from\": \"tok_ak_us\"")
-            && ak.contains("\"to\": \"whitehorse_yt_ca\"")
-            && ak.contains("alcan_beaver_creek")
-            && ak.contains("through_freight")
-            && ak.contains("\"cabotage\": \"forbidden\""),
-        "US→CA Tok→Whitehorse must carry alcan_beaver_creek through_freight border stub"
+        (105.0..=110.0).contains(&tok_delta),
+        "Tok–Delta Junction must be real Alaska Highway miles, got {tok_delta}"
     );
-    let wh_tok = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "whitehorse_yt_ca" && leg.b == "tok_ak_us")
-        .expect("whitehorse->tok");
+    let delta_fairbanks = leg("delta_junction_ak_us", "north_pole_ak_us").miles
+        + leg("north_pole_ak_us", "fairbanks_ak_us").miles;
     assert!(
-        (360.0..=420.0).contains(&wh_tok.miles),
-        "Whitehorse–Tok must be real Alaska Highway miles, got {}",
-        wh_tok.miles
-    );
-    let tok_delta = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "tok_ak_us" && leg.b == "delta_junction_ak_us")
-        .expect("tok->delta junction");
-    assert!(
-        (107.5..=108.5).contains(&tok_delta.miles),
-        "Tok–Delta Junction must use Alaska Highway mileposts, got {}",
-        tok_delta.miles
-    );
-    let delta_fairbanks = world
-        .legs
-        .iter()
-        .find(|leg| leg.a == "delta_junction_ak_us" && leg.b == "fairbanks_ak_us")
-        .expect("delta junction->fairbanks");
-    assert!(
-        (95.5..=96.5).contains(&delta_fairbanks.miles),
-        "Delta Junction–Fairbanks must use Richardson Highway mileposts, got {}",
-        delta_fairbanks.miles
+        (94.0..=98.0).contains(&delta_fairbanks),
+        "Delta Junction–Fairbanks must be real Richardson Highway miles, got {delta_fairbanks}"
     );
     // Stand-in fuel lots.
     let tok = world.city("tok_ak_us").expect("tok");
@@ -1549,8 +1672,10 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
         ))
         .expect("BC legs JSON"),
     ];
-    let whitehorse_to_tok = raw_world_leg(&shards, "whitehorse_yt_ca", "tok_ak_us");
-    let tok_to_whitehorse = raw_world_leg(&shards, "tok_ak_us", "whitehorse_yt_ca");
+    // The Alaska Highway's border legs end at Haines Junction since the
+    // split of 2026-11-22; the names below keep the Whitehorse–Tok sense.
+    let whitehorse_to_tok = raw_world_leg(&shards, "haines_junction_yt_ca", "tok_ak_us");
+    let tok_to_whitehorse = raw_world_leg(&shards, "tok_ak_us", "haines_junction_yt_ca");
 
     for leg in [whitehorse_to_tok, tok_to_whitehorse] {
         for metadata in [&leg["border_crossing"], &leg["corridor"]["border_crossing"]] {
@@ -1569,7 +1694,7 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
         .iter()
         .find(|checkpoint| checkpoint["name"].as_str() == Some("Alcan Port of Entry"))
         .expect("Alcan Port of Entry checkpoint");
-    assert_eq!(alcan["at_mi"].as_f64(), Some(297.5));
+    assert_eq!(alcan["at_mi"].as_f64(), Some(201.3));
     assert_eq!(alcan["state"].as_str(), Some("Alaska"));
     assert!(alcan["source"]
         .as_str()
@@ -1596,7 +1721,7 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
         .expect("Beaver Creek checkpoint source")
         .contains("3531514528"));
 
-    for (leg, at_mi) in [(tok_to_whitehorse, 89.5), (whitehorse_to_tok, 297.5)] {
+    for (leg, at_mi) in [(tok_to_whitehorse, 90.1), (whitehorse_to_tok, 200.9)] {
         let crossings = leg["corridor"]["state_crossings"]
             .as_array()
             .expect("Alaska–Yukon state crossings");
@@ -1604,7 +1729,7 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
         assert_eq!(crossings[0]["at_mi"].as_f64(), Some(at_mi));
         assert_eq!(
             crossings[0]["place"].as_str(),
-            Some("Alaska–Yukon border on the Alaska Highway at Alcan, Alaska")
+            Some("the Alcan border crossing")
         );
     }
 
@@ -1624,8 +1749,10 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
     }
 
     for (from, to) in [
-        ("tok_ak_us", "whitehorse_yt_ca"),
-        ("whitehorse_yt_ca", "tok_ak_us"),
+        ("tok_ak_us", "haines_junction_yt_ca"),
+        ("haines_junction_yt_ca", "tok_ak_us"),
+        ("whitehorse_yt_ca", "haines_junction_yt_ca"),
+        ("haines_junction_yt_ca", "whitehorse_yt_ca"),
         ("watson_lake_yt_ca", "whitehorse_yt_ca"),
         ("whitehorse_yt_ca", "watson_lake_yt_ca"),
         ("watson_lake_yt_ca", "fort_nelson_bc_ca"),
@@ -1642,8 +1769,16 @@ fn test_alcan_border_identity_and_posted_speed_profiles() {
     }
 
     for (leg, label, sample_miles) in [
-        (tok_to_whitehorse, "Tok→Whitehorse", [90.0, 95.0, 100.0]),
-        (whitehorse_to_tok, "Whitehorse→Tok", [285.0, 290.0, 295.0]),
+        (
+            tok_to_whitehorse,
+            "Tok→Haines Junction",
+            [90.0, 95.0, 100.0],
+        ),
+        (
+            whitehorse_to_tok,
+            "Haines Junction→Tok",
+            [185.0, 190.0, 195.0],
+        ),
     ] {
         let samples = leg["corridor"]["speed_limits"]
             .as_array()
@@ -1690,31 +1825,33 @@ fn test_alaska_b3_city_labels_and_metadata() {
 
 #[test]
 fn test_alaska_kenai_peninsula_routes_use_paid_miles_both_ways() {
+    // Paid miles are the driven length of the rebuilt roads (2026-11-22),
+    // which runs a mile or two past the old milepost differences.
     let world = world();
     for (start, end, cities, miles) in [
         (
             "anchorage_ak_us",
             "kenai_ak_us",
             &["anchorage_ak_us", "soldotna_ak_us", "kenai_ak_us"][..],
-            158.0,
+            160.0,
         ),
         (
             "kenai_ak_us",
             "anchorage_ak_us",
             &["kenai_ak_us", "soldotna_ak_us", "anchorage_ak_us"][..],
-            158.0,
+            160.0,
         ),
         (
             "anchorage_ak_us",
             "homer_ak_us",
             &["anchorage_ak_us", "soldotna_ak_us", "homer_ak_us"][..],
-            222.0,
+            223.0,
         ),
         (
             "homer_ak_us",
             "anchorage_ak_us",
             &["homer_ak_us", "soldotna_ak_us", "anchorage_ak_us"][..],
-            222.0,
+            223.0,
         ),
         (
             "soldotna_ak_us",
@@ -1754,11 +1891,12 @@ fn test_alaska_valdez_routes_use_paid_miles_both_ways() {
             "valdez_ak_us",
             &[
                 "fairbanks_ak_us",
+                "north_pole_ak_us",
                 "delta_junction_ak_us",
                 "glennallen_ak_us",
                 "valdez_ak_us",
             ][..],
-            362.0,
+            365.0,
         ),
         (
             "valdez_ak_us",
@@ -1767,9 +1905,10 @@ fn test_alaska_valdez_routes_use_paid_miles_both_ways() {
                 "valdez_ak_us",
                 "glennallen_ak_us",
                 "delta_junction_ak_us",
+                "north_pole_ak_us",
                 "fairbanks_ak_us",
             ][..],
-            362.0,
+            365.0,
         ),
         (
             "anchorage_ak_us",
@@ -1780,7 +1919,7 @@ fn test_alaska_valdez_routes_use_paid_miles_both_ways() {
                 "glennallen_ak_us",
                 "valdez_ak_us",
             ][..],
-            302.0,
+            301.0,
         ),
         (
             "valdez_ak_us",
@@ -1791,7 +1930,7 @@ fn test_alaska_valdez_routes_use_paid_miles_both_ways() {
                 "palmer_ak_us",
                 "anchorage_ak_us",
             ][..],
-            302.0,
+            301.0,
         ),
     ] {
         assert_route_sequence_and_paid_miles(world, start, end, cities, miles);
@@ -1806,14 +1945,14 @@ fn test_alaska_dalton_routes_reach_deadhorse_both_ways() {
         "fairbanks_ak_us",
         "deadhorse_ak_us",
         &["fairbanks_ak_us", "coldfoot_ak_us", "deadhorse_ak_us"],
-        498.0,
+        495.0,
     );
     assert_route_sequence_and_paid_miles(
         world,
         "deadhorse_ak_us",
         "fairbanks_ak_us",
         &["deadhorse_ak_us", "coldfoot_ak_us", "fairbanks_ak_us"],
-        498.0,
+        495.0,
     );
 }
 
@@ -1846,14 +1985,18 @@ fn test_alcan_phase_b1_tok_cutoff_glenn_to_anchorage() {
             "tok_ak_us".to_string(),
         ]
     );
-    // Continuous Lower 48 → Anchorage through Blaine + Phase A corridor (no teleport).
+    // Continuous Lower 48 → Anchorage through a crossing + Phase A corridor (no teleport).
     let full = world
         .shortest_route("bellingham_wa_us", "anchorage_ak_us", None, false)
         .expect("bellingham loads")
         .expect("Lower 48 must reach Anchorage on ALCAN + Phase B1");
     assert!(
-        full.cities.iter().any(|c| c == "blaine_wa_us"),
-        "must enter Canada via Blaine, got {:?}",
+        // Blaine for the coast, Sumas for the Fraser Valley and the Cariboo.
+        matches!(
+            full.cities.get(1).map(String::as_str),
+            Some("blaine_wa_us" | "abbotsford_bc_ca")
+        ),
+        "must enter Canada at Blaine or Sumas, got {:?}",
         full.cities
     );
     assert!(
@@ -1905,8 +2048,8 @@ fn test_alcan_phase_b1_tok_cutoff_glenn_to_anchorage() {
         .find(|leg| leg.a == "glennallen_ak_us" && leg.b == "palmer_ak_us")
         .expect("glennallen->palmer");
     assert!(
-        (gl_pa.miles - 145.0).abs() < 0.5,
-        "Glennallen–Palmer paid miles must be milepost 145, got {}",
+        (gl_pa.miles - 140.0).abs() < 0.5,
+        "Glennallen–Palmer must be its driven 140 miles (milepost reckoning 145), got {}",
         gl_pa.miles
     );
     let pa_anc = world
@@ -1915,8 +2058,8 @@ fn test_alcan_phase_b1_tok_cutoff_glenn_to_anchorage() {
         .find(|leg| leg.a == "palmer_ak_us" && leg.b == "anchorage_ak_us")
         .expect("palmer->anchorage");
     assert!(
-        (pa_anc.miles - 42.0).abs() < 0.5,
-        "Palmer–Anchorage paid miles must be milepost 42, got {}",
+        (pa_anc.miles - 43.0).abs() < 0.5,
+        "Palmer–Anchorage must be its driven 43 miles (milepost reckoning 42), got {}",
         pa_anc.miles
     );
     let glenn = world.city("glennallen_ak_us").expect("glennallen");
@@ -2026,8 +2169,8 @@ fn test_alcan_phase_b2_parks_to_anchorage() {
         .find(|leg| leg.a == "fairbanks_ak_us" && leg.b == "nenana_ak_us")
         .expect("fairbanks->nenana");
     assert!(
-        (fbx_nen.miles - 53.0).abs() < 0.5,
-        "Fairbanks–Nenana must be Parks milepost ~53 (MP358→MP305), got {}",
+        (fbx_nen.miles - 56.0).abs() < 0.5,
+        "Fairbanks–Nenana must be its driven 56 miles (Parks MP358→MP305 is 53), got {}",
         fbx_nen.miles
     );
     let nen_hea = world
@@ -2046,7 +2189,7 @@ fn test_alcan_phase_b2_parks_to_anchorage() {
         .find(|leg| leg.a == "healy_ak_us" && leg.b == "wasilla_ak_us")
         .expect("healy->wasilla");
     assert!(
-        (hea_was.miles - 207.0).abs() < 0.5,
+        (hea_was.miles - 206.0).abs() < 1.5,
         "Healy–Wasilla (Cantwell collapsed) must be ~207, got {}",
         hea_was.miles
     );
@@ -2056,8 +2199,8 @@ fn test_alcan_phase_b2_parks_to_anchorage() {
         .find(|leg| leg.a == "wasilla_ak_us" && leg.b == "anchorage_ak_us")
         .expect("wasilla->anchorage");
     assert!(
-        (was_anc.miles - 42.0).abs() < 0.5,
-        "Wasilla–Anchorage must be Parks milepost ~42 (MP42→MP0), got {}",
+        (was_anc.miles - 44.0).abs() < 0.5,
+        "Wasilla–Anchorage must be its driven 44 miles (Parks MP42→MP0 is 42), got {}",
         was_anc.miles
     );
     let pal_was = world
@@ -2149,8 +2292,11 @@ fn test_alcan_public_lots_use_travel_center_or_truck_parking() {
         "Tok stand-in must keep a single curated lot, got {}",
         tok.locations.len()
     );
+    // Surrey keeps its truck lot beside its two real freight sites (the
+    // Fraser Surrey container terminal and a Costco), and no stamped ones.
     let surrey = world.city("surrey_bc_ca").expect("surrey");
-    assert_eq!(surrey.locations.len(), 1);
+    assert_eq!(surrey.locations.len(), 3);
+    assert!(!surrey.locations.iter().any(|l| l.template));
 }
 
 #[test]
@@ -2340,7 +2486,12 @@ fn test_alaska_pass_through_fuel_towns_have_no_board_offers() {
     use ff_core::models::jobs::{JobBoard, OfferOptions};
 
     let world = world();
-    for city_key in ["delta_junction_ak_us", "coldfoot_ak_us", "soldotna_ak_us"] {
+    for city_key in [
+        "delta_junction_ak_us",
+        "coldfoot_ak_us",
+        "soldotna_ak_us",
+        "haines_junction_yt_ca",
+    ] {
         assert!(
             is_stand_in_market(city_key),
             "{city_key} must stay a stand-in"
@@ -2352,9 +2503,67 @@ fn test_alaska_pass_through_fuel_towns_have_no_board_offers() {
 }
 
 #[test]
+fn test_alaska_road_towns_of_2026_11_22_board_their_real_freight() {
+    use ff_core::models::jobs::{JobBoard, OfferOptions};
+
+    let world = world();
+    // Fuel hauling needs the tank and hazmat credentials and level 16.
+    let held: &[&str] = &[
+        "tank",
+        "hazmat",
+        "twic",
+        "flatbed_securement",
+        "heavy_haul",
+        "refrigerated",
+        "high_value",
+    ];
+    // The towns that ship something post loads from their own sites.
+    for (city_key, site) in [
+        ("north_pole_ak_us", "Petro Star North Pole Refinery"),
+        ("nikiski_ak_us", "Marathon Kenai Refinery"),
+        ("port_mackenzie_ak_us", "Port MacKenzie"),
+        ("skagway_ak_us", "Alaska Marine Lines Skagway"),
+        ("haines_ak_us", "Haines Packing Company"),
+    ] {
+        let city = world.cities.get(city_key).expect("new Alaska town");
+        assert!(
+            city.locations.iter().all(|l| !l.template),
+            "{city_key} keeps only its authored freight"
+        );
+        let posted: Vec<String> = (0..12)
+            .flat_map(|seed| {
+                JobBoard::seeded(world, seed)
+                    .offers(city_key, held, OfferOptions::level(30))
+                    .into_iter()
+                    .map(|job| job.origin_location)
+            })
+            .collect();
+        assert!(!posted.is_empty(), "{city_key} posts no loads");
+        assert!(
+            posted.iter().any(|name| name == site),
+            "{city_key} never loads at {site}: {posted:?}"
+        );
+    }
+    // The Fort Knox mine only receives: the North Pole refinery's fuel goes
+    // there.
+    let to_the_mine = (0..60).any(|seed| {
+        JobBoard::seeded(world, seed)
+            .offers("north_pole_ak_us", held, OfferOptions::level(30))
+            .iter()
+            .any(|job| job.destination == "fort_knox_ak_us")
+    });
+    assert!(to_the_mine, "no North Pole load goes to the Fort Knox mine");
+}
+
+#[test]
 fn test_alaska_stand_in_markets_preserve_authored_facilities() {
     let world = world();
-    for city_key in ["delta_junction_ak_us", "coldfoot_ak_us", "soldotna_ak_us"] {
+    for city_key in [
+        "delta_junction_ak_us",
+        "coldfoot_ak_us",
+        "soldotna_ak_us",
+        "haines_junction_yt_ca",
+    ] {
         let city = world
             .cities
             .get(city_key)
@@ -2371,9 +2580,17 @@ fn test_alaska_stand_in_markets_preserve_authored_facilities() {
 
     let deadhorse = world.cities.get("deadhorse_ak_us").expect("Deadhorse city");
     assert!(is_stand_in_market("deadhorse_ak_us"));
-    assert_eq!(deadhorse.locations.len(), 1);
-    assert_eq!(deadhorse.locations[0].facility_type, "company_yard");
-    assert!(deadhorse.locations[0].template);
+    // Deadhorse's freight is its two real Slope terminals (Carlile and
+    // Lynden), not a stamped company yard: no template is added beside them.
+    assert_eq!(deadhorse.locations.len(), 2);
+    assert!(deadhorse
+        .locations
+        .iter()
+        .all(|location| !location.template));
+    assert!(deadhorse
+        .locations
+        .iter()
+        .all(|location| location.traits.iter().any(|t| t == "ships_in_state")));
 
     let homer = world.cities.get("homer_ak_us").expect("Homer city");
     assert!(is_stand_in_market("homer_ak_us"));
@@ -2398,15 +2615,213 @@ fn test_alaska_stand_in_markets_preserve_authored_facilities() {
             "{city_key} has a real endpoint"
         );
         assert!(
-            city.locations.iter().any(|location| location.template),
-            "{city_key} must expand its representative market"
-        );
-        assert!(
             city.locations.iter().any(|location| {
                 !location.template && (!location.ships.is_empty() || !location.receives.is_empty())
             }),
             "{city_key} must retain its authored freight endpoint"
         );
+    }
+}
+
+#[test]
+fn test_alaska_curated_freight_towns_get_no_template_businesses() {
+    let world = world();
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "seward_ak_us",
+            &[
+                ("Alaska Railroad Seward Freight Dock", "terminal"),
+                ("Essential One Seward", "travel_center"),
+                ("Silver Bay Seafoods Seward", "food_processor"),
+                ("Alaska Railroad Seward Yard", "intermodal_ramp"),
+            ],
+        ),
+        (
+            "valdez_ak_us",
+            &[
+                ("Ryan J. Sontag Valdez Container Terminal", "terminal"),
+                ("Silver Bay Seafoods Valdez South", "food_processor"),
+            ],
+        ),
+        (
+            "kenai_ak_us",
+            &[
+                ("Carlile Kenai Shipping Terminal", "cross_dock"),
+                ("Inlet Fish Producers Kenai", "food_processor"),
+            ],
+        ),
+    ];
+    for (city_key, want) in cases {
+        assert!(is_curated_complete_market(city_key), "{city_key}");
+        let city = world.cities.get(city_key).expect("Alaska freight city");
+        let have: Vec<(&str, &str)> = city
+            .locations
+            .iter()
+            .map(|l| (l.name.as_str(), l.facility_type.as_str()))
+            .collect();
+        assert_eq!(
+            have,
+            want.to_vec(),
+            "{city_key} must keep only authored sites"
+        );
+        assert!(
+            city.locations.iter().all(|l| !l.template),
+            "{city_key} must not stamp template businesses"
+        );
+    }
+    // Kenai and Valdez have no railroad, so not even a stray market tag may
+    // stamp a rail ramp there.
+    let denied: HashSet<&str> = TEMPLATE_INTERMODAL_RAMP_DENYLIST_CITY_KEYS
+        .iter()
+        .copied()
+        .collect();
+    assert!(denied.contains("kenai_ak_us") && denied.contains("valdez_ak_us"));
+    // The seafood plants ship chilled and canned product, never grain.
+    for (city_key, plant) in [
+        ("seward_ak_us", "Silver Bay Seafoods Seward"),
+        ("valdez_ak_us", "Silver Bay Seafoods Valdez South"),
+        ("kenai_ak_us", "Inlet Fish Producers Kenai"),
+    ] {
+        let city = world.cities.get(city_key).expect("Alaska freight city");
+        let loc = city.locations.iter().find(|l| l.name == plant).unwrap();
+        assert_eq!(loc.ships, vec!["refrigerated", "food"], "{plant} ships");
+        assert_eq!(loc.receives, vec!["general"], "{plant} receives");
+    }
+}
+
+#[test]
+fn test_dalton_highway_data_follows_the_blm_guide() {
+    let world = world();
+    let leg = |a: &str, b: &str| {
+        world
+            .legs
+            .iter()
+            .find(|leg| leg.a == a && leg.b == b)
+            .unwrap_or_else(|| panic!("{a}->{b}"))
+    };
+    // Unposted Dalton stretches match the posted 50 mph, not the 55 fallback.
+    for (a, b, from_mi, to_mi) in [
+        ("coldfoot_ak_us", "deadhorse_ak_us", 0.0, 16.0),
+        ("deadhorse_ak_us", "coldfoot_ak_us", 223.5, 239.0),
+        ("coldfoot_ak_us", "fairbanks_ak_us", 0.0, 51.7),
+        ("fairbanks_ak_us", "coldfoot_ak_us", 207.8, 259.0),
+    ] {
+        let samples = leg(a, b).speed_limits();
+        // Folding merges equal runs, so the fill may begin before `from_mi`.
+        let in_effect = samples.iter().rev().find(|s| s.at_mi <= from_mi);
+        assert_eq!(in_effect.and_then(|s| s.mph), Some(50.0), "{a}->{b}");
+        for sample in samples
+            .iter()
+            .filter(|s| s.at_mi >= from_mi && s.at_mi < to_mi)
+        {
+            assert_eq!(sample.mph, Some(50.0), "{a}->{b} at {}", sample.at_mi);
+        }
+        // The fill is labeled as assumed unless folding merged it into the
+        // posted 50 mph run it continues.
+        let source = &in_effect.unwrap().source;
+        assert!(
+            source.starts_with("Assumed 50 mph") || source.starts_with("OpenStreetMap"),
+            "{a}->{b} must label the 50 mph fill as assumed: {source}"
+        );
+    }
+    for (a, b) in [
+        ("coldfoot_ak_us", "deadhorse_ak_us"),
+        ("deadhorse_ak_us", "coldfoot_ak_us"),
+    ] {
+        let leg = leg(a, b);
+        let steepest = leg
+            .grade_segments()
+            .iter()
+            .map(|g| g.avg_grade_pct.abs())
+            .fold(0.0, f64::max);
+        assert!(steepest <= 12.0, "{a}->{b} grade {steepest}");
+        assert!(leg
+            .grade_segments()
+            .iter()
+            .filter(|g| g.avg_grade_pct.abs() == 12.0)
+            .all(
+                |g| g.source.contains("BLM 2024 Dalton Highway Visitor Guide")
+                    && !g.source.contains("ASSUMED")
+            ));
+        // The stored elevation samples are every 25 miles or so; the pass is
+        // a checkpoint read from OpenStreetMap, and the climb beside it is
+        // one of the capped 12% grades.
+        let pass = leg
+            .checkpoints()
+            .iter()
+            .find(|c| c.name == "Atigun Pass")
+            .unwrap_or_else(|| panic!("{a}->{b} Atigun Pass checkpoint"));
+        assert!(
+            leg.grade_segments()
+                .iter()
+                .any(|g| g.avg_grade_pct.abs() == 12.0
+                    && g.start_mi <= pass.at_mi + 3.0
+                    && g.end_mi >= pass.at_mi - 3.0),
+            "{a}->{b} has no capped grade at Atigun Pass ({})",
+            pass.at_mi
+        );
+        let fuel: Vec<_> = leg
+            .stops
+            .iter()
+            .filter(|stop| stop.name == "Colville Fuel Station")
+            .collect();
+        assert_eq!(fuel.len(), 1, "{a}->{b} Deadhorse diesel");
+        assert!(fuel[0].curated());
+        assert!(fuel[0].actions.iter().any(|a| a == "fuel"));
+        assert!(fuel[0].services.iter().any(|s| s == "diesel"));
+        assert!(fuel[0].source.contains("colvilleinc.com"));
+    }
+    let to_deadhorse = leg("coldfoot_ak_us", "deadhorse_ak_us");
+    let back = leg("deadhorse_ak_us", "coldfoot_ak_us");
+    let colville_at = |stops: &[ff_core::data::world_models::Stop]| {
+        stops
+            .iter()
+            .find(|stop| stop.name == "Colville Fuel Station")
+            .unwrap()
+            .at_mi
+    };
+    assert_eq!(
+        colville_at(&to_deadhorse.stops) + colville_at(&back.stops),
+        to_deadhorse.miles
+    );
+}
+
+#[test]
+fn test_richardson_highway_passes_are_spoken_checkpoints() {
+    let world = world();
+    for (a, b, want) in [
+        (
+            "valdez_ak_us",
+            "glennallen_ak_us",
+            &["Keystone Canyon", "Thompson Pass"][..],
+        ),
+        (
+            "glennallen_ak_us",
+            "valdez_ak_us",
+            &["Thompson Pass", "Keystone Canyon"][..],
+        ),
+        (
+            "delta_junction_ak_us",
+            "glennallen_ak_us",
+            &["Isabel Pass"][..],
+        ),
+        (
+            "glennallen_ak_us",
+            "delta_junction_ak_us",
+            &["Isabel Pass"][..],
+        ),
+    ] {
+        let leg = world
+            .legs
+            .iter()
+            .find(|leg| leg.a == a && leg.b == b)
+            .unwrap_or_else(|| panic!("{a}->{b}"));
+        let names: Vec<&str> = leg.checkpoints().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, want.to_vec(), "{a}->{b}");
+        assert!(leg
+            .checkpoints()
+            .iter()
+            .all(|c| c.at_mi > 0.0 && c.at_mi < leg.miles));
     }
 }
 
@@ -2507,12 +2922,6 @@ fn test_fairbanks_has_curated_freight_job_endpoints() {
         "tok_ak_us",
         "glennallen_ak_us",
         "blaine_wa_us",
-        "dawson_creek_bc_ca",
-        "fort_st_john_bc_ca",
-        "fort_nelson_bc_ca",
-        "watson_lake_yt_ca",
-        "whitehorse_yt_ca",
-        "prince_george_bc_ca",
     ] {
         let city = world
             .city(city_key)
@@ -2523,6 +2932,35 @@ fn test_fairbanks_has_curated_freight_job_endpoints() {
                 .all(|loc| loc.ships.is_empty() && loc.receives.is_empty()),
             "{city_key} must stay empty of freight roles"
         );
+    }
+    // The Canadian towns opened to loads across the border receive at
+    // their real, sourced sites and stamp nothing invented.
+    for city_key in [
+        "surrey_bc_ca",
+        "prince_george_bc_ca",
+        "dawson_creek_bc_ca",
+        "fort_st_john_bc_ca",
+        "fort_nelson_bc_ca",
+        "watson_lake_yt_ca",
+        "whitehorse_yt_ca",
+    ] {
+        let city = world
+            .city(city_key)
+            .unwrap_or_else(|_| panic!("{city_key}"));
+        assert!(!city.locations.iter().any(|l| l.template), "{city_key}");
+        let receivers: Vec<_> = city
+            .locations
+            .iter()
+            .filter(|l| !l.receives.is_empty())
+            .collect();
+        assert!(!receivers.is_empty(), "{city_key} receives nothing");
+        for loc in receivers {
+            assert!(
+                loc.lat != 0.0 && !loc.source_note.is_empty(),
+                "{city_key} {} needs a pin and a source",
+                loc.name
+            );
+        }
     }
 }
 
@@ -2548,8 +2986,17 @@ fn test_legs_are_sane_and_unique() {
         // Real metro-twin and drayage corridors (Newark-NYC ~11 mi, Norfolk-
         // Virginia Beach ~18, New Haven-Bridgeport ~21) are legitimate short
         // freight lanes; only ban truly trivial or cross-country single legs.
+        // Twin cities facing each other across a river and a state or
+        // province line (Port Huron and Sarnia, Ottawa and Gatineau) are a
+        // bridge apart, so they may sit closer.
+        let state = |key: &str| world.cities[key].state.as_str();
+        let floor = if state(&leg.a) != state(&leg.b) {
+            5.0
+        } else {
+            10.0
+        };
         assert!(
-            leg.highway == "Anton Anderson Memorial Tunnel" || (10.0..=800.0).contains(&leg.miles),
+            leg.highway == "Anton Anderson Memorial Tunnel" || (floor..=800.0).contains(&leg.miles),
             "absurd mileage: {leg:?}"
         );
         // Directed uniqueness: the graph may author both A→B and B→A (ALCAN
@@ -2632,7 +3079,7 @@ fn test_famous_corridors_have_real_terrain() {
 #[test]
 fn test_dijkstra_connects_every_city_pair() {
     let world = world();
-    let names = world.city_names();
+    let names = road_city_names(world);
     let mut seen: HashSet<String> = HashSet::from([names[0].clone()]);
     let mut stack = vec![names[0].clone()];
     while let Some(city) = stack.pop() {

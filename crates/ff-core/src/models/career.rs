@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::models::career_ladder::{
-    next_rank_for_level, rank_for_level, CareerRank, MAX_CAREER_LEVEL,
+    level_up_line, next_rank_for_level, rank_for_level, CareerRank, MAX_CAREER_LEVEL,
 };
 use crate::models::credentials::{credential, CREDENTIALS};
 use crate::models::enforcement::StandingProfile;
@@ -27,17 +27,24 @@ pub(crate) mod test_profile;
 #[cfg(test)]
 mod tests;
 
-/// XP needed for each level in the 30-level career ladder. The first 20
+/// XP needed for each level in the 40-level career ladder. The first 20
 /// thresholds stay fixed so existing saves keep their current level. Levels
 /// 21 through 30 are new on the 1.9 line and are paced so each late rank
 /// lands after a solid evening or two of freight instead of a lost weekend:
 /// the whole arc is a months-long career, but every level keeps paying out.
-pub const LEVEL_XP: [f64; 30] = [
+/// Levels 31 through 40 are new in 2.0, 25,000 apart; experience was never
+/// capped at 30, so a long-time career lands on the level it already earned.
+pub const LEVEL_XP: [f64; 40] = [
     0.0, 1000.0, 2500.0, 4500.0, 7000.0, 10_000.0, 14_000.0, 19_000.0, 25_000.0, 32_000.0,
     40_000.0, 50_000.0, 62_000.0, 76_000.0, 92_000.0, 110_000.0, 130_000.0, 152_000.0, 176_000.0,
     202_000.0, 216_000.0, 231_000.0, 247_000.0, 264_000.0, 282_000.0, 301_000.0, 321_000.0,
-    342_000.0, 364_000.0, 387_000.0,
+    342_000.0, 364_000.0, 387_000.0, 412_000.0, 437_000.0, 462_000.0, 487_000.0, 512_000.0,
+    537_000.0, 562_000.0, 587_000.0, 612_000.0, 637_000.0,
 ];
+
+/// The old top of the ladder. Experience past it before 2.0 is "banked":
+/// the career lands on the level it earned and hears one line about it.
+pub const BANKED_LEVELS_FROM: i64 = 30;
 
 /// The credential a carrier sponsors at a level, if any: the carrier pays
 /// for the training once dispatch trusts you with the freight.
@@ -136,7 +143,7 @@ pub fn xp_rate_settlement_clause(band: &str) -> String {
 
 /// What `xp_class_multiplier` reads off a `Cargo` (`models::jobs`, wave 2):
 /// `getattr(cargo, "endorsement", None)` and `getattr(cargo, "min_level", 1)`.
-// TODO(lead): implement for models::jobs::Cargo.
+// Implemented for `models::jobs::CargoType` (`jobs/catalog.rs`).
 pub trait XpCargo {
     /// The endorsement this cargo needs, or `None` for plain freight.
     fn endorsement(&self) -> Option<&str>;
@@ -247,6 +254,11 @@ pub struct Career {
     /// once declined a reefer load he was already cleared for. Each grant
     /// is repeated on the next terminal entry, then dropped.
     pub unacknowledged_grants: Vec<String>,
+    /// The one-time terminal line for experience earned past level 30
+    /// before the ladder went to 40 has been spoken, or is not owed: a
+    /// delivery that carries the career over level 30 sets it, since that
+    /// driver heard each new level as it came.
+    pub banked_levels_heard: bool,
 }
 
 impl Default for Career {
@@ -264,6 +276,7 @@ impl Default for Career {
             purchased_endorsements: Vec::new(),
             pending_credentials: Vec::new(),
             unacknowledged_grants: Vec::new(),
+            banked_levels_heard: false,
         }
     }
 }
@@ -354,9 +367,32 @@ impl Career {
     pub fn take_unacknowledged_grants(&mut self) -> Vec<String> {
         let keys = std::mem::take(&mut self.unacknowledged_grants);
         keys.iter()
-            .filter_map(|key| credential(key))
-            .map(|cred| format!("Reminder: you hold a new {}.", cred.gate_label))
+            .filter_map(|key| {
+                crate::models::border_authority::approval_line_for_grant_key(key).or_else(|| {
+                    credential(key)
+                        .map(|cred| format!("Reminder: you hold a new {}.", cred.gate_label))
+                })
+            })
             .collect()
+    }
+
+    /// The one-time line for a career that already held experience past
+    /// level 30 when the ladder went to 40, or None when it is not owed.
+    ///
+    /// Experience was never capped at 30, so such a career loads straight
+    /// onto its new level with no level-up. `title` is the one the career
+    /// displays (company or owner-operator ladder), which only the profile
+    /// knows. Taking the line marks it heard: say it at the terminal, never
+    /// at the wheel, and save after.
+    pub fn take_banked_levels_line(&mut self, title: &str) -> Option<String> {
+        if self.banked_levels_heard || self.xp < LEVEL_XP[BANKED_LEVELS_FROM as usize] {
+            return None;
+        }
+        self.banked_levels_heard = true;
+        let level = self.level();
+        Some(format!(
+            "Your experience past level 30 now counts. You are level {level}: {title}."
+        ))
     }
 
     /// Apply a finished delivery; returns announcements (level ups etc.).
@@ -416,6 +452,11 @@ impl Career {
 
         let mut messages: Vec<String> = Vec::new();
         let level = self.level();
+        if before_level <= BANKED_LEVELS_FROM && level > BANKED_LEVELS_FROM {
+            // This driver hears each new level past 30 as it comes, so the
+            // banked-experience line is never owed.
+            self.banked_levels_heard = true;
+        }
         if level > before_level {
             // A promotion clears the assigned-load refusals dispatch remembers.
             self.dispatch_declines_used = 0;
@@ -424,11 +465,7 @@ impl Career {
             // heard, not just the final rank's (single-level phrasing is
             // unchanged: the loop runs once and reads identically).
             for gained_level in (before_level + 1)..=level {
-                let rank = rank_for_level(gained_level);
-                messages.push(format!(
-                    "Level up! You are now level {gained_level}: {}. Unlock: {}",
-                    rank.title, rank.unlock
-                ));
+                messages.push(level_up_line(gained_level, rank_for_level(gained_level)));
             }
         }
         // `self.endorsements - before_endorsements`: a Python set difference,
@@ -466,7 +503,7 @@ impl Career {
         format!(
             "Level {level}, {}. {} experience.{owed_text} \
              Reputation {} out of 100. \
-             {} deliveries, {} percent on time. \
+             Deliveries {}, {} percent on time. \
              {} lifetime miles, \
              {} dollars earned. \
              Career stage: {}. {}.{next_text}",
@@ -490,10 +527,9 @@ impl Career {
 /// What the career-side modules read off a live `Profile` beyond what
 /// [`StandingProfile`] already exposes. Each method is the `getattr` (or
 /// method call) the Python made, with its default.
-// TODO(lead): implement for models::profile::Profile (wave 2). The three
-// eligibility hooks stand in for `models::business::owner_operator_eligibility`,
-// `authority_readiness_eligibility` and `authority_activation_eligibility`
-// (their `eligible` flag); wire them to those functions when business lands.
+// Implemented for `Profile` in `profile/traits.rs`, where the three
+// eligibility hooks call the `models::business` functions; the defaults
+// below serve the test fakes.
 pub trait CareerProfile: StandingProfile {
     /// `profile.career`.
     fn career(&self) -> &Career;
@@ -502,17 +538,14 @@ pub trait CareerProfile: StandingProfile {
     /// `profile.active_truck_key()`: the tractor the simulation drives.
     fn active_truck_key(&self) -> String;
     /// `business.owner_operator_eligibility(profile)[0]`.
-    // TODO(lead): wire to models::business.
     fn owner_operator_eligible(&self) -> bool {
         false
     }
     /// `business.authority_readiness_eligibility(profile)[0]`.
-    // TODO(lead): wire to models::business.
     fn authority_readiness_eligible(&self) -> bool {
         false
     }
     /// `business.authority_activation_eligibility(profile)[0]`.
-    // TODO(lead): wire to models::business.
     fn authority_activation_eligible(&self) -> bool {
         false
     }
@@ -532,7 +565,7 @@ pub fn carrier_name_of<P: StandingProfile + ?Sized>(profile: &P) -> String {
 /// What the career-side modules read off a `Job` (`models::jobs`, wave 2):
 /// each method is one `getattr(job, ..., default)`. Defaults match the
 /// Python fall-backs (`0.0` / `""`).
-// TODO(lead): implement for models::jobs::Job.
+// Implemented for `models::jobs::Job`.
 pub trait JobView {
     /// `job.distance_mi`.
     fn distance_mi(&self) -> f64;

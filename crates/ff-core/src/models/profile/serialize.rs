@@ -167,6 +167,16 @@ impl Profile {
             "owner_operator_declined".into(),
             Value::from(self.owner_operator_declined),
         );
+        d.insert("buy_in_paid".into(), Value::from(self.buy_in_paid));
+        d.insert("carryover".into(), Value::from(self.carryover.key()));
+        d.insert(
+            "border_authority".into(),
+            Value::from(self.border_authority.key()),
+        );
+        d.insert(
+            "border_authority_ready_h".into(),
+            Value::from(self.border_authority.ready_at_h()),
+        );
         d.insert("career".into(), {
             let mut career = serde_json::to_value(&self.career).expect("a career serialises");
             // The number the public profile shows, computed here rather
@@ -304,18 +314,53 @@ impl Profile {
 
         // Read once so the money guard is seeded with the balance the load
         // gate already vouched for.
-        let money = f("money", defaults.money);
+        let mut money = f("money", defaults.money);
+        // A record saved before the barrel-strike repair gives back the
+        // strikes full lane keeping drove it into, and their fines.
+        if !driving_record.barrel_strikes_repaired {
+            money += driving_record.repair_barrel_strikes(f("game_hours", defaults.game_hours));
+            migrated = true;
+        }
 
         let saved_home = s("home_terminal_city", "");
-        let home_terminal_city = migrate_home_terminal_city(
-            crate::models::carriers::hiring_carrier(
-                &s("carrier_key", &defaults.carrier_key),
-                &s("carrier_name", &defaults.carrier_name),
-                &s("business_status", &defaults.business_status),
-            ),
-            &saved_home,
-            &s("current_city", &defaults.current_city),
+        // A save with no home terminal (a 1.9 career copied forward) is
+        // homed at its carrier's terminal nearest the driver's home city
+        // when one is saved, else nearest the truck. 1.9 saved neither home,
+        // so a copied 1.9 career keys on the truck's city.
+        let saved_home_city = s("home_city", "");
+        let home_base = if saved_home.trim().is_empty() {
+            saved_home_city.as_str()
+        } else {
+            saved_home.as_str()
+        };
+        let carryover =
+            crate::models::carryover::Carryover::from_key(&s("carryover", "")).unwrap_or_default();
+        let hiring = crate::models::carriers::hiring_carrier(
+            &s("carrier_key", &defaults.carrier_key),
+            &s("carrier_name", &defaults.carrier_name),
+            &s("business_status", &defaults.business_status),
         );
+        // A carried career owed the carrier choice keeps the city it lives in
+        // as its home terminal city while its regional does not hire there:
+        // the fallback carrier's terminal would read as a home it never had.
+        let keeps_unserved_home = carryover
+            == crate::models::carryover::Carryover::CarrierChoiceDue
+            && !saved_home.trim().is_empty()
+            && hiring.is_some_and(|c| {
+                !c.hires_in(crate::data::world::get_world(), &saved_home)
+                    && !c
+                        .terminal_city_keys
+                        .contains(&crate::data::world::get_world().resolve_city_key(&saved_home))
+            });
+        let home_terminal_city = if keeps_unserved_home {
+            crate::data::world::get_world().resolve_city_key(&saved_home)
+        } else {
+            migrate_home_terminal_city(
+                hiring,
+                home_base,
+                &s("current_city", &defaults.current_city),
+            )
+        };
         // A stale saved home (not the carrier's terminal city) was corrected:
         // write the correction back on the next save.
         if !saved_home.is_empty()
@@ -363,6 +408,25 @@ impl Profile {
             // Missing on every save written before the notice existed.
             turnpike_program_notice_seen: b("turnpike_program_notice_seen", false),
             owner_operator_declined: b("owner_operator_declined", false),
+            // Missing on every save from 1.9 and earlier: their first tractor
+            // keeps the old buy-in's hand-back cap.
+            buy_in_paid: f("buy_in_paid", 0.0).max(0.0),
+            // Missing on every save from 1.9 and from 2.0 builds before the
+            // carry-over: native (see `copy_forward` for earlier copies).
+            carryover,
+            // Missing on every save before the application existed, and an
+            // unknown value reads as missing: a career already on its own
+            // authority keeps its lanes (held); any other is not held.
+            border_authority: crate::models::border_authority::BorderAuthority::from_key(
+                &s("border_authority", ""),
+                f("border_authority_ready_h", 0.0),
+            )
+            .unwrap_or_else(|| {
+                crate::models::border_authority::BorderAuthority::for_save_without_field(
+                    s("business_status", &defaults.business_status)
+                        == crate::models::business_constants::INDEPENDENT_AUTHORITY,
+                )
+            }),
             career,
             driving_record,
             selection_score: f("selection_score", SAFETY_RECORD_BASELINE),

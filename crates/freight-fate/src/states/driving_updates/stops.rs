@@ -146,11 +146,15 @@ impl DrivingState {
             format!("Final warning. Slow down now or you are running from the police. {cost}")
         } else if self.pull_over_signaled {
             "Signaled, but still moving with lights behind you. Stop on the shoulder.".to_string()
-        } else {
+        } else if self.driving_hints(ctx) && ctx.touch_hints() {
+            "Failure-to-stop warning. Double tap to signal, then stop on the shoulder.".to_string()
+        } else if self.driving_hints(ctx) {
             format!(
                 "Failure-to-stop warning. Signal with {} and stop on the shoulder.",
                 ctx.control_hint("take_exit")
             )
+        } else {
+            "Failure-to-stop warning. Signal and stop on the shoulder.".to_string()
         };
         ctx.audio.play("ui/warning");
         self.refresh_live_facts();
@@ -176,6 +180,8 @@ impl DrivingState {
         let reputation_hit = self.pull_over_reputation_hit;
         let return_message = self.pull_over_return.clone();
         let fine_is_final = kind == "border_port_running";
+        let charged_to_carrier =
+            fine_is_final && crate::states::driving_border::border_penalty_charged_to_carrier(ctx);
         let construction_zone = self.pull_over_construction_zone && !fine_is_final;
         // Read the tracker before the reset zeroes it.
         let clean_stop = self.pull_over_compliance >= PULL_OVER_FULL_COMPLIANCE;
@@ -203,6 +209,7 @@ impl DrivingState {
                     warned,
                     construction_zone,
                     fine_is_final,
+                    charged_to_carrier,
                     inspection_on_stop: kind == "weigh_station_bypass",
                     inspection_level: match kind.as_str() {
                         "roadside_inspection" => {
@@ -341,6 +348,7 @@ impl DrivingState {
                 warned: true,
                 construction_zone,
                 fine_is_final: false,
+                charged_to_carrier: false,
                 inspection_on_stop: false,
                 inspection_level: None,
             },

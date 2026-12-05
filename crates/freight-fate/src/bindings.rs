@@ -41,7 +41,9 @@ mod touch;
 pub use hearken::bindings::{
     key_saved_name, key_spoken_name, pad_button_short_name, parse_key_name, Chord, PadChord,
 };
-pub use touch::{touch_gesture_name, touch_gesture_noun, touch_slots, TouchCommand};
+pub use touch::{
+    touch_gesture_name, touch_gesture_noun, touch_second_finger, touch_slots, TouchCommand,
+};
 
 /// One discrete driving control a player can move to another key or button.
 ///
@@ -64,6 +66,7 @@ pub enum Action {
     DriverWindow,
     Fan,
     Climate,
+    Wipers,
     Cruise,
     CruiseResume,
     /// Pad only: the keyboard's plus and minus keys stay fixed.
@@ -81,6 +84,8 @@ pub enum Action {
     Weather,
     Lane,
     LaneLocator,
+    MirrorLeft,
+    MirrorRight,
     Grade,
     Upcoming,
     LastAnnouncement,
@@ -95,6 +100,7 @@ pub enum Action {
     PlaceRoad,
     PlaceTown,
     PlaceDirection,
+    PlaceCounty,
     EngineBrake,
     AutoJake,
     JakeStage1,
@@ -109,6 +115,7 @@ pub enum Action {
     TransmissionMode,
     Radio,
     RadioFavorite,
+    RadioRemoveFavorite,
     /// Pad only: the keyboard radio dial keys stay fixed.
     RadioTuneNext,
     RadioTunePrev,
@@ -227,9 +234,16 @@ const TABLE: &[Row] = &[
         &[],
     ),
     (
+        Action::Wipers,
+        "wipers",
+        "Wipers",
+        &[Chord::alt(Key::W)],
+        &[],
+    ),
+    (
         Action::Cruise,
         "cruise",
-        "Automatic speed control",
+        "Cruise",
         &[Chord::plain(Key::K)],
         &[PadChord::plain(Pad::Y)],
     ),
@@ -342,6 +356,20 @@ const TABLE: &[Row] = &[
         &[],
     ),
     (
+        Action::MirrorLeft,
+        "mirror_left",
+        "Check left mirror",
+        &[Chord::alt(Key::Left)],
+        &[],
+    ),
+    (
+        Action::MirrorRight,
+        "mirror_right",
+        "Check right mirror",
+        &[Chord::alt(Key::Right)],
+        &[],
+    ),
+    (
         Action::Grade,
         "grade",
         "Grade",
@@ -430,6 +458,13 @@ const TABLE: &[Row] = &[
         "place_direction",
         "The direction",
         &[Chord::alt(Key::Num4), Chord::alt(Key::Kp4)],
+        &[],
+    ),
+    (
+        Action::PlaceCounty,
+        "place_county",
+        "The county",
+        &[Chord::alt(Key::Num5), Chord::alt(Key::Kp5)],
         &[],
     ),
     (
@@ -522,6 +557,13 @@ const TABLE: &[Row] = &[
         "Save the station as a favorite",
         &[Chord::plain(Key::O)],
         &[PadChord::modified(Pad::RightStickDown)],
+    ),
+    (
+        Action::RadioRemoveFavorite,
+        "radio_remove_favorite",
+        "Remove the station from favorites",
+        &[Chord::shift(Key::O)],
+        &[],
     ),
     (
         Action::RadioTuneNext,

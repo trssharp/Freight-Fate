@@ -13,9 +13,10 @@ use crate::app::GameContext;
 use crate::bindings::{Action, Chord, PadChord, Rebind};
 use crate::controller::{ControllerAction, ControllerButton};
 use crate::impl_state_for_menu;
+use crate::states::base::default_handle_event;
 use crate::states::base::{InputEvent, Key, Label, Menu, MenuCore, MenuItem, Mods};
 
-use super::settings::{base_handle_event, save_settings};
+use super::settings::save_settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutDevice {
@@ -63,7 +64,7 @@ impl ShortcutsState {
     fn current_name(&self, ctx: &GameContext, action: Action) -> String {
         match self.device {
             ShortcutDevice::Keyboard => ctx.bindings.spoken(action),
-            ShortcutDevice::Controller => ctx.bindings.pad_spoken(action),
+            ShortcutDevice::Controller => ctx.pad_name(action),
         }
     }
 
@@ -73,6 +74,11 @@ impl ShortcutsState {
         let prompt = match self.device {
             ShortcutDevice::Keyboard => format!(
                 "Press the new key for {}. Escape keeps {current}.",
+                action.label()
+            ),
+            ShortcutDevice::Controller if ctx.settings.left_bumper_layer => format!(
+                "Press the new button for {}, with the left bumper held for the \
+                 second layer. Press {current} again to keep it.",
                 action.label()
             ),
             ShortcutDevice::Controller => format!(
@@ -112,7 +118,7 @@ impl ShortcutsState {
                 ctx.audio.play("ui/error");
                 ctx.say(&format!(
                     "{}. Press another, or keep {current} with Escape.",
-                    sentence_start(reason)
+                    sentence_start(&ctx.bumper_words(reason))
                 ));
             }
         }
@@ -148,7 +154,8 @@ impl ShortcutsState {
             modified: ctx.controller.modifier,
         };
         let result = ctx.bindings.set_pad_chord(action, chord);
-        self.finish(ctx, action, result, &chord.spoken());
+        let chosen = ctx.bumper_words(&chord.spoken()).into_owned();
+        self.finish(ctx, action, result, &chosen);
     }
 
     fn reset_all(&mut self, ctx: &mut GameContext) {
@@ -175,8 +182,9 @@ impl Menu for ShortcutsState {
         &mut self.menu
     }
 
-    fn build_items(&mut self, _ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
+    fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
         let device = self.device;
+        let left_bumper_layer = ctx.settings.left_bumper_layer;
         let mut items: Vec<MenuItem<Self>> = Action::all()
             .filter(|action| match device {
                 ShortcutDevice::Keyboard => action.on_keyboard(),
@@ -193,6 +201,10 @@ impl Menu for ShortcutsState {
                     ShortcutDevice::Keyboard => {
                         "Enter, then press the key you want for this control. \
                          Escape keeps the one it has."
+                    }
+                    ShortcutDevice::Controller if left_bumper_layer => {
+                        "Enter, then press the button you want for this control, \
+                         with the left bumper held for the second layer."
                     }
                     ShortcutDevice::Controller => {
                         "Enter, then press the button you want for this control, \
@@ -217,7 +229,7 @@ impl Menu for ShortcutsState {
 
     fn handle_event(&mut self, ctx: &mut GameContext, event: &InputEvent) {
         let Some(action) = self.capturing else {
-            return base_handle_event(self, ctx, event);
+            return default_handle_event(self, ctx, event);
         };
         if let Some((key, mods, _)) = event.key_down() {
             self.capture_key(ctx, action, key, mods);

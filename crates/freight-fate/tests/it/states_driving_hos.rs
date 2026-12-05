@@ -25,6 +25,7 @@ use ff_core::models::enforcement;
 use ff_core::sim::hos::{self, HosRules};
 use ff_core::sim::trip_models::{RoadStop, TripEvent, TripEventData, TripEventKind};
 use ff_core::sim::weather::WeatherKind;
+use ff_core::speech_pacing::SpeechCategory;
 use freight_fate::controller::ControllerButton;
 use freight_fate::playtest::harness::{PlaytestHarness, RouteSetup, StartDelivery};
 use freight_fate::states::base::{InputEvent, Key, Menu};
@@ -187,7 +188,10 @@ fn press_t(harness: &mut PlaytestHarness) {
 /// `driving._update_hours_and_fatigue(dt)`.
 fn hours_frame(harness: &mut PlaytestHarness, dt: f64) {
     harness.advance_clock(dt);
-    harness.with_drive(move |d, ctx| d.update_hours_and_fatigue(ctx, dt));
+    harness.with_drive(move |d, ctx| {
+        d.update_hours_and_fatigue(ctx, dt);
+        d.update_after_crossing(ctx, dt);
+    });
 }
 
 fn whitehorse_tok_drive() -> PlaytestHarness {
@@ -195,11 +199,17 @@ fn whitehorse_tok_drive() -> PlaytestHarness {
     harness.start_route(
         "whitehorse_yt_ca",
         "tok_ak_us",
-        RouteSetup::seeded(2202).cities(&["whitehorse_yt_ca", "tok_ak_us"]),
+        RouteSetup::seeded(2202).cities(&[
+            "whitehorse_yt_ca",
+            "haines_junction_yt_ca",
+            "tok_ak_us",
+        ]),
     );
     harness.with_drive(|drive, _| {
         drive.departure_checked = true;
-        drive.trip.position_mi = 297.4;
+        // Just short of the Yukon-Alaska line at mile 297.0; the Alcan port
+        // sits 0.4 mi past it, inside Alaska.
+        drive.trip.position_mi = 296.9;
     });
     harness.clear_speech();
     harness
@@ -222,7 +232,9 @@ fn hos_jurisdiction_switches_at_alcan_checkpoint_and_announces_once() {
     harness.with_drive(|drive, ctx| {
         drive.trip.position_mi = 297.6;
         drive.update_hours_and_fatigue(ctx, 0.0);
+        drive.update_after_crossing(ctx, 0.0);
         drive.update_hours_and_fatigue(ctx, 0.0);
+        drive.update_after_crossing(ctx, 0.0);
     });
     assert_eq!(
         harness.app.ctx.profile.as_ref().unwrap().hos.rules,
@@ -233,15 +245,13 @@ fn hos_jurisdiction_switches_at_alcan_checkpoint_and_announces_once() {
         .event_calls()
         .into_iter()
         .filter(|(text, _)| {
-            text == "Alaska hours rules now apply: up to 15 hours of driving and 20 on duty \
-                     after 10 hours off, with no 30-minute break."
+            text == "Alaska hours rules: 15 hours of driving and 20 on duty, with no 30-minute break."
         })
         .collect();
     assert_eq!(
         announcements,
         vec![(
-            "Alaska hours rules now apply: up to 15 hours of driving and 20 on duty \
-         after 10 hours off, with no 30-minute break."
+            "Alaska hours rules: 15 hours of driving and 20 on duty, with no 30-minute break."
                 .to_string(),
             false,
         )]
@@ -262,7 +272,10 @@ fn switch_announcement(mut harness: PlaytestHarness, from: HosRules, to: HosRule
         .hos
         .set_rules(from);
     harness.clear_speech();
-    harness.with_drive(|drive, ctx| drive.update_hours_and_fatigue(ctx, 0.0));
+    harness.with_drive(|drive, ctx| {
+        drive.update_hours_and_fatigue(ctx, 0.0);
+        drive.update_after_crossing(ctx, 0.0);
+    });
     assert_eq!(harness.app.ctx.profile.as_ref().unwrap().hos.rules, to);
     let spoken: Vec<_> = harness
         .app
@@ -275,6 +288,218 @@ fn switch_announcement(mut harness: PlaytestHarness, from: HosRules, to: HosRule
     spoken[0].clone()
 }
 
+/// The order at a line is a rule: the crossing call is spoken and finishes,
+/// then the time zone, then the units (Automatic), then the hours line. Spoken the moment the rules
+/// changed, the hours line flushed the crossing call mid-sentence at the
+/// Yukon line, and the time zone line was dropped as stale behind it.
+#[test]
+fn hours_line_follows_the_crossing_call_once_it_finishes() {
+    let mut harness = whitehorse_tok_drive();
+    hours_frame(&mut harness, 0.0);
+    harness.with_drive(|drive, _| drive.trip.truck.velocity_mps = 45.0 * 0.44704);
+    harness.clear_speech();
+    let hours_line =
+        "Alaska hours rules: 15 hours of driving and 20 on duty, with no 30-minute break.";
+    // When each line was handed to the voice, on the harness clock. The
+    // harness frame drains the queue, as the real frame does.
+    let mut handed_at: Vec<(String, f64)> = Vec::new();
+    for _ in 0..60 * 60 {
+        let before = harness.app.event_calls().len();
+        harness.drive_frames(1);
+        harness.with_drive(|drive, ctx| drive.update_hours_and_fatigue(ctx, 1.0 / 60.0));
+        let now = harness.clock_now();
+        let calls = harness.app.event_calls();
+        handed_at.extend(calls[before..].iter().map(|(text, _)| (text.clone(), now)));
+        if calls[before..].iter().any(|(text, _)| text == hours_line) {
+            break;
+        }
+    }
+    let at = |prefix: &str| {
+        handed_at
+            .iter()
+            .find(|(text, _)| text.starts_with(prefix))
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no {prefix:?}: {handed_at:?}"))
+    };
+    // A line of a dozen words takes seconds to say; handed over in the
+    // same frame, the next one cut it.
+    assert!(
+        at("Crossing into Alaska Time") - at("Crossing into Alaska near") >= 1.0,
+        "{handed_at:?}"
+    );
+    assert!(
+        at(hours_line) - at("Crossing into Alaska Time") >= 1.0,
+        "{handed_at:?}"
+    );
+    let calls = harness.app.event_calls();
+    let crossing = calls
+        .iter()
+        .position(|(text, _)| text.starts_with("Crossing into Alaska near"))
+        .unwrap_or_else(|| panic!("no crossing call: {calls:?}"));
+    let hours = calls
+        .iter()
+        .position(|(text, _)| text == hours_line)
+        .unwrap_or_else(|| panic!("no hours line: {calls:?}"));
+    let time_zone = calls
+        .iter()
+        .position(|(text, _)| text.starts_with("Crossing into Alaska Time"))
+        .unwrap_or_else(|| panic!("no time zone line: {calls:?}"));
+    // Automatic units leave kilometers at the Alaska line: that line comes
+    // after the time zone and before the hours rules, and cuts neither.
+    let units = calls
+        .iter()
+        .position(|(text, _)| text == "Speeds and distances are in miles now.")
+        .unwrap_or_else(|| panic!("no units line: {calls:?}"));
+    assert!(
+        crossing < time_zone && time_zone < units && units < hours,
+        "{calls:?}"
+    );
+    assert!(!calls[units].1, "the units line must not cut in: {calls:?}");
+    assert!(
+        at("Speeds and distances") - at("Crossing into Alaska Time") >= 1.0,
+        "{handed_at:?}"
+    );
+    assert!(!calls[hours].1, "the hours line must not cut in: {calls:?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(text, _)| text.starts_with("Crossing into Alaska near"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+}
+
+/// A time zone line keeps the default priority it had before the queue,
+/// and nothing leaves the queue while the voice is speaking, so it waits
+/// behind a navigation call rather than cut it. It is spoken at every zone
+/// change in the lower 48, where an exit call can be on the voice.
+#[test]
+fn a_queued_time_zone_line_does_not_cut_a_navigation_call() {
+    use freight_fate::app::SayEvent;
+    use freight_fate::speech::EventPriority;
+    use freight_fate::states::driving_updates::after_crossing::AfterCrossing;
+    let mut harness = whitehorse_tok_drive();
+    let exit_call = "In half a mile, take exit 12 on the right for Route 9 toward \
+                     Fairbanks, then keep left at the fork and merge onto the \
+                     highway heading north toward the city.";
+    let time_zone = "Crossing into Alaska Time. It is now 2 AM.";
+    harness.with_drive(|drive, ctx| {
+        ctx.say_event_with(
+            exit_call,
+            SayEvent::queued()
+                .priority(EventPriority::Important)
+                .category(SpeechCategory::Navigation),
+        );
+        // A second line behind it, so the voice holds a backlog that a line
+        // pushed in early would flush, exit call and all.
+        ctx.say_event_with(
+            "Speed limit 45 in one mile.",
+            SayEvent::queued()
+                .priority(EventPriority::Important)
+                .category(SpeechCategory::Navigation),
+        );
+        drive.queue_after_crossing(AfterCrossing::TimeZone, time_zone, None);
+    });
+    let mut spoke_while_busy = false;
+    for _ in 0..60 * 30 {
+        harness.advance_clock(1.0 / 60.0);
+        let before = harness.app.event_calls().len();
+        harness.with_drive(|drive, ctx| {
+            let busy = ctx.event_voice_busy();
+            drive.update_after_crossing(ctx, 1.0 / 60.0);
+            spoke_while_busy |= busy && drive.after_crossing.is_empty();
+        });
+        if harness.app.event_calls().len() > before {
+            break;
+        }
+    }
+    let calls = harness.app.event_calls();
+    assert!(!spoke_while_busy, "{calls:?}");
+    assert_eq!(
+        calls.last(),
+        Some(&(time_zone.to_string(), false)),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().all(|(_, interrupting)| !interrupting),
+        "the time zone line cut the exit call: {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|(text, _)| text == exit_call).count(),
+        1,
+        "the exit call was cut and handed back: {calls:?}"
+    );
+    assert_eq!(AfterCrossing::TimeZone.priority(), None);
+    assert_eq!(AfterCrossing::Units.priority(), None);
+    assert_eq!(
+        AfterCrossing::Crossing.priority(),
+        Some(EventPriority::Important)
+    );
+    assert_eq!(
+        AfterCrossing::HoursRules.priority(),
+        Some(EventPriority::Important)
+    );
+}
+
+/// A line is never dropped, however long the channel is held. An ice
+/// hazard held the ambient queue past its 12-second age limit and "Crossing
+/// into Yukon" was never said (brief 5 drives, 2026-11-22). Held for 30
+/// seconds across the Yukon-Alaska line, the crossing call, the time zone
+/// and the hours rules all wait, then play once each, in order.
+#[test]
+fn a_crossing_held_thirty_seconds_still_plays_in_order() {
+    let mut harness = whitehorse_tok_drive();
+    hours_frame(&mut harness, 0.0);
+    harness.with_drive(|drive, _| drive.trip.position_mi = 296.99);
+    harness.clear_speech();
+    let dt = 1.0 / 60.0;
+    let frame = |harness: &mut PlaytestHarness, hold: bool| {
+        harness.advance_clock(dt);
+        harness.with_drive(|drive, ctx| {
+            drive.hazard_deadline = hold.then_some(60.0);
+            drive.trip.truck.velocity_mps = 45.0 * 0.44704;
+            let events = drive.trip.update(dt);
+            for event in &events {
+                drive.handle_trip_event(ctx, event);
+            }
+            drive.update_hours_and_fatigue(ctx, dt);
+            drive.update_after_crossing(ctx, dt);
+            drive.update_ambient_events(ctx, dt);
+        });
+    };
+    for _ in 0..60 * 30 {
+        frame(&mut harness, true);
+    }
+    let position = harness.read_drive(|drive| drive.trip.position_mi);
+    assert!(position > 297.1, "the truck crossed the line: {position}");
+    let held = harness.app.event_calls();
+    assert!(
+        held.iter()
+            .all(|(text, _)| !text.starts_with("Crossing into Alaska")
+                && !text.contains("hours rules")),
+        "spoken during the hold: {held:?}"
+    );
+    for _ in 0..60 * 60 {
+        frame(&mut harness, false);
+    }
+    let calls = harness.app.event_calls();
+    let position_of = |prefix: &str| {
+        let found: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, (text, _))| text.starts_with(prefix))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "{prefix:?} once: {calls:?}");
+        found[0]
+    };
+    let crossing = position_of("Crossing into Alaska near");
+    let time_zone = position_of("Crossing into Alaska Time");
+    let hours = position_of("Alaska hours rules");
+    assert!(crossing < time_zone && time_zone < hours, "{calls:?}");
+}
+
 #[test]
 fn hos_north_of_60_notice_names_the_federal_canadian_rules() {
     let spoken = switch_announcement(
@@ -284,8 +509,7 @@ fn hos_north_of_60_notice_names_the_federal_canadian_rules() {
     );
     assert_eq!(
         spoken,
-        "Canadian north-of-60 hours rules now apply: up to 15 hours of driving and 18 on duty \
-         after 8 hours off, and no driving once 20 hours have passed since that break."
+        "North of 60 hours rules: 15 hours of driving and 18 on duty in a 20-hour window."
     );
     assert!(!spoken.contains("Yukon"), "{spoken}");
 }
@@ -305,8 +529,7 @@ fn hos_south_of_60_notice_counts_sixteen_hours_from_the_break() {
     let spoken = switch_announcement(harness, HosRules::Us, HosRules::CanadaSouth60);
     assert_eq!(
         spoken,
-        "Canadian hours rules now apply: up to 13 hours of driving and 14 on duty after 8 hours \
-         off, and no driving once 16 hours have passed since that break."
+        "Canadian hours rules: 13 hours of driving and 14 on duty in a 16-hour window."
     );
 }
 
@@ -331,7 +554,7 @@ fn hos_jurisdiction_switches_silently_when_not_enforced() {
         .app
         .event_calls()
         .iter()
-        .all(|(text, _)| !text.contains("hours rules now apply")));
+        .all(|(text, _)| !text.contains("hours rules")));
 }
 
 // -- the warnings the drive speaks ---------------------------------------------------
@@ -355,6 +578,8 @@ fn test_hos_violation_speech_interrupts_but_threshold_warning_does_not() {
         p.hos.duty_min = p.hos.driving_min;
         p.hos.since_break_min = 0.0;
     }
+    let audio = harness.app.record_audio();
+    let played = |key: &str| audio.borrow().played.iter().any(|(k, _, _)| k == key);
     harness.clear_speech();
     hours_frame(&mut harness, 1.0);
     let calls = harness.app.event_calls();
@@ -363,6 +588,8 @@ fn test_hos_violation_speech_interrupts_but_threshold_warning_does_not() {
         .find(|(text, _)| text.starts_with("Hours of service: 30 minutes"))
         .unwrap_or_else(|| panic!("the countdown was never spoken: {calls:?}"));
     assert!(!warning.1, "the countdown must not cut the driver off");
+    assert!(played("ui/notify"), "the countdown plays its chime");
+    assert!(!played("ui/warning"), "the alarm is for a violation only");
 
     {
         let p = harness.app.ctx.profile.as_mut().expect("a career");
@@ -384,11 +611,21 @@ fn test_hos_violation_speech_interrupts_but_threshold_warning_does_not() {
         .find(|(text, _)| text.starts_with("Hours of service violation:"))
         .unwrap_or_else(|| panic!("the violation was never spoken: {calls:?}"));
     assert!(violation.1, "a violation interrupts");
+    assert!(played("ui/warning"), "a violation sounds the alarm");
 }
 
 #[test]
 fn test_severe_fatigue_drift_warning_is_urgent() {
     let mut harness = a_drive("Drowsy");
+    // The drift line belongs to Realistic: Chill has no nod-offs to drift.
+    harness
+        .app
+        .ctx
+        .settings
+        .set_physics_mode(ff_core::settings::DrivingPhysicsMode::Realistic);
+    harness.with_drive(|d, _| {
+        d.truck_mut().physics_mode = ff_core::settings::DrivingPhysicsMode::Realistic
+    });
     harness.app.ctx.profile.as_mut().expect("a career").fatigue = hos::FATIGUE_SEVERE;
     harness.with_drive(|d, _| d.truck_mut().velocity_mps = 20.0);
     harness.clear_speech();
@@ -515,7 +752,13 @@ fn test_food_and_coffee_break_boosts_alertness_without_resetting_break_rule() {
     });
     assert!(help.contains("Coffee eases fatigue a little"), "{help}");
     assert!(
-        help.contains("does not satisfy the 30-minute break rule"),
+        help.contains(
+            "the lift wears off in two hours, and a second coffee before then adds nothing"
+        ),
+        "{help}"
+    );
+    assert!(
+        help.contains("Does not satisfy the 30-minute break rule"),
         "{help}"
     );
 
@@ -539,7 +782,7 @@ fn test_food_and_coffee_break_boosts_alertness_without_resetting_break_rule() {
     let said = last(&harness);
     assert!(said.contains("Eases fatigue"), "{said}");
     assert!(
-        said.contains("does not count as your 30-minute break"),
+        said.contains("Does not count as your 30-minute break"),
         "{said}"
     );
 }
@@ -601,21 +844,17 @@ fn test_split_sleeper_rest_action_advances_clock_and_speaks_status() {
             .status,
         "sleeper_berth"
     );
-    // Python watched a monkeypatched `award_achievement` to pin that the badge
-    // lands AFTER the status line. There is no such seam here, so the same
-    // order is read off what the player hears: the split status first, the
-    // badge announcement after it.
+    // A split rest is not the full ten hours, so Five-by-Two stays locked.
     let lines = spoken(&harness);
-    let status_at = lines
-        .iter()
-        .position(|line| line.contains("Sleeper split open"))
-        .unwrap_or_else(|| panic!("no pending-split status line: {lines:#?}"));
-    let badge_at = lines
-        .iter()
-        .position(|line| line.contains("New achievement!"))
-        .unwrap_or_else(|| panic!("the sleep badge was never announced: {lines:#?}"));
-    assert!(badge_at > status_at, "{lines:#?}");
-    assert!(harness
+    assert!(
+        lines.iter().any(|line| line.contains("Split rest started")),
+        "no pending-split status line: {lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("New achievement!")),
+        "{lines:#?}"
+    );
+    assert!(!harness
         .app
         .ctx
         .profile
@@ -647,7 +886,7 @@ fn test_split_sleeper_rest_action_advances_clock_and_speaks_status() {
             )
         });
     assert!(completed.contains("of driving left"), "{completed}");
-    assert!(completed.contains("14-hour window"), "{completed}");
+    assert!(completed.contains("duty window"), "{completed}");
 }
 
 /// The long half of a split stops the duty window while it runs. A tester
@@ -714,7 +953,7 @@ fn test_long_sleeper_period_pauses_duty_window_and_says_so() {
         )),
         "{woke}"
     );
-    assert!(woke.contains("Sleeper split open"), "{woke}");
+    assert!(woke.contains("Split rest started"), "{woke}");
 }
 
 #[test]
@@ -778,6 +1017,27 @@ fn test_sleeping_shuts_down_a_running_engine() {
     assert!(harness.read_drive(|d| d.trip.truck.air_ready()));
     harness.press_key(Key::P, Some('p'));
     assert!(!harness.read_drive(|d| d.trip.truck.parking_brake));
+}
+
+#[test]
+fn a_fuel_only_stop_offers_no_lot_sleep_and_no_motel() {
+    let mut harness = a_drive("Cardlock");
+    let at_mi = here(&harness);
+    // A cardlock is pumps and nothing else: no lot to sleep in, no motel.
+    let mut cardlock = RoadStop::new("AFD Wonowon cardlock", at_mi, "fuel_station");
+    cardlock.actions = vec!["fuel".to_string()];
+    let rows = rest_rows(&mut harness, cardlock);
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("Refuel") || row.starts_with("Fuel")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("Sleep") || row.starts_with("Motel room")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -930,7 +1190,9 @@ fn test_full_parking_offers_drive_on_and_shoulder() {
     {
         let p = harness.app.ctx.profile.as_ref().expect("a career");
         assert_eq!(p.hos.driving_min, 0.0);
-        assert_eq!(p.fatigue, hos::FATIGUE_SHOULDER_FLOOR);
+        // Poor sleep: 5 points an hour off 95.
+        assert_eq!(p.fatigue, hos::rest_poor_sleep(95.0, hos::SLEEP_MIN));
+        assert_eq!(p.fatigue, 45.0);
         // A clean career parked clear of roadwork pays the base amount; the
         // helper is asked so a rebalance moves one number, not this test.
         let expected = enforcement::citation_fine(hos::SHOULDER_FINE, 0, construction, None);
@@ -1009,7 +1271,7 @@ fn test_emergency_shoulder_sleep_pause_menu_constraints() {
         .find(|line| line.contains("Emergency shoulder sleep:"))
         .unwrap_or_default();
     assert!(
-        said.contains("HOS reset if enforced"),
+        said.contains("hours of service reset if enforced"),
         "{:?}",
         spoken(&harness)
     );
@@ -1266,7 +1528,10 @@ fn test_hos_off_still_allows_fatigue_emergency_shoulder_sleep() {
     assert!(harness.state_is::<ShoulderSleepConfirmationState>());
     let said = last(&harness);
     assert!(said.contains("poor rest"), "{said}");
-    assert!(said.contains("HOS reset if enforced"), "{said}");
+    assert!(
+        said.contains("hours of service reset if enforced"),
+        "{said}"
+    );
 
     let minutes_before = harness.read_drive(|d| d.trip.game_minutes);
     harness.key(InputEvent::key(Key::Return)); // the focused Cancel row
@@ -1351,7 +1616,7 @@ fn test_serious_hos_inspection_orders_out_of_service_reset() {
         message: "Inspection station open.".into(),
         data: TripEventData {
             key: Some("scale:1".to_string()),
-            evidence: Some(vec!["HOS/ELD violation".to_string()]),
+            evidence: Some(vec!["hours-of-service violation".to_string()]),
             ..Default::default()
         },
     };
@@ -1449,7 +1714,7 @@ fn test_drive_limit_inspection_still_orders_ten_hours() {
         message: "Inspection station open.".into(),
         data: TripEventData {
             key: Some("scale:drive".to_string()),
-            evidence: Some(vec!["HOS/ELD violation".to_string()]),
+            evidence: Some(vec!["hours-of-service violation".to_string()]),
             ..Default::default()
         },
     };
@@ -1509,7 +1774,7 @@ fn test_the_truck_never_rolls_under_an_out_of_service_order() {
         message: "Inspection station open.".into(),
         data: TripEventData {
             key: Some("scale:served".to_string()),
-            evidence: Some(vec!["HOS/ELD violation".to_string()]),
+            evidence: Some(vec!["hours-of-service violation".to_string()]),
             ..Default::default()
         },
     };
@@ -1619,6 +1884,70 @@ fn test_players_own_parking_brake_press_arms_waiting() {
     harness.with_drive(|d, ctx| d.toggle_parking_brake(ctx)); // trying to leave always disarms
 
     assert!(!harness.read_drive(|d| d.trip.waiting));
+}
+
+/// A drive at Standard pacing with the duty window 31 minutes short of
+/// its limit, the truck `parked` with the driver's own brake or rolling.
+fn a_window_near_its_mark(name: &str, parked: bool) -> PlaytestHarness {
+    let mut harness = a_drive(name);
+    harness.app.ctx.settings.hos_mode = "realistic".to_string();
+    harness.app.ctx.settings.time_scale = 60.0;
+    let duty_limit = hos::limits("realistic").expect("realistic has limits").1;
+    harness.with_drive(|d, _| {
+        d.trip.time_scale = 60.0;
+        d.truck_mut().velocity_mps = if parked { 0.0 } else { 25.0 };
+        d.truck_mut().parking_brake = false;
+    });
+    if parked {
+        harness.with_drive(|d, ctx| d.toggle_parking_brake(ctx));
+        assert!(harness.read_drive(|d| d.trip.waiting));
+    }
+    {
+        let p = harness.app.ctx.profile.as_mut().expect("a career");
+        p.hos.duty_min = duty_limit - 31.0;
+        p.hos.driving_min = 60.0;
+        p.hos.since_break_min = 0.0;
+        p.hos.warned.clear();
+    }
+    harness
+}
+
+#[test]
+fn test_an_hours_notice_in_a_parked_wait_drops_the_clock_to_normal_speed() {
+    // Owner ruling, 2026-11-26: the double-pace wait could spend a limit
+    // before the driver looked up, so the notice ends the fast wait.
+    let mut harness = a_window_near_its_mark("Parked Notice", true);
+    harness.clear_speech();
+    hours_frame(&mut harness, 2.0);
+    let calls = harness.app.event_calls();
+    let notice = calls
+        .iter()
+        .find(|(text, _)| text.starts_with("Hours of service: 30 minutes"))
+        .unwrap_or_else(|| panic!("the countdown was never spoken: {calls:?}"));
+    assert!(
+        notice.0.ends_with(" The clock is back to normal speed."),
+        "{}",
+        notice.0
+    );
+    harness.with_drive(|d, _| {
+        assert!(!d.trip.waiting);
+        assert!(d.trip.truck.parking_brake, "the brake stays set");
+        // Ordinary parked pace: never past the configured pacing.
+        assert!(d.trip.effective_time_scale() <= d.trip.time_scale);
+    });
+
+    drop(harness);
+
+    // Rolling, the same notice has nothing to add.
+    let mut harness = a_window_near_its_mark("Rolling Notice", false);
+    harness.clear_speech();
+    hours_frame(&mut harness, 2.0);
+    let calls = harness.app.event_calls();
+    let notice = calls
+        .iter()
+        .find(|(text, _)| text.starts_with("Hours of service: 30 minutes"))
+        .unwrap_or_else(|| panic!("the countdown was never spoken: {calls:?}"));
+    assert!(!notice.0.contains("normal speed"), "{}", notice.0);
 }
 
 // `test_pre_1_5_snapshot_resumes_with_fresh_clock` runs in

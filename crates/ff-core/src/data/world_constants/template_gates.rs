@@ -218,6 +218,7 @@ pub const TEMPLATE_INTERMODAL_RAMP_DENYLIST_CITY_KEYS: &[&str] = &[
     "kearney_ne_us",
     "keene_nh_us",
     "kellogg_id_us",
+    "kenai_ak_us",
     "killeen_tx_us",
     "kirksville_mo_us",
     "klamath_falls_or_us",
@@ -330,6 +331,7 @@ pub const TEMPLATE_INTERMODAL_RAMP_DENYLIST_CITY_KEYS: &[&str] = &[
     "twin_falls_id_us",
     "ukiah_ca_us",
     "utica_ny_us",
+    "valdez_ak_us",
     "vernon_tx_us",
     "vincennes_in_us",
     "vineland_nj_us",
@@ -381,6 +383,126 @@ pub struct TemplateCityGate {
 /// from or go to -- it just stops claiming to hold a warehouse, a cross-dock
 /// and a grocery distribution centre as well.
 pub const STAND_IN_MARKET_FACILITY_TYPE: &str = "company_yard";
+
+/// Markets whose freight is curated complete: every real freight site in the
+/// city is authored by hand, so no template facility is stamped there. A
+/// generic grain elevator, intermodal ramp or warehouse in one of these towns
+/// would be a business the map cannot back (Fairbanks job-board pins; the
+/// Kenai, Seward and Valdez freight endpoints). A Canadian town opened to
+/// loads across the border is listed too: it carries only the real sites a
+/// corridor thread authored for it, never a stamped warehouse (brief 7,
+/// 2026-11-22; Surrey is curated for the port, not complete).
+pub const CURATED_COMPLETE_MARKET_CITY_KEYS: &[&str] = &[
+    // Anchorage and Deadhorse carry the real Port of Alaska, carrier and
+    // receiver sites read for them (Alaska freight brief, 2026-11-25), and
+    // no stamped warehouse beside them.
+    "anchorage_ak_us",
+    "deadhorse_ak_us",
+    "fairbanks_ak_us",
+    "fort_knox_ak_us",
+    // Haines carries its fuel stop and the Haines Packing plant (brief B,
+    // 2026-11-30), no stamped yard.
+    "haines_ak_us",
+    "kenai_ak_us",
+    "nikiski_ak_us",
+    "north_pole_ak_us",
+    "port_mackenzie_ak_us",
+    "seward_ak_us",
+    "skagway_ak_us",
+    "valdez_ak_us",
+    // Juneau and Ketchikan carry their fuel stop, stores and seafood plants
+    // (Brief D, 2026-12-03), and Ketchikan its lumber yard; no stamped site.
+    "juneau_ak_us",
+    "ketchikan_ak_us",
+    "surrey_bc_ca",
+    "prince_george_bc_ca",
+    "dawson_creek_bc_ca",
+    "fort_st_john_bc_ca",
+    "fort_nelson_bc_ca",
+    "watson_lake_yt_ca",
+    "whitehorse_yt_ca",
+    "thompson_mb_ca",
+    "baie_comeau_qc_ca",
+    "sept_iles_qc_ca",
+    // The north, west half (corridor 5, 2026-11-22): towns with named sites.
+    "fort_mcmurray_ab_ca",
+    "peace_river_ab_ca",
+    "high_level_ab_ca",
+    "hay_river_nt_ca",
+    "yellowknife_nt_ca",
+    "smithers_bc_ca",
+    "terrace_bc_ca",
+    "kitimat_bc_ca",
+    "prince_rupert_bc_ca",
+    "dawson_city_yt_ca",
+    // South Jersey (missing roads brief 1, 2026-11-22): each carries only the
+    // sites authored for it, the Chambers Works and two distribution centres
+    // at Carneys Point and the Cape May fishing docks.
+    "carneys_point_nj_us",
+    "cape_may_nj_us",
+    // Florida and Georgia (missing roads, 2026-11-22): the port's cargo,
+    // fuel, cement and salt terminals, and Gainesville's tractor plant,
+    // poultry plant and freezer warehouse. Sebring and Crystal River keep
+    // the template market.
+    "port_canaveral_fl_us",
+    "gainesville_ga_us",
+    // Great Lakes (missing roads, 2026-11-22): the Joliet intermodal yards,
+    // the Alpena cement plant, Pinney Dock at Ashtabula and Sandusky's
+    // plants, each surveyed.
+    "joliet_il_us",
+    "alpena_mi_us",
+    "ashtabula_oh_us",
+    "sandusky_oh_us",
+    // Northeast (missing roads, 2026-11-23): each new town keeps the plants,
+    // warehouses and stores read from the map for it. Ithaca and Lexington
+    // Park show only stores on the map, so freight is delivered there and
+    // none starts there.
+    "newburgh_ny_us",
+    "lancaster_pa_us",
+    "reading_pa_us",
+    "gloucester_ma_us",
+    "dubois_pa_us",
+    "elmira_ny_us",
+    "hanover_pa_us",
+    "johnstown_pa_us",
+    "pittsfield_ma_us",
+    "riverhead_ny_us",
+    "cranberry_township_pa_us",
+    "ithaca_ny_us",
+    "lexington_park_md_us",
+    // South Central (missing roads, 2026-11-23): Sikeston keeps the
+    // warehouse, plant and store read from the map for it.
+    "sikeston_mo_us",
+    // Alabama, Mississippi and South Carolina (missing roads, 2026-11-23):
+    // the Pascagoula refinery, shipyard and fish plant, and Beaufort's
+    // stores and its Commerce Park distribution centre, each surveyed.
+    "pascagoula_ms_us",
+    "beaufort_sc_us",
+    // Texas and Louisiana (missing roads brief 3, 2026-11-23): the Denton
+    // truck plant and mall, the Galveston, Freeport, Point Comfort, Port
+    // Fourchon and Venice port sites, each with a store that takes dry freight.
+    "denton_tx_us",
+    "galveston_tx_us",
+    "freeport_tx_us",
+    "point_comfort_tx_us",
+    "port_fourchon_la_us",
+    "venice_la_us",
+    // Appalachia and Mid-South (missing roads, 2026-11-23): each new town
+    // keeps the port, plants and stores read from the map for it.
+    "morehead_city_nc_us",
+    "pinehurst_nc_us",
+    "reedville_va_us",
+    // Mountain and Northwest (missing roads, 2026-11-23): the Port of Grays
+    // Harbor's Terminal 4 and AGP's export terminal, the Sierra Pacific
+    // sawmill, a shopping centre and a Westport cold store, each surveyed.
+    "aberdeen_wa_us",
+];
+
+/// Whether this city keeps only its authored freight locations. See
+/// [`CURATED_COMPLETE_MARKET_CITY_KEYS`].
+pub fn is_curated_complete_market(city_key: &str) -> bool {
+    CURATED_COMPLETE_MARKET_CITY_KEYS.contains(&city_key)
+}
 
 /// Whether this city's freight market is a stand-in: nothing behind any of
 /// its facilities was surveyed. See [`STAND_IN_MARKET_CITY_KEYS`].

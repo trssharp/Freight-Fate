@@ -2,6 +2,7 @@
 //! choice, and delete (the `CloudSlotState` half of
 //! `freight_fate/states/cloud_save_states.py`, split out for length).
 
+use crate::states::base::default_go_back;
 use std::path::PathBuf;
 
 use ff_core::models::profile::{find_save_path, is_pre_1_9_save, LoadError, Profile};
@@ -9,13 +10,13 @@ use serde_json::{Map, Value};
 
 use crate::app::{GameContext, SharedState};
 use crate::cloud_saves::{
-    self, eviction_status, rejection_status, save_slot_name, DownloadError, RestoreError,
-    RestoreHooks, AUTH_HELP,
+    self, cloud_slot_name, eviction_status, local_name_for_slot, rejection_status, DownloadError,
+    RestoreError, RestoreHooks, AUTH_HELP, STALE_BACKUP_STATUS,
 };
 use crate::impl_state_for_menu;
 use crate::states::base::{Label, Menu, MenuCore, MenuItem};
 use crate::states::city::BACKUP_RESULT_WAIT_S;
-use crate::states::online_states::{load_identity, menu_default_go_back, run_worker, Mailbox};
+use crate::states::online_states::{load_identity, run_worker, Mailbox};
 
 use super::{
     backed_up_text, created_at_ms, install_restored_profile, is_legacy_snapshot, local_summary_for,
@@ -173,7 +174,7 @@ impl CloudSlotState {
         if let Some(summary) = summary {
             bits.push(format!("The cloud copy is {summary}."));
         }
-        bits.push("The choices below pick which copy to keep.".to_string());
+        bits.push("Choose which copy to keep.".to_string());
         bits.join(" ")
     }
 
@@ -257,8 +258,20 @@ impl CloudSlotState {
                 // version); restore_to_disk checked the downloaded profile
                 // itself and refused before touching disk.
                 Err(RestoreError::LegacyCareer(_)) => outcome.post("legacy_refused".to_string()),
+                Err(RestoreError::NewerCareer { line, .. }) => {
+                    outcome.post(format!("newer_refused:{line}"))
+                }
                 Err(_) => outcome.post("restore_failed".to_string()),
                 Ok(path) => {
+                    if let Some(revision) = payload.get("revision").and_then(Value::as_i64) {
+                        let (_, hash) = cloud_saves::cloud_content(&payload["profile"]);
+                        service.sync_state().record_synced_for_driver(
+                            &save_name,
+                            revision,
+                            &hash,
+                            &identity.driver_id,
+                        );
+                    }
                     restored_slot.post(path);
                     outcome.post("restored".to_string());
                 }
@@ -321,7 +334,7 @@ impl CloudSlotState {
     }
 
     fn has_local_save(&self) -> bool {
-        find_save_path(&self.save_name).is_some()
+        find_save_path(local_name_for_slot(&self.save_name)).is_some()
     }
 
     /// This computer's copy in the same shape the cloud copy is described.
@@ -369,12 +382,18 @@ impl CloudSlotState {
             Self::say_busy(ctx);
             return;
         }
-        let loaded = match find_save_path(&self.save_name) {
+        let loaded = match find_save_path(local_name_for_slot(&self.save_name)) {
             None => Err(None),
             Some(path) => Profile::load(&path).map_err(Some),
         };
         let profile_dict = match loaded {
             Ok(profile) => Value::Object(profile.to_dict()),
+            Err(Some(LoadError::NewerCareer(err))) => {
+                ctx.say(&crate::states::save_notice::newer_career_notice(
+                    &err.name, &err.line,
+                ));
+                return;
+            }
             Err(Some(LoadError::LegacyCareer(_))) => {
                 ctx.say(
                     "This computer's save is from an earlier version of Freight Fate and \
@@ -438,12 +457,18 @@ impl CloudSlotState {
             ctx.say(&service.status());
             return;
         }
-        let loaded = match find_save_path(&self.save_name) {
+        let loaded = match find_save_path(local_name_for_slot(&self.save_name)) {
             None => Err(None),
             Some(path) => Profile::load(&path).map_err(Some),
         };
         let profile = match loaded {
             Ok(profile) => profile,
+            Err(Some(LoadError::NewerCareer(err))) => {
+                ctx.say(&crate::states::save_notice::newer_career_notice(
+                    &err.name, &err.line,
+                ));
+                return;
+            }
             Err(Some(LoadError::LegacyCareer(_))) => {
                 ctx.say(
                     "This computer's save is from an earlier version of Freight Fate and \
@@ -462,7 +487,7 @@ impl CloudSlotState {
             return;
         };
         self.busy = true;
-        self.backup_watch = Some((save_slot_name(&profile.name), token, BACKUP_RESULT_WAIT_S));
+        self.backup_watch = Some((cloud_slot_name(&profile.name), token, BACKUP_RESULT_WAIT_S));
         self.status = "Backing up this career.".to_string();
         self.refresh(ctx, true);
         ctx.say("Backing up this career.");
@@ -496,12 +521,16 @@ impl CloudSlotState {
                     "Already backed up. The cloud copy matches this computer's save.".to_string();
                 ctx.say("Already backed up. The cloud copy matches this computer's save.");
             }
+            "stale" => {
+                self.status = STALE_BACKUP_STATUS.to_string();
+                ctx.say(STALE_BACKUP_STATUS);
+            }
             "conflict" => {
                 self.status =
                     "The cloud copy changed on another computer. Nothing was changed.".to_string();
                 ctx.say(
                     "The cloud copy changed on another computer, so nothing was \
-                     changed. Choose which copy to keep from the rows below.",
+                     changed. Choose which copy to keep.",
                 );
             }
             "auth" => {
@@ -532,13 +561,16 @@ impl CloudSlotState {
         let Some(profile) = &ctx.profile else {
             return;
         };
-        if save_slot_name(&profile.name) != self.save_name {
+        if cloud_slot_name(&profile.name) != cloud_slot_name(local_name_for_slot(&self.save_name)) {
             return;
         }
         ctx.profile = Profile::load(&profile.path()).ok();
     }
 
     fn speak_outcome(&mut self, ctx: &mut GameContext, outcome: &str) {
+        if outcome == "restored" {
+            ctx.cloud_saves_service().restore_succeeded(&self.save_name);
+        }
         match outcome {
             "restored" if !self.replaces_local => {
                 self.status = "Backup restored and verified.".to_string();
@@ -656,16 +688,16 @@ impl CloudSlotState {
                 );
             }
             "unverified" => {
-                self.status = "Backup is not server-verified. Local save unchanged.".to_string();
+                self.status =
+                    "orinks.net has not confirmed this backup. Local save unchanged.".to_string();
                 ctx.say(
-                    "This backup is not server-verified. It was not restored, and your local career is unchanged.",
+                    "orinks.net has not confirmed this backup. It was not restored, and your local career is unchanged.",
                 );
             }
             "integrity_failed" => {
-                self.status =
-                    "Backup failed its integrity check. Local save unchanged.".to_string();
+                self.status = "This backup is damaged. Local save unchanged.".to_string();
                 ctx.say(
-                    "This backup failed its integrity check. It was not restored, and your local career is unchanged.",
+                    "This backup is damaged. It was not restored, and your local career is unchanged.",
                 );
             }
             "update_required" => {
@@ -680,6 +712,14 @@ impl CloudSlotState {
                     "Backup is from an earlier version. Nothing was restored.".to_string();
                 ctx.say(&format!(
                     "{LEGACY_BACKUP_NOTICE} Your local save was not touched."
+                ));
+            }
+            tag if tag.starts_with("newer_refused:") => {
+                let line = tag.trim_start_matches("newer_refused:");
+                self.status = "Backup needs a newer version. Nothing was restored.".to_string();
+                ctx.say(&format!(
+                    "This career was made in Freight Fate {line}. This version cannot restore it. \
+                     Your local save and the cloud backup are untouched."
                 ));
             }
             "auth_failed" => {
@@ -787,8 +827,8 @@ impl Menu for CloudSlotState {
                             s.start_backup_now(ctx)
                         })
                         .help(
-                            "Sends this computer's save to your orinks.net account now and \
-                             says the result. Nothing on this computer changes.",
+                            "Sends this computer's save to your orinks.net account now. \
+                             Nothing on this computer changes.",
                         ),
                     );
                 }
@@ -905,8 +945,46 @@ impl Menu for CloudSlotState {
             ctx.say("Cloud backup is still working. Stay here for the result.");
             return;
         }
-        menu_default_go_back(self, ctx);
+        default_go_back(self, ctx);
     }
 }
 
 impl_state_for_menu!(CloudSlotState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::testing::TestApp;
+
+    #[test]
+    fn either_release_slot_reloads_the_active_local_career() {
+        for key in ["Road Star".to_string(), cloud_slot_name("Road Star")] {
+            let mut app = TestApp::new();
+            let mut profile = Profile::named("Road Star");
+            profile.set_money(5000.0);
+            profile.save().unwrap();
+            app.ctx.profile = Some(profile.clone());
+            profile.set_money(77000.0);
+            profile.save().unwrap();
+            let mut slot = CloudSlotState::new(&mut app.ctx, &key, vec![], None, None);
+
+            slot.reload_active_profile(&mut app.ctx);
+
+            assert_eq!(app.ctx.profile.as_ref().unwrap().name, "Road Star");
+            assert_eq!(app.ctx.profile.as_ref().unwrap().money(), 77000.0);
+        }
+    }
+
+    #[test]
+    fn a_different_slot_does_not_replace_the_active_career() {
+        let mut app = TestApp::new();
+        app.ctx.profile = Some(Profile::named("Someone Else"));
+        let key = cloud_slot_name("Road Star");
+        let mut slot = CloudSlotState::new(&mut app.ctx, &key, vec![], None, None);
+        slot.reload_active_profile(&mut app.ctx);
+        assert_eq!(app.ctx.profile.as_ref().unwrap().name, "Someone Else");
+        app.ctx.profile = None;
+        slot.reload_active_profile(&mut app.ctx);
+        assert!(app.ctx.profile.is_none());
+    }
+}

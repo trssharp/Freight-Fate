@@ -3,12 +3,15 @@
 //! plus the per-tick checks that walk those schedules (the placement half of
 //! `trip.py`).
 
+use crate::data::billboard_law::{board_law, jurisdiction, BoardLaw};
 use crate::data::billboards::{corridor_signs, random_billboard, regional_genre_signs, SignAnchor};
 use crate::data::curves::{bend_bank, route_curves, superelevation_at, RouteCurve};
 use crate::data::national_network::city_key_state_country;
+use crate::data::place_article::with_article;
 use crate::data::world_models::{Leg, RouteCheckpoint};
 use crate::pyfmt::{fmt_f, py_str_float};
 use crate::pyrandom::PyRandom;
+use crate::sim::enforcement_observe::OBSERVE_LEEWAY_MPH;
 use crate::sim::road_event_pacing::CHATTER_GAP_REAL_S;
 use crate::sim::trip_models::*;
 use crate::sim::trip_route_helpers::{
@@ -18,7 +21,7 @@ use crate::speech_text::SpokenMessage;
 use crate::units::spoken_distance;
 
 use super::{
-    cue_direction, Trip, EXIT_APPROACH_DECOMPRESS_SLACK, LIMIT_SCAN_STRIDE_MI,
+    cue_direction, Trip, EXIT_APPROACH_DECOMPRESS_SLACK, EXIT_FINAL_REAL_MI, LIMIT_SCAN_STRIDE_MI,
     PACENOTE_BRAKE_MPH_PER_S, PACENOTE_GENTLE_MARGIN_MPH, PACENOTE_LEAD_FLOOR_S,
     PACENOTE_LINK_GAP_MI, PACENOTE_MARGIN_MPH, PACENOTE_MAX_LEAD_MI, PACENOTE_MIN_LEAD_MI,
     PACENOTE_REACTION_S,
@@ -259,7 +262,10 @@ impl Trip {
                         on_it_tail(&self.distance_text(segment_miles))
                     ),
                 ));
-            } else if segment_miles >= 40.0 {
+            }
+            let maneuver = i > 0 && self.route.legs[i - 1].highway != leg.highway;
+            let long = segment_miles >= 40.0;
+            if i > 0 && long && !maneuver {
                 cues.push(NavigationCue::new(
                     &format!("continue:{i}"),
                     "continue",
@@ -272,13 +278,24 @@ impl Trip {
                     "",
                 ));
             }
-            if i > 0 && self.route.legs[i - 1].highway != leg.highway {
+            if maneuver {
+                // One call ahead and one at the split; the split's call
+                // carries the miles, so no Continue on line repeats the
+                // destination a second later (owner drive, 2026-11-05).
+                let near = if long {
+                    format!(
+                        "Keep right for {shield}. {} toward {toward}.",
+                        self.distance_text(segment_miles)
+                    )
+                } else {
+                    format!("Keep right for {shield} toward {toward}.")
+                };
                 cues.push(NavigationCue::new(
                     &format!("maneuver:{i}"),
                     "maneuver",
                     start,
-                    &format!("keep right for {shield} toward {toward}"),
-                    &format!("Keep right for {shield} toward {toward}."),
+                    &format!("keep right for {shield}"),
+                    &near,
                 ));
             }
             for crossing in leg.state_crossings() {
@@ -288,13 +305,33 @@ impl Trip {
                 } else {
                     (&crossing.from_state, &crossing.state)
                 };
-                let place = &crossing.place;
+                // A line with no cited place gets the short call; it plays
+                // over the crossing sound.
+                let place = crossing.place.trim();
+                let (label, spoken) = if place.is_empty() {
+                    // Worded as the time-zone line's first sentence, so it
+                    // shares that translation.
+                    let name = with_article(into_state);
+                    (
+                        format!("crossing from {from_state} into {into_state}"),
+                        format!("Crossing into {name}."),
+                    )
+                } else {
+                    // `name`, not `into_state`: the catalog translates this
+                    // hole, so "the Northwest Territories" reads in each
+                    // language's own grammar.
+                    let name = with_article(into_state);
+                    (
+                        format!("crossing from {from_state} into {into_state} near {place}"),
+                        format!("Crossing into {name} near {place}."),
+                    )
+                };
                 cues.push(NavigationCue::new(
                     &format!("state:{i}:{}:{into_state}", py_str_float(crossing.at_mi)),
                     "state_crossing",
                     start + offset,
-                    &format!("crossing from {from_state} into {into_state} near {place}"),
-                    &format!("Crossing into {into_state} near {place}."),
+                    &label,
+                    &spoken,
                 ));
             }
             for checkpoint in leg.checkpoints() {
@@ -335,7 +372,11 @@ impl Trip {
                 // (agent playtest, 2026-09-02). Who pays is the career's
                 // standing arrangement, not news at every booth, and an
                 // entry with no amount yet says nothing past its name.
-                let toll_text = if toll.amount > 0.0 {
+                let toll_text = if let Some(cad) = toll.canadian_amount() {
+                    // A Canadian booth says the Canadian price (Orinks,
+                    // 2026-11-22); the settlement still carries US dollars.
+                    format!(" Toll {} Canadian dollars.", fmt_f(cad, 0))
+                } else if toll.amount > 0.0 {
                     let amount = fmt_f(toll.amount, 0);
                     if toll.estimated {
                         format!(" Toll about {amount} dollars.")
@@ -349,28 +390,17 @@ impl Trip {
                     &format!("toll:{i}:{}:{}", py_str_float(toll.at_mi), toll.name),
                     "toll",
                     start + offset,
-                    &format!("toll road ahead: {}", toll.road),
-                    &format!(
-                        "{} toll point ahead, {}.{toll_text}",
-                        toll.method_label(),
-                        toll.name
+                    &toll.road,
+                    &crate::speech_text::toll_point_notice(
+                        &toll.method_label(),
+                        &toll.name,
+                        &toll_text,
                     ),
                 ));
             }
-            for restriction in leg.restrictions() {
-                let offset = stop_offset_for_direction(restriction.at_mi, leg.miles, forward);
-                cues.push(NavigationCue::new(
-                    &format!(
-                        "restriction:{i}:{}:{}",
-                        py_str_float(restriction.at_mi),
-                        restriction.kind
-                    ),
-                    "restriction",
-                    start + offset,
-                    &restriction.spoken_ahead(),
-                    &restriction.spoken_near(),
-                ));
-            }
+            // `leg.restrictions()` (low bridges, weight limits) makes no
+            // cue: routing already avoids anything a legal truck cannot pass,
+            // so a call about one told the driver nothing (owner, 2026-11-22).
             for ix in leg.interchanges() {
                 // Destinations the leg's other exits sign too are the
                 // mainline's own promise, not this exit's: on I-35 south the
@@ -397,14 +427,14 @@ impl Trip {
                 }
                 let offset = stop_offset_for_direction(stop.at_mi, leg.miles, forward);
                 // Whole phrases, so a catalog has the exit with its words
-                // ("travel center ahead at exit 50B"); the exit is words to
+                // ("travel center off exit 50B"); the exit is words to
                 // translate ("exit 50B"), not a name.
                 let interchange = stop_exit_label(leg, stop, 2.0);
                 let label = stop.label();
                 let text = if interchange.is_empty() {
-                    format!("{label} ahead")
+                    label.to_string()
                 } else {
-                    format!("{label} ahead at {interchange}")
+                    format!("{label} off {interchange}")
                 };
                 cues.push(NavigationCue::new(
                     &format!("rest_stop:{i}:{}:{}", py_str_float(stop.at_mi), stop.name),
@@ -473,7 +503,38 @@ impl Trip {
         })
     }
 
-    fn country_for_state(&self, state: &str) -> Option<&str> {
+    /// The two-letter country the truck is in at a trip milepost, for the
+    /// Automatic units. Empty where the map cannot say, which keeps the
+    /// country the truck was last placed in.
+    pub fn country_at(&self, at: f64) -> String {
+        let name = self.state_at(Some(at));
+        let code = self.state_code_at(at).unwrap_or_default();
+        self.world
+            .cities
+            .values()
+            .find(|city| {
+                (!name.is_empty() && city.state.eq_ignore_ascii_case(&name))
+                    || (!code.is_empty() && city.state_code.eq_ignore_ascii_case(&code))
+            })
+            .map(|city| city.country.to_ascii_uppercase())
+            .unwrap_or_default()
+    }
+
+    /// The two-letter country of a state or province by name or code, as
+    /// the crossing calls name them; empty when no city on the map is there.
+    pub fn country_of_state(&self, state: &str) -> String {
+        self.world
+            .cities
+            .values()
+            .find(|city| {
+                city.state.eq_ignore_ascii_case(state)
+                    || city.state_code.eq_ignore_ascii_case(state)
+            })
+            .map(|city| city.country.to_ascii_uppercase())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn country_for_state(&self, state: &str) -> Option<&str> {
         self.world
             .cities
             .values()
@@ -505,8 +566,13 @@ impl Trip {
                 let offset = stop_offset_for_direction(landmark.at_mi, leg.miles, forward);
                 let at_mi = start + offset;
                 if landmark.category == "billboard_sign"
-                    && self.commercial_billboards_banned_at(at_mi)
+                    && !self.board_law_at(at_mi).allows_placed()
                 {
+                    continue;
+                }
+                // A river's name comes with its water (`Trip::check_rivers`),
+                // never thinned like scenery.
+                if landmark.category == "river" {
                     continue;
                 }
                 let mut callout = RoadsideCallout::new(
@@ -525,6 +591,7 @@ impl Trip {
                         format!("{}.", landmark.spoken)
                     },
                 );
+                callout.place = landmark.name.clone();
                 if landmark.category == "village" {
                     if landmark.off_mi > VILLAGE_PASS_OFF_MI {
                         continue;
@@ -538,10 +605,41 @@ impl Trip {
                 callouts.push(callout);
             }
         }
-        // Town names are placed first and scenery fills the gaps around them.
-        let mut spaced = Self::thin_villages(villages);
+        Self::space_landmarks(Self::thin_villages(villages), callouts)
+    }
+
+    /// Town names are placed first and scenery fills the gaps around them. A
+    /// landmark line that names a kept town at the town's own milepost
+    /// ("Passing Bethune Memorial House, in Gravenhurst.") is the town's line:
+    /// it takes the town's slot instead of being spaced away behind it. Where
+    /// the town explains a speed limit change it stays a town name, saying
+    /// the landmark's words, so the limit keeps its explanation; elsewhere it
+    /// is heard as the landmark it is, under the roadside switches, since a
+    /// town name that explains nothing is heard only at the loudest place
+    /// tier.
+    pub fn space_landmarks(
+        mut spaced: Vec<RoadsideCallout>,
+        mut callouts: Vec<RoadsideCallout>,
+    ) -> Vec<RoadsideCallout> {
         callouts.sort_by(|a, b| a.at_mi.partial_cmp(&b.at_mi).expect("finite mileposts"));
         for callout in callouts {
+            let town = (callout.category == "highway_marker" && !callout.place.is_empty())
+                .then(|| {
+                    spaced.iter().position(|kept| {
+                        kept.category == "village"
+                            && kept.place == callout.place
+                            && (kept.at_mi - callout.at_mi).abs() < TOWN_LINE_SAME_MILE_MI
+                    })
+                })
+                .flatten();
+            if let Some(town) = town {
+                if spaced[town].explains_limit {
+                    spaced[town].spoken = callout.spoken;
+                } else {
+                    spaced[town] = callout;
+                }
+                continue;
+            }
             if callout.category != "billboard_sign"
                 && spaced
                     .iter()
@@ -621,10 +719,11 @@ impl Trip {
         let mut used: Vec<&'static str> = Vec::new();
         let mut at = BILLBOARD_LEAD_IN_MI + rng.uniform(0.0, BILLBOARD_MIN_GAP_MI);
         while at < self.total_miles() - 5.0 {
-            // Scenic America / FHWA: ME, VT, AK, and HI opted out of commercial
-            // billboards entirely. Keep the mile cadence but place nothing there
-            // so I-95 Maine cannot carry a joke board.
-            if self.commercial_billboards_banned_at(at) {
+            // Keep the mile cadence but place nothing where the sign law
+            // stands no everyday board (Maine, Alberta, the Yukon's
+            // attractions-only rule, a park), so I-95 Maine cannot carry a
+            // joke board.
+            if !self.board_law_at(at).allows_pool() {
                 at += rng.uniform(BILLBOARD_MIN_GAP_MI, BILLBOARD_MAX_GAP_MI);
                 continue;
             }
@@ -698,16 +797,11 @@ impl Trip {
         }
     }
 
-    /// Maine, Vermont, Alaska, and Hawaii ban commercial billboards (Scenic
-    /// America / FHWA). Scenic-byway spans are stored in each leg's own
-    /// direction and are mirrored for reverse travel.
-    fn commercial_billboards_banned_at(&self, at: f64) -> bool {
-        if matches!(
-            self.state_code_at(at).as_deref(),
-            Some("ME") | Some("VT") | Some("AK") | Some("HI")
-        ) {
-            return true;
-        }
+    /// What the sign law lets stand at a trip milepost: the state's or
+    /// province's answer (`data/billboard_law.rs`), or nothing inside a
+    /// park or scenic-byway span on the leg. Spans are stored in each leg's
+    /// own direction and are mirrored for reverse travel.
+    pub fn board_law_at(&self, at: f64) -> BoardLaw {
         let (leg_index, leg_start) = self.leg_at_mile(at);
         let leg = &self.route.legs[leg_index];
         let local_mi = at - leg_start;
@@ -716,9 +810,21 @@ impl Trip {
         } else {
             leg.miles - local_mi
         };
-        leg.billboard_bans()
+        if leg
+            .billboard_bans()
             .iter()
             .any(|ban| ban.from_mi <= local_mi && local_mi < ban.to_mi)
+        {
+            return BoardLaw::Banned;
+        }
+        // The bake's own name first ("Yukon"), so a leg that weaves across
+        // a line answers for the side it is on; the code fallback otherwise.
+        let name = self.state_at(Some(at));
+        if !name.is_empty() && jurisdiction(&name).is_some() {
+            return board_law(&name);
+        }
+        self.state_code_at(at)
+            .map_or(BoardLaw::Open, |code| board_law(&code))
     }
 
     /// The two-letter state code at a trip milepost, or None where the bake is
@@ -752,6 +858,20 @@ impl Trip {
     }
 
     // -- curves ---------------------------------------------------------------------
+
+    /// Each leg's town stretches, from its profile and its bends (connector
+    /// arcs included: they are what marks the town streets).
+    pub fn place_town_ends(&self) -> Vec<crate::sim::town_limits::TownEnds> {
+        self.route
+            .legs
+            .iter()
+            .map(|leg| {
+                let curves =
+                    crate::data::curves::leg_curves(&format!("{}:{}", leg.a, leg.b), false);
+                crate::sim::town_limits::town_ends(leg, &curves)
+            })
+            .collect()
+    }
 
     /// Every baked curve on the route in trip-mile coordinates. Connector
     /// ramps stay in the list for curve physics but are filtered from the
@@ -851,6 +971,17 @@ impl Trip {
         ((advisory + margin).min(costs), advisory.min(costs))
     }
 
+    /// The speed the truck will carry into a bend `ahead_mi` up the road
+    /// ([`crate::sim::bend_approach::bend_approach_speed_mph`] on the truck as it is now).
+    pub fn approach_speed_mph(&self, ahead_mi: f64) -> f64 {
+        crate::sim::bend_approach::bend_approach_speed_mph(
+            self.truck.speed_mph(),
+            self.truck.net_accel_mph_per_s(),
+            ahead_mi,
+            self.speed_control_target_mph,
+        )
+    }
+
     /// The next curve ahead that deserves a spoken approach warning and has
     /// not had it.
     ///
@@ -861,7 +992,6 @@ impl Trip {
     /// called bends ahead of it masked it until the truck was in it (bend
     /// sweep, 2026-09-24).
     pub fn next_curve_approach(&self) -> Option<RouteCurve> {
-        let speed = self.truck.speed_mph();
         for cr in &self.curves {
             let ahead = cr.start_mi - self.position_mi;
             if ahead <= 0.0 {
@@ -873,6 +1003,15 @@ impl Trip {
             if cr.connector || self.curve_called(cr) {
                 continue;
             }
+            // A sharp bend is judged on the speed the truck will bring to
+            // it; a gentler one on the speed now, so a truck pulling away
+            // from a stop is not held back for a sweep it may never reach
+            // the call speed for.
+            let speed = if matches!(cr.severity(), "sharp" | "hairpin") {
+                self.approach_speed_mph(ahead)
+            } else {
+                self.truck.speed_mph()
+            };
             let (call_above, target) = self.curve_call_mph(cr);
             if speed <= call_above {
                 continue;
@@ -927,11 +1066,36 @@ impl Trip {
         if speed <= ramp_mph {
             return false; // already slow enough for the gore: nothing to shed
         }
-        // Keep the whole assist window on the real clock, while retaining
-        // a longer physics-based shed for the exit's own advisory speed.
-        let window = EXIT_SPEED_ASSIST_START_MI
-            .max(approach_shed_mi(speed, ramp_mph) * EXIT_APPROACH_DECOMPRESS_SLACK);
-        ahead <= window
+        // The road the truck needs to reach the ramp's own speed, on the
+        // real clock, with slack.
+        let shed_mi = approach_shed_mi(speed, ramp_mph) * EXIT_APPROACH_DECOMPRESS_SLACK;
+        // Over what the gore accepts, the exit speed assist has mainline
+        // work to do, so its whole window stays real. At or under it there
+        // is nothing to shed before the gore, and only the last stretch, the
+        // half-mile call and the exit lane, needs real seconds. Holding the
+        // whole mile and a half real for that crawled a truck at 35 to a 30
+        // mph exit for two and a half minutes (owner's drive into
+        // Jamestown, 2026-11-04).
+        let floor_mi = if speed <= self.gore_accepts_mph(self.position_mi + ahead) {
+            EXIT_FINAL_REAL_MI
+        } else {
+            EXIT_SPEED_ASSIST_START_MI
+        };
+        ahead <= floor_mi.max(shed_mi)
+    }
+
+    /// The fastest a truck may reach an exit's gore: road speed there plus
+    /// the posts' leeway, never under the old flat ramp acceptance. Any
+    /// work zone covering the gore counts, active or not, so the answer
+    /// can only err low.
+    pub fn gore_accepts_mph(&self, gore_mi: f64) -> f64 {
+        let road = self
+            .zones
+            .iter()
+            .filter(|zone| zone.start_mi <= gore_mi && gore_mi <= zone.end_mi)
+            .map(|zone| zone.limit_mph)
+            .fold(self.corridor_limit_at(gore_mi), f64::min);
+        RAMP_MAX_MPH.max(road + OBSERVE_LEEWAY_MPH)
     }
 
     pub fn curve_pacenote_lead_mi(speed_mph: f64, advisory_mph: f64) -> f64 {
@@ -1072,11 +1236,10 @@ impl Trip {
                 announced.insert(callout.key.clone());
                 continue;
             }
-            // Flavor (billboards, rivers, the rest of the scenery) spends a
-            // sitting budget like CB_CALLS_PER_RUN: skip extras rather than
-            // let 20x multiply pokes. Villages and limit-explaining names
-            // are places -- once per milepost, no budget.
-            if !callout.is_place_callout() && !self.chatter_ready() {
+            // Skip optional scenery rather than let 20x multiply pokes.
+            // Town names, named crossings and placed signs are due at their
+            // mileposts even when the chatter budget is already spent.
+            if callout.waits_for_chatter_budget() && !self.chatter_ready() {
                 announced.insert(callout.key.clone());
                 continue;
             }

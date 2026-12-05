@@ -71,9 +71,12 @@
 pub(crate) mod test_profile;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_buy_in;
 
-use crate::models::business::OWNER_OPERATOR_BUY_IN;
-use crate::models::business_constants::{is_owner_operator, COMPANY_DRIVER};
+use crate::models::business::OLD_BUY_IN_PRICE;
+use crate::models::business_constants::is_owner_operator;
+use crate::models::business_stage::{BusinessEvent, BusinessStage};
 use crate::models::enforcement::{
     DrivingRecord, StandingProfile, LAST_CHANCE_CARRIER_KEY, LAST_CHANCE_CARRIER_NAME,
     REPUTATION_TERMINATION,
@@ -120,9 +123,9 @@ pub const RUNG_FINAL_SETTLEMENTS: f64 = 2.0;
 
 /// The writes the two endings, the hard cap and the cash payoff make on a
 /// Profile, on top of the reads in [`StandingProfile`].
-// TODO(lead): implement for models::profile::Profile. The three hooks at the
-// end stand in for Profile.active_truck_key(), models::trucks::TRUCK_CATALOG
-// and models::carrier_fleet::assigned_truck_key until those land.
+// Implemented for `Profile` in `profile/traits.rs`, where the three hooks at
+// the end call `Profile::active_truck_key`, `models::trucks` and
+// `models::carrier_fleet::assigned_truck_key`.
 pub trait SolvencyProfile: StandingProfile {
     fn set_money(&mut self, money: f64);
     fn set_fines_owed(&mut self, fines_owed: f64);
@@ -143,26 +146,27 @@ pub trait SolvencyProfile: StandingProfile {
     fn clear_dispatch_board_cache(&mut self);
     fn set_owned_trucks(&mut self, trucks: Vec<String>);
     fn set_owned_trailers(&mut self, trailers: Vec<String>);
-    fn set_business_status(&mut self, status: &str);
-    fn set_authority_readiness(&mut self, ready: bool);
+    /// Move along the ownership ladder (`Profile::apply_business_event`):
+    /// the one writer of the business status fields.
+    fn apply_business_event(&mut self, event: BusinessEvent) -> Option<BusinessStage>;
     /// `profile.weigh_station_transponder = on` (the owner-operator
     /// subscription; a company driver's is the fleet's).
     fn set_weigh_station_transponder(&mut self, on: bool);
     fn set_truck(&mut self, key: &str);
     /// `profile.owned_trucks`.
     fn owned_trucks(&self) -> Vec<String>;
+    /// `profile.buy_in_paid`: what the buy-in paid for the first owned
+    /// tractor, 0 when it predates 2.0 or there was none.
+    fn buy_in_paid(&self) -> f64;
     /// `profile.owned_trailers`.
     fn owned_trailers(&self) -> Vec<String>;
     /// `profile.active_truck_key()`: the tractor being driven right now.
-    // TODO(lead): wire to Profile.active_truck_key.
     fn active_truck_key(&self) -> String;
     /// `TRUCK_CATALOG[key].label`.
-    // TODO(lead): wire to models::trucks::TRUCK_CATALOG.
     fn truck_catalog_label(&self, key: &str) -> String;
     /// `carrier_fleet.assigned_truck_key(profile)` for the profile as it
     /// stands when called (after the repossession has made it a company
     /// driver again).
-    // TODO(lead): wire to models::carrier_fleet::assigned_truck_key.
     fn assigned_truck_key(&self) -> String;
 }
 
@@ -493,9 +497,8 @@ pub const KEPT_LINE: &str = "You keep your career level, your experience, your e
 /// `SolvencyProfile::let_go_near_phrase`) can take a driver on.
 pub fn no_seat_line(near: &str) -> String {
     format!(
-        "No carrier that hires near {near} can take you on right now, so you have \
-         no carrier. At the terminal, choose Apply to a carrier to take a seat when \
-         you are ready."
+        "No carrier that hires near {near} can take you on right now. At the \
+         terminal, choose Apply to a carrier when you are ready."
     )
 }
 
@@ -569,8 +572,7 @@ pub fn apply_repossession<P: SolvencyProfile + ?Sized>(profile: &mut P) -> Vec<S
     profile.driving_record_mut().repossessions += 1;
     profile.set_owned_trucks(Vec::new());
     profile.set_owned_trailers(Vec::new());
-    profile.set_business_status(COMPANY_DRIVER);
-    profile.set_authority_readiness(false);
+    profile.apply_business_event(BusinessEvent::Repossessed);
     profile.set_pay_advance(0.0);
     profile.set_pay_advance_used_for_load(false);
     // A driver whose reputation is already at the floor cannot be handed to a
@@ -579,9 +581,10 @@ pub fn apply_repossession<P: SolvencyProfile + ?Sized>(profile: &mut P) -> Vec<S
     // catches that case.
     // The fallback rule picks one from the driver's home city (plan section
     // 5). Nobody fired this driver, so no carrier is ruled out.
-    let mut near = String::new();
+    // Read before any move, for the no-seat line: a driver who reached this
+    // with no carrier at all heard "hires near  can take you on".
+    let near = profile.let_go_near_phrase();
     if profile.career_reputation() < REPUTATION_TERMINATION {
-        near = profile.let_go_near_phrase();
         profile.take_fallback_carrier("");
     }
     let hiring = profile.carrier_name().to_string();
@@ -590,12 +593,13 @@ pub fn apply_repossession<P: SolvencyProfile + ?Sized>(profile: &mut P) -> Vec<S
     profile.clear_dispatch_board_cache();
     let mut lines = vec![
         format!(
-            "You owed {} against a {label} that would bring about {} at sale, so the loan is no longer \
-             covered by the truck behind it, and the lender has taken it back.",
+            "You owed {} against a {label} that would sell for about {}. The truck no longer \
+             covers the loan, so the lender has taken it back.",
             money_text(settled),
             money_text(proceeds)
         ),
-        "The sale closes the loan. What you owed is settled and your cash is back to zero.".to_string(),
+        "The sale closes the loan. What you owed is settled and your cash is back to zero."
+            .to_string(),
         KEPT_LINE.to_string(),
     ];
     if hiring.is_empty() {
@@ -609,7 +613,7 @@ pub fn apply_repossession<P: SolvencyProfile + ?Sized>(profile: &mut P) -> Vec<S
         lines.push(format!(
             "You are a company driver again, on the payroll at {hiring} and in a \
              carrier tractor. The owner-operator path is still open to you, and \
-             the buy-in gates are the same ones you cleared to get here."
+             the buy-in requirements are the same ones you met to get here."
         ));
     }
     let record = profile.driving_record_mut();
@@ -623,19 +627,19 @@ pub fn apply_repossession<P: SolvencyProfile + ?Sized>(profile: &mut P) -> Vec<S
 /// What the carrier pays to take an owner-operator's equipment back when the
 /// driver chooses a company seat again.
 ///
-/// The tractor the buy-in bought goes back for the used-sale share of its
-/// catalog price, capped at the buy-in itself: the same figure both ways, so
-/// leaving is neither a sale nor a loss on a carrier tractor worth far more
-/// than the buy-in. Anything bought at the dealer since -- tractors and
-/// trailers alike -- goes at the used-sale share, the ratio the lender's sale
-/// already uses. Nothing here is a penalty; the difference between catalog
-/// and used is what the equipment was worth.
+/// Every tractor and trailer goes back at the used-sale share of its catalog
+/// price, the ratio the lender's sale already uses. Nothing here is a
+/// penalty; the difference between catalog and used is what the equipment
+/// was worth. The one exception is a first tractor from a buy-in before 2.0
+/// (no `buy_in_paid`): that buy-in handed over a carrier tractor for
+/// `OLD_BUY_IN_PRICE`, so it goes back for no more than that, and leaving is
+/// not a sale of a tractor worth far more than was paid.
 pub fn company_return_buy_back<P: SolvencyProfile + ?Sized>(profile: &P) -> f64 {
     let mut total = 0.0;
     for (i, key) in profile.owned_trucks().iter().enumerate() {
         let used = profile.truck_catalog_price(key) * REPOSSESSION_EQUITY_SHARE;
-        total += if i == 0 {
-            used.min(OWNER_OPERATOR_BUY_IN)
+        total += if i == 0 && profile.buy_in_paid() <= 0.0 {
+            used.min(OLD_BUY_IN_PRICE)
         } else {
             used
         };
@@ -662,8 +666,9 @@ pub fn apply_return_to_company_driving<P: SolvencyProfile + ?Sized>(
     profile.set_money(round_py_n(profile.money() + buy_back, 2));
     profile.set_owned_trucks(Vec::new());
     profile.set_owned_trailers(Vec::new());
-    profile.set_business_status(COMPANY_DRIVER);
-    profile.set_authority_readiness(false);
+    // Going back by choice is the same choice as "Stay a company driver":
+    // titles and goals follow the company ladder; the buy-in stays open.
+    profile.apply_business_event(BusinessEvent::ReturnToCompany);
     profile.set_weigh_station_transponder(false);
     let carrier = match profile.carrier_name() {
         "" => "your carrier".to_string(),
@@ -684,7 +689,7 @@ pub fn apply_return_to_company_driving<P: SolvencyProfile + ?Sized>(
             money_text(buy_back)
         ),
         "Settlements are driver wages and bonuses from here. The owner-operator buy-in \
-         stays open under Business status, and the gates are the ones you already cleared."
+         stays open under Business status, and the requirements are the ones you already met."
             .to_string(),
     ]
 }
@@ -723,7 +728,7 @@ pub fn debt_warning_line<P: StandingProfile + ?Sized>(profile: &P, terse: bool) 
     let owed = money_text(debt_owed(profile));
     if hard_capped(profile) {
         if terse {
-            return format!("Owed {owed}. Held there; a quarter of each settlement pays it down.");
+            return format!("Owed {owed}. Held there. A quarter of each settlement pays it down.");
         }
         return format!(
             "You owe {owed}. Your carrier holds it there and writes off anything \

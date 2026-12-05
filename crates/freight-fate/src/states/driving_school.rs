@@ -171,9 +171,9 @@ impl Instructor for RollingBasicsLesson {
         self.say(ctx, text);
     }
 
-    fn on_parking_brake_released(&mut self, ctx: &mut GameContext) {
+    fn on_parking_brake_released(&mut self, ctx: &mut GameContext) -> bool {
         if self.stage != 1 {
-            return;
+            return false;
         }
         if ctx.settings.automatic_transmission {
             self.advance(2);
@@ -189,6 +189,7 @@ impl Instructor for RollingBasicsLesson {
                 "Parking brake released. Shift into first gear.".to_string(),
             );
         }
+        true
     }
 
     fn on_gear_engaged(&mut self, ctx: &mut GameContext) {
@@ -324,6 +325,10 @@ impl State for SchoolDrivingState {
         self.drive.handle_event(ctx, event);
     }
 
+    fn touch_mode(&self) -> crate::touch::TouchMode {
+        self.drive.touch_mode()
+    }
+
     fn handle_gesture(&mut self, ctx: &mut GameContext, gesture: Gesture) -> bool {
         self.drive.handle_gesture(ctx, gesture)
     }
@@ -334,6 +339,10 @@ impl State for SchoolDrivingState {
 
     fn on_controller_disconnect(&mut self, ctx: &mut GameContext) {
         self.drive.on_controller_disconnect(ctx);
+    }
+
+    fn on_app_leaving(&mut self, ctx: &mut GameContext) {
+        self.drive.on_app_leaving(ctx);
     }
 
     fn update(&mut self, ctx: &mut GameContext, dt: f64) {
@@ -348,7 +357,7 @@ impl State for SchoolDrivingState {
         self.drive.presence(ctx)
     }
 
-    fn online_presence(&self, ctx: &GameContext) -> Option<PresenceState> {
+    fn online_presence(&self, ctx: &GameContext) -> Option<crate::online_presence::OnlineReport> {
         self.drive.online_presence(ctx)
     }
 

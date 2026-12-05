@@ -9,13 +9,14 @@ use ff_core::models::enforcement::{
     career_citations, citation_fine, construction_zone_fine_clause,
 };
 use ff_core::pyfmt::fmt_grouped;
+use ff_core::sim::driving_modes::tuning_for_time_scale;
 use ff_core::sim::hos::{self, clock_text};
 use ff_core::sim::timezones::city_zone;
 
 use crate::app::GameContext;
 use crate::states::driving::DrivingState;
 
-use super::{hos_mut_of, profile_mut_of, profile_of, set_engine_running, DOCKING_MAX_MPH};
+use super::{hos_mut_of, hos_of, profile_mut_of, profile_of, set_engine_running, DOCKING_MAX_MPH};
 
 /// Resting advances game time, so deadlines keep counting.
 ///
@@ -30,7 +31,34 @@ pub fn advance_rest_clock(
     duty_status: Option<&str>,
     note: &str,
 ) {
+    advance_clock(
+        driving,
+        ctx,
+        minutes,
+        Some(duty_status.unwrap_or("off_duty")),
+        note,
+        true,
+        None,
+    );
+}
+
+/// `advance_rest_clock`, with the simulated sky's change timer moving with
+/// the clock (`sky_moves`) or held. Driving charges that timer in wall
+/// minutes, so a stop that bills it its full game minutes uses up most of a
+/// weather segment at once; putting chains on holds it, or the snow that
+/// posted the law often ended during the chain-up (player report,
+/// 2026-11-21). Live weather still polls either way.
+fn advance_clock(
+    driving: &mut DrivingState,
+    ctx: &mut GameContext,
+    minutes: f64,
+    duty_status: Option<&str>,
+    note: &str,
+    sky_moves: bool,
+    location_override: Option<&str>,
+) {
     let start_hour = driving.absolute_game_hour(ctx, None);
+    let player_in_sleeper_berth = driving.co_driver_driving();
     driving
         .trip
         .truck
@@ -40,25 +68,179 @@ pub fn advance_rest_clock(
     let rest_s = minutes * 60.0;
     driving.trip.truck.advance_hotel_power(rest_s, rest_s);
     driving.trip.game_minutes += minutes;
-    driving.trip.weather.update(minutes);
+    if sky_moves {
+        driving.trip.weather.update(minutes);
+    } else {
+        driving.trip.weather.update_paced(minutes, 0.0);
+    }
+    driving.trip.refresh_chain_control();
+    // The cattle's limit, the heat and an animal down keep running.
+    driving.advance_livestock_parked(ctx, minutes);
     // Whoever is off the wheel rests through the stop too.
     driving.team_menu_minutes(ctx, minutes);
     // While the co-driver works the stop, the player's own log reads the
     // sleeper berth.
-    let duty_status = duty_status.map(|status| {
-        if driving.co_driver_driving() {
-            "sleeper_berth"
-        } else {
-            status
-        }
-    });
-    if let Some(status) = duty_status {
-        let end_hour = driving.absolute_game_hour(ctx, None);
-        let location = driving.logbook_location(ctx);
-        profile_mut_of(ctx)
-            .duty_log
-            .record(status, start_hour, end_hour, &location, note);
+    let duty_status = if player_in_sleeper_berth {
+        "sleeper_berth"
+    } else {
+        duty_status.unwrap_or("off_duty")
+    };
+    let end_hour = driving.absolute_game_hour(ctx, None);
+    let location = location_override
+        .map(str::to_string)
+        .unwrap_or_else(|| driving.logbook_location(ctx));
+    profile_mut_of(ctx)
+        .duty_log
+        .record_exact(duty_status, start_hour, end_hour, &location, note);
+}
+
+pub fn record_driving_frame(
+    driving: &DrivingState,
+    ctx: &mut GameContext,
+    start_hour: f64,
+    end_hour: f64,
+) {
+    if end_hour <= start_hour {
+        return;
     }
+    let status = if driving.co_driver_driving() {
+        "sleeper_berth"
+    } else if driving.trip.truck.speed_mph() > 5.0 {
+        "driving"
+    } else {
+        "on_duty_not_driving"
+    };
+    record_duty_interval(driving, ctx, start_hour, end_hour, status, "", None);
+}
+
+pub fn record_duty_interval(
+    driving: &DrivingState,
+    ctx: &mut GameContext,
+    start_hour: f64,
+    end_hour: f64,
+    status: &str,
+    note: &str,
+    location: Option<&str>,
+) {
+    if end_hour <= start_hour {
+        return;
+    }
+    let status = if driving.co_driver_driving() {
+        "sleeper_berth"
+    } else {
+        status
+    };
+    let location = location
+        .map(str::to_string)
+        .unwrap_or_else(|| driving.logbook_location(ctx));
+    profile_mut_of(ctx)
+        .duty_log
+        .record_exact(status, start_hour, end_hour, &location, note);
+}
+
+/// A coffee or energy drink's lift that wore off during a sleep is paid
+/// back before the sleep's relief is worked out, and silently: the rest
+/// preview already read the figure. Call it after the sleep's
+/// [`advance_rest_clock`]. Every other block leaves the loan for the road,
+/// where its one line is spoken once the driver is back at the wheel.
+pub fn settle_lift_before_sleep(driving: &DrivingState, ctx: &mut GameContext) {
+    let now_h = driving.absolute_game_hour(ctx, None);
+    profile_mut_of(ctx).repay_stimulant_loan(now_h);
+}
+
+/// Time on duty not driving at a stop: fueling, the walk-around, a scale,
+/// an inspection, dock work, chain work, a repair waited out at the truck.
+/// The same as [`advance_rest_clock`], plus the duty clock and the fatigue
+/// the work builds ([`accrue_on_duty_fatigue`]).
+pub fn advance_on_duty_clock(
+    driving: &mut DrivingState,
+    ctx: &mut GameContext,
+    minutes: f64,
+    duty_status: Option<&str>,
+    note: &str,
+) {
+    accrue_on_duty_fatigue(driving, ctx, minutes);
+    advance_clock(
+        driving,
+        ctx,
+        minutes,
+        Some(duty_status.unwrap_or("on_duty_not_driving")),
+        note,
+        true,
+        None,
+    );
+    hos_mut_of(ctx).on_duty(minutes);
+}
+
+pub fn advance_on_duty_clock_at(
+    driving: &mut DrivingState,
+    ctx: &mut GameContext,
+    minutes: f64,
+    duty_status: Option<&str>,
+    note: &str,
+    location: &str,
+) {
+    accrue_on_duty_fatigue(driving, ctx, minutes);
+    advance_clock(
+        driving,
+        ctx,
+        minutes,
+        Some(duty_status.unwrap_or("on_duty_not_driving")),
+        note,
+        true,
+        Some(location),
+    );
+    hos_mut_of(ctx).on_duty(minutes);
+}
+
+/// `advance_on_duty_clock` for putting chains on: the simulated sky holds
+/// (`advance_clock`).
+pub fn advance_on_duty_clock_holding_sky(
+    driving: &mut DrivingState,
+    ctx: &mut GameContext,
+    minutes: f64,
+    duty_status: Option<&str>,
+    note: &str,
+) {
+    accrue_on_duty_fatigue(driving, ctx, minutes);
+    advance_clock(
+        driving,
+        ctx,
+        minutes,
+        Some(duty_status.unwrap_or("on_duty_not_driving")),
+        note,
+        false,
+        None,
+    );
+    hos_mut_of(ctx).on_duty(minutes);
+}
+
+/// Fatigue for `minutes` on duty not driving, starting now: a third of the
+/// driving rate for the hour of day (`hos::on_duty_fatigue_gain`), scaled by
+/// the driving mode and any food or drink buff the way driving is. Call it
+/// before the clock moves. Nothing while the co-driver has the wheel: the
+/// player is in the bunk then.
+pub fn accrue_on_duty_fatigue(driving: &DrivingState, ctx: &mut GameContext, minutes: f64) {
+    if driving.co_driver_driving() {
+        return;
+    }
+    let start_local = driving.trip.local_hour();
+    let now_h = driving.absolute_game_hour(ctx, None);
+    let mode_rate = tuning_for_time_scale(driving.trip.time_scale).fatigue_rate;
+    let p = profile_mut_of(ctx);
+    let gain = hos::on_duty_fatigue_gain(start_local, minutes, |h| {
+        mode_rate * p.fatigue_buff_rate(now_h + h)
+    });
+    p.fatigue = (p.fatigue + gain).min(100.0);
+}
+
+/// The minutes hand work of `base_min` takes in town, where no drive
+/// tracks the band: the band the fatigue number falls in, read the way
+/// [`DrivingState::hand_work_min`] reads it on the road.
+pub fn town_hand_work_min(ctx: &GameContext, base_min: f64) -> f64 {
+    let fatigue = ctx.profile.as_ref().map_or(0.0, |p| p.fatigue);
+    let relaxed = tuning_for_time_scale(ctx.settings.time_scale).name == "relaxed";
+    ff_core::sim::alertness::Alertness::from_fatigue(fatigue).hand_work_min(base_min, relaxed)
 }
 
 /// Atomically secure a slow truck before a menu freezes driving physics.
@@ -142,7 +324,7 @@ pub fn deadline_text(driving: &DrivingState, ctx: &GameContext) -> String {
         // The appointment reads in the receiver's local time, the way a real
         // dispatcher quotes it -- the zone name keeps it unambiguous mid-route.
         return format!(
-            "{remaining:.1} hours left to deliver; that is {}.",
+            "{remaining:.1} hours left to deliver, by {}.",
             deadline_appointment(driving, ctx)
         );
     }
@@ -158,24 +340,35 @@ pub fn perform_shoulder_sleep(
 ) -> String {
     let engine_off = shut_down_engine(driving, ctx);
     advance_rest_clock(driving, ctx, hos::SLEEP_MIN, None, "");
+    settle_lift_before_sleep(driving, ctx);
     hos_mut_of(ctx).sleep();
     {
         let p = profile_mut_of(ctx);
-        p.fatigue = hos::rest_shoulder(p.fatigue);
+        p.fatigue = hos::rest_poor_sleep(p.fatigue, hos::SLEEP_MIN);
     }
+    // A night that leaves the cycle used up says how much more rest
+    // restarts it, after the clocks.
+    let after_clocks = format!(
+        "{}{}",
+        hos_of(ctx)
+            .cycle_still_used_up_text(&ctx.settings.hos_mode)
+            .map(|text| format!(" {text}"))
+            .unwrap_or_default(),
+        wake_air_instruction(driving)
+    );
     let mut parts = vec![if at_chain_checkpoint {
         format!(
-            "{engine_off}You sleep poorly on the checkpoint apron, woken again and again by \
+            "{engine_off}You sleep poorly at the chain control, woken again and again by \
              passing trucks. It is {}. Driving and duty clocks reset, but you are still tired.{}",
             clock_text(driving.trip.local_hour()),
-            wake_air_instruction(driving)
+            after_clocks
         )
     } else {
         format!(
             "{engine_off}You sleep poorly on the shoulder, woken again and again by passing \
              trucks. It is {}. Driving and duty clocks reset, but you are still tired.{}",
             clock_text(driving.trip.local_hour()),
-            wake_air_instruction(driving)
+            after_clocks
         )
     }];
     // Held at a chain checkpoint, the officer keeps the truck there: no
@@ -227,10 +420,11 @@ pub fn shoulder_risks(
         ));
     }
     if hos::shoulder_damage_due(driving.trip_seed, anchor_mi) {
-        driving
-            .trip
-            .truck
-            .add_damage(hos::SHOULDER_DAMAGE_PCT, true);
+        driving.trip.truck.add_damage_from(
+            hos::SHOULDER_DAMAGE_PCT,
+            true,
+            "stopping on the shoulder",
+        );
         parts.push(format!(
             "Roadside debris and wake turbulence added {:.0} percent truck damage.",
             hos::SHOULDER_DAMAGE_PCT

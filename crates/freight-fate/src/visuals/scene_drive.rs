@@ -250,6 +250,11 @@ pub struct Hud {
     pub siren: bool,
     pub pulled_over: bool,
     pub deadhead: bool,
+    pub wipers: ff_core::sim::cab::Wipers,
+    pub glass: ff_core::sim::cab::Glass,
+    pub glass_issue: ff_core::sim::cab::GlassIssue,
+    pub frost_level: f32,
+    pub fog_level: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,7 +289,7 @@ impl DriveView {
         let truck = &trip.truck;
         let road = sample_road(trip);
         let lanes = lane_look(d);
-        let weather = weather_look(trip);
+        let weather = weather_look(trip, d.cab.windshield_clarity());
         let traffic = traffic_views(d);
         let signs = sign_views(&ctx.translator, trip, &lanes);
         let zones = trip
@@ -381,10 +386,15 @@ impl DriveView {
             weather_name: capitalize(trip.weather.current.value()),
             lane_name: capitalize(d.lane.lane_name()),
             lane_assist: settings.lane_keeping.clone(),
-            imperial: settings.imperial_units,
+            imperial: settings.imperial(),
             siren: d.siren.active,
             pulled_over: d.pull_over.is_some(),
             deadhead: d.phase == DRIVE_PHASE_PICKUP,
+            wipers: d.cab.wipers(),
+            glass: d.cab.windshield_glass(),
+            glass_issue: d.cab.windshield_issue(),
+            frost_level: d.cab.windshield_frost() as f32,
+            fog_level: d.cab.windshield_fog() as f32,
         };
         DriveView {
             position_ft: pos * FT_PER_MI,
@@ -524,9 +534,13 @@ fn lane_look(d: &DrivingState) -> LaneLook {
     }
 }
 
-fn weather_look(trip: &Trip) -> WeatherLook {
+fn weather_look(trip: &Trip, windshield_clarity: f64) -> WeatherLook {
     let kind = trip.weather.current;
     let effects = trip.weather.effects();
+    let vis_mi = ff_core::sim::cab::effective_driver_visibility_mi(
+        effects.visibility_mi,
+        windshield_clarity,
+    );
     let season = match trip.weather.season().unwrap_or("summer") {
         "winter" => Season::Winter,
         "spring" => Season::Spring,
@@ -541,7 +555,7 @@ fn weather_look(trip: &Trip) -> WeatherLook {
     };
     WeatherLook {
         kind,
-        visibility_ft: (effects.visibility_mi * FT_PER_MI) as f32,
+        visibility_ft: (vis_mi * FT_PER_MI) as f32,
         wind: effects.wind as f32,
         wet: effects.water_mm > 0.0
             || matches!(
@@ -622,8 +636,8 @@ fn traffic_views(d: &DrivingState) -> Vec<TrafficView> {
                 return None;
             }
             let kind = match v.vehicle_class.as_str() {
-                "semi" => VehicleKind::Semi,
-                "box truck" => VehicleKind::BoxTruck,
+                "semi" | "tanker" | "car hauler" => VehicleKind::Semi,
+                "box truck" | "RV" | "bus" => VehicleKind::BoxTruck,
                 "service vehicle" => VehicleKind::Service,
                 "state trooper" => VehicleKind::Trooper,
                 _ => VehicleKind::Car,

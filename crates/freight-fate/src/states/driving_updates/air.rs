@@ -57,10 +57,15 @@ impl DrivingState {
                 opts(live::LOCKOUT_AIR),
             );
         } else if self.trip.truck.parking_brake {
-            let brake_hint = ctx.control_hint("parking_brake");
-            self.set_status(format!(
-                "Parking brake set. Press {brake_hint} to release it."
-            ));
+            let status = if self.driving_hints(ctx) && ctx.touch_hints() {
+                "Parking brake set. Swipe up and hold to release it and drive.".to_string()
+            } else if self.driving_hints(ctx) {
+                let brake_hint = ctx.control_hint("parking_brake");
+                format!("Parking brake set. Press {brake_hint} to release it.")
+            } else {
+                "Parking brake set.".to_string()
+            };
+            self.set_status(status);
             ctx.say_event_with("Parking brake set.", opts(live::LOCKOUT_PARKING_BRAKE));
         }
     }
@@ -144,11 +149,22 @@ impl DrivingState {
             // a stop on arrival), a dip back across the threshold must not
             // re-announce it.
             self.air_ready_said = true;
-            ctx.audio.play_with("vehicle/air_dryer_purge", 0.65, 0.0);
-            let brake_hint = ctx.control_hint("parking_brake");
-            self.set_status(format!(
-                "Air ready. Press {brake_hint} to release the parking brake."
-            ));
+            let cab_purge = "vehicle/air_dryer_purge_cab";
+            let purge = if ctx.audio.has_asset(cab_purge) {
+                cab_purge
+            } else {
+                "vehicle/air_dryer_purge"
+            };
+            ctx.audio.play_with(purge, 0.65, 0.0);
+            let status = if self.driving_hints(ctx) && ctx.touch_hints() {
+                "Air ready. Swipe up and hold to release the parking brake and drive.".to_string()
+            } else if self.driving_hints(ctx) {
+                let brake_hint = ctx.control_hint("parking_brake");
+                format!("Air ready. Press {brake_hint} to release the parking brake.")
+            } else {
+                "Air ready.".to_string()
+            };
+            self.set_status(status);
             let message = "Air ready.";
             // ROUTE, not the ambient default: same reasoning as the lockout
             // lines below -- this is the reason the truck can now move, a
@@ -160,6 +176,9 @@ impl DrivingState {
                     .priority(EventPriority::Important)
                     .category(SpeechCategory::Status),
             );
+            if let Some(tutorial) = self.tutorial.as_mut() {
+                tutorial.on_air_ready();
+            }
             // air_ready is retired as an award (folded into "first_day" at
             // pickup completion, see city_pickup.py); the catalog entry and
             // id stay so the cloud validator's allow-list never sees a
@@ -222,10 +241,27 @@ impl DrivingState {
             self.direction_hold_s += dt;
             if self.direction_hold_s >= DIRECTION_CHANGE_HOLD_S {
                 self.direction_armed = String::new();
+                if want == "reverse" {
+                    if let Some(refusal) = self.trip.truck.doubles_reverse_refusal() {
+                        // A set of doubles cannot be backed: the gear stays
+                        // where it is and the driver hears why, with no
+                        // shift sound for a shift that did not happen.
+                        self.direction_hold_s = 0.0;
+                        ctx.audio.play("ui/error");
+                        self.set_status(refusal);
+                        ctx.say_event_with(
+                            refusal,
+                            SayEvent::queued()
+                                .priority(EventPriority::Important)
+                                .category(SpeechCategory::Safety),
+                        );
+                        return false;
+                    }
+                }
                 self.direction_hold_s = 0.0;
                 self.trip.truck.transmission.shift_timer = 0.0;
                 ctx.audio
-                    .play_bank_with("vehicle/shift_manual", "vehicle/gear_shift", 0.55, 0.0);
+                    .play_bank_with("vehicle/shift_auto", "vehicle/gear_shift", 0.55, 0.0);
                 if want == "forward" {
                     self.trip.truck.transmission.gear = 1;
                     self.set_status("Forward gear selected.");
@@ -239,19 +275,6 @@ impl DrivingState {
                         SayEvent::queued()
                             .priority(EventPriority::Important)
                             .category(SpeechCategory::Confirmation),
-                    );
-                    return false;
-                }
-                if let Some(refusal) = self.trip.truck.doubles_reverse_refusal() {
-                    // A set of doubles cannot be backed: the gear stays
-                    // where it is and the driver hears why.
-                    ctx.audio.play("ui/error");
-                    self.set_status(refusal);
-                    ctx.say_event_with(
-                        refusal,
-                        SayEvent::queued()
-                            .priority(EventPriority::Important)
-                            .category(SpeechCategory::Safety),
                     );
                     return false;
                 }

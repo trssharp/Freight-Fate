@@ -21,6 +21,54 @@ use freight_fate::states::base::Key;
 
 const FRAME: f64 = 1.0 / 60.0;
 
+#[test]
+fn status_reports_cloud_resume_without_a_career() {
+    let mut app = TestApp::new();
+    let (tx, rx) = mpsc::channel();
+    let (reply, answer) = mpsc::channel();
+    tx.send(freight_fate::agent_server::Request::for_test(
+        Command::Status,
+        reply,
+    ))
+    .unwrap();
+    let mut agent = policy(Ears::shared(), rx, None);
+    app.run_with_player_input(Some(240), |input, _dt| agent.step(input, FRAME));
+    let text = answer.try_recv().unwrap().unwrap();
+    assert!(text.contains("CLOUD RESUME: Off."), "{text}");
+}
+
+#[test]
+fn status_reports_the_units_mode_and_what_the_readouts_use() {
+    for (mode, effective) in [
+        ("automatic", "miles"),
+        ("imperial", "miles"),
+        ("metric", "kilometers"),
+    ] {
+        let mut app = TestApp::new();
+        assert!(app
+            .app
+            .ctx
+            .settings
+            .set_field("units", &serde_json::json!(mode)));
+        let (tx, rx) = mpsc::channel();
+        let (reply, answer) = mpsc::channel();
+        tx.send(freight_fate::agent_server::Request::for_test(
+            Command::Status,
+            reply,
+        ))
+        .unwrap();
+        let mut agent = policy(Ears::shared(), rx, None);
+        app.run_with_player_input(Some(240), |input, _dt| agent.step(input, FRAME));
+        let text = answer.try_recv().unwrap().unwrap();
+        assert!(
+            text.contains(&format!(
+                "UNITS: mode {mode}; country US; effective {effective}."
+            )),
+            "{text}"
+        );
+    }
+}
+
 fn rpc(id: u64, method: &str, params: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#)
 }
@@ -297,6 +345,17 @@ fn a_tap_lands_as_a_finger_tap_not_a_screen_reader_hold() {
 // late; four loop-backs at one gate).
 
 /// The first tool call of a session, served to a policy over a live app.
+#[test]
+fn a_nod_off_the_road_is_refused_not_hung() {
+    let mut app = TestApp::new();
+    let (tx, server, mut agent) = wake(call(1, "nod", "{}"));
+    app.run_with_player_input(Some(3), |input, _dt| agent.step(input, FRAME));
+    drop(tx);
+    let answered = results(&server.join().unwrap());
+    assert_eq!(answered[0]["result"]["isError"], true, "{answered:?}");
+    assert!(reply_text(&answered).contains("not at the wheel"));
+}
+
 fn wake(
     script: String,
 ) -> (
@@ -591,10 +650,50 @@ fn the_tool_list_carries_the_driving_tools() {
         "select",
         "cruise",
         "status",
+        "nod",
         "operator_keys",
         "lockstep",
         "key_probe",
+        "app_event",
     ] {
         assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
     }
+    let scenario = answered[0]["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "scenario")
+        .expect("scenario tool");
+    let props = &scenario["inputSchema"]["properties"];
+    for key in ["abs", "drive_traction", "trailer_sway", "mirror_glance"] {
+        assert!(props.get(key).is_some(), "scenario missing {key}");
+    }
+}
+
+#[test]
+fn status_on_a_menu_presses_nothing() {
+    // The readout keys are driving keys: on a menu Space activates the row
+    // (it boarded the ship at a ferry terminal) and a letter jumps rows.
+    let mut app = TestApp::new();
+    let (tx, rx) = mpsc::channel();
+    let (reply, answer) = mpsc::channel();
+    tx.send(freight_fate::agent_server::Request::for_test(
+        Command::Status,
+        reply,
+    ))
+    .unwrap();
+    let mut agent = policy(Ears::shared(), rx, None);
+    let keys = [Key::Space, Key::S, Key::G, Key::U, Key::R, Key::C, Key::F];
+    let mut pressed = Vec::new();
+    app.run_with_player_input(Some(240), |input, _dt| {
+        for key in keys {
+            if input.key_reads_pressed(key) {
+                pressed.push(key);
+            }
+        }
+        agent.step(input, FRAME)
+    });
+    let text = answer.try_recv().unwrap().unwrap();
+    assert!(text.contains("UNITS: "), "{text}");
+    assert!(pressed.is_empty(), "status pressed {pressed:?} on a menu");
 }

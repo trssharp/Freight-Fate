@@ -7,6 +7,7 @@ use ff_core::speech_pacing::SpeechCategory;
 use crate::app::{GameContext, SayEvent};
 use crate::states::driving::DrivingState;
 use crate::states::driving_core::*;
+use crate::states::driving_updates::live;
 
 use crate::states::driving_stops::assist_servo_brake;
 
@@ -171,7 +172,7 @@ impl DrivingState {
             // at 900 feet, and "1000 feet." there is a distance that is not
             // true (review of the realistic exit, 2026-09-24).
             let gap_mi = ramp_mi - RAMP_ACCESS_MI;
-            let unit_mi = if ctx.settings.imperial_units {
+            let unit_mi = if ctx.settings.imperial() {
                 1.0 / 5280.0
             } else {
                 1.0 / 1609.344
@@ -298,7 +299,7 @@ impl DrivingState {
             // at zero forever and nothing downstream could ever read it as
             // spent (owner playtest, Buffalo to Albany, 2026-08-12).
             self.ramp_arrival_grace_s = self.ramp_arrival_grace_for(ctx, &message);
-            let mut opts = SayEvent::new();
+            let mut opts = SayEvent::new().valid(|| !live::stop_menu_open());
             opts.category = Some(SpeechCategory::Navigation);
             ctx.say_event_with(message, opts);
             return;
@@ -341,7 +342,7 @@ impl DrivingState {
             format!("{} for {}", stop.exit_label, stop.spoken_name())
         };
         let mut line = if self.terse_speech(ctx) {
-            format!("Drove past {}; you never stopped.", stop.spoken_name())
+            format!("Drove past {} without stopping.", stop.spoken_name())
         } else {
             format!("Drove past {exit_ref} without stopping.")
         };
@@ -455,7 +456,7 @@ impl DrivingState {
             if pressure.is_some() {
                 self.say_confirmation_event(
                     ctx,
-                    &format!("Boxed out of the exit lane, missed {missed}. {recovery}"),
+                    &format!("Traffic blocked the exit lane, missed {missed}. {recovery}"),
                 );
             } else {
                 self.say_confirmation_event(
@@ -646,7 +647,15 @@ impl DrivingState {
         // On the ramp from this line on: a mainline line it cuts is not
         // handed back (see `speak_plain_route_event`).
         self.refresh_live_facts();
-        let mut opts = SayEvent::new();
+        // Behind the ramp curve warning when that came from the highway: it
+        // is the line to brake on, and cut by this one it came back after it,
+        // the brake instruction last (agent drive, Oshawa, 2026-11-25).
+        let warned = self.curve_warned_mi == Some(crate::states::driving_rollover::RAMP_CURVE_ID);
+        let mut opts = if warned {
+            SayEvent::queued()
+        } else {
+            SayEvent::new()
+        };
         opts.category = Some(SpeechCategory::Navigation);
         ctx.say_event_with(message, opts);
     }
@@ -730,10 +739,16 @@ impl DrivingState {
         if self.ramp_terminal_miss_count >= 2 {
             // The identical core line keeps the flow predictable by ear; a
             // repeat miss earns help, not scolding.
-            message.push_str(&format!(
-                " Brake with {} well before it.",
-                ctx.control_hint("brake")
-            ));
+            if self.driving_hints(ctx) && ctx.touch_hints() {
+                message.push_str(" Swipe down and hold to brake well before it.");
+            } else if self.driving_hints(ctx) {
+                message.push_str(&format!(
+                    " Brake with {} well before it.",
+                    ctx.control_hint("brake")
+                ));
+            } else {
+                message.push_str(" Brake well before it.");
+            }
         }
         ctx.audio.play("ui/warning");
         self.set_status(format!("Drove past {place}. Use the next safe turnaround."));

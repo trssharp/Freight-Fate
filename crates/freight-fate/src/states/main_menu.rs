@@ -12,24 +12,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
+use ff_core::ambient_bed::BedClaim;
 use ff_core::models::business::status_label;
 use ff_core::models::jobs::facility_text;
-use ff_core::models::profile::{data_dir, LegacyCareerError, LoadError, Profile};
+use ff_core::models::profile::{LegacyCareerError, LoadError, NewerCareerError, Profile};
 use ff_core::music::{select_menu_ambience, select_menu_music_sequence, MenuMusicProfile};
 use ff_core::playtest_levers::apply_continue_levers;
 use ff_core::pyfmt::{fmt_f, fmt_grouped};
 
 use crate::app::{share, version, GameContext, Say, SharedState};
-use crate::browser::open_url;
 use crate::discord_presence::PresenceState;
-use crate::online_presence::IdentityStore;
 use crate::states::base::{Menu, MenuCore, MenuItem, SimpleMenuState};
 use crate::states::city::CityMenuState;
 use crate::states::city_pickup::PickupFacilityState;
 use crate::states::driving::{DrivingState, ACTIVE_TRIP_DEADLINE_MODEL};
 use crate::states::learn_sounds::LearnSoundsState;
 use crate::states::online_hub::OnlineHubState;
+use crate::states::online_offer::should_offer_online;
 use crate::states::online_offer::OnlineOfferState;
+use crate::states::problem_report::{CrashReportOfferState, ProblemReportLinkState};
 use crate::states::save_notice::{
     DrivingRecordNoticeState, SaveMigrationNoticeState, SaveModifiedNoticeState,
     TurnpikeProgramNoticeState,
@@ -40,11 +41,13 @@ use crate::{impl_state_for_menu, impl_state_for_text_entry};
 
 mod achievements;
 mod careers;
+mod home;
 mod input_practice;
 mod settings;
 mod settings_actions;
 mod settings_items;
 mod shortcuts;
+mod speech_voices;
 mod touch_gestures;
 mod touch_practice;
 
@@ -56,15 +59,16 @@ pub use careers::{
     CareerAction, CareerActionsState, ConfirmCareerActionState, LoadDriverState, ManageCareersState,
 };
 pub use input_practice::{
-    describe_button, describe_key, opens_input_practice, opens_input_practice_pad,
+    describe_button, describe_key, opens_input_practice, opens_input_practice_pad, practice_row,
     InputPracticeState,
 };
 pub use settings::{
-    GameplaySettingsState, SettingsCategoryState, SettingsState, SETTINGS_LAYOUT_NOTICES,
+    settings_help, updates_category, GameplaySettingsState, SettingsCategoryState, SettingsState,
+    SETTINGS_LAYOUT_NOTICES,
 };
 pub use shortcuts::{ShortcutDevice, ShortcutsState};
 pub use touch_gestures::{TouchCommandPickerState, TouchGesturesState};
-pub use touch_practice::{TouchPracticeOfferState, TouchPracticeState};
+pub use touch_practice::{TouchLeave, TouchLeaveEvent, TouchPracticeOfferState};
 
 pub use crate::states::main_menu_career::{
     region_menu_name, CareerStartState, HomeCityState, HomeTerminalState,
@@ -94,12 +98,14 @@ pub fn todo_state(name: &str) -> SimpleMenuState {
 // -- the save scan -----------------------------------------------------------------
 
 thread_local! {
+    static LAST_SAVE_ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LAST_INVALID_SAVES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     // Careers the load gate refused because they were created before the 1.9
     // line. They must stay visible in the career list with a spoken label -- a
     // missing career reads as data loss to a blind player -- so loadable_saves
     // collects them here for the menus to show alongside the loadable ones.
     static LEGACY_SAVES: RefCell<Vec<LegacyCareerError>> = const { RefCell::new(Vec::new()) };
+    static NEWER_SAVES: RefCell<Vec<NewerCareerError>> = const { RefCell::new(Vec::new()) };
     // Reused within a single reuse_loadable_saves_scan() block (see below) so a
     // state that asks several times in one pass -- MainMenuState.enter() calls
     // loadable_saves() three times: build_items, announce_entry's legacy-save
@@ -147,8 +153,10 @@ pub fn loadable_saves() -> Vec<(PathBuf, Profile)> {
         }
     }
     SCAN_COUNT.with(|n| n.set(n.get() + 1));
+    let mut errors = Vec::new();
     let mut invalid = Vec::new();
     let mut legacy = Vec::new();
+    let mut newer = Vec::new();
     let mut saves = Vec::new();
     for path in Profile::list_saves() {
         match Profile::load(&path) {
@@ -162,12 +170,18 @@ pub fn loadable_saves() -> Vec<(PathBuf, Profile)> {
                 saves.push((path, profile));
             }
             Err(LoadError::LegacyCareer(err)) => legacy.push(err),
+            Err(LoadError::NewerCareer(err)) => newer.push(err),
             Err(LoadError::Integrity(_)) => invalid.push(path),
-            Err(LoadError::Io(_)) => continue,
+            Err(LoadError::Io(error)) => {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                errors.push(format!("{name} could not be opened. {error}"));
+            }
         }
     }
+    LAST_SAVE_ERRORS.with(|v| *v.borrow_mut() = errors);
     LAST_INVALID_SAVES.with(|v| *v.borrow_mut() = invalid);
     LEGACY_SAVES.with(|v| *v.borrow_mut() = legacy);
+    NEWER_SAVES.with(|v| *v.borrow_mut() = newer);
     if active {
         LOADABLE_SAVES_CACHE.with(|c| *c.borrow_mut() = Some(saves.clone()));
     }
@@ -182,6 +196,10 @@ pub fn last_invalid_saves() -> Vec<PathBuf> {
 /// Careers the last scan refused as pre-1.9.
 pub fn legacy_saves() -> Vec<LegacyCareerError> {
     LEGACY_SAVES.with(|v| v.borrow().clone())
+}
+
+pub fn newer_saves() -> Vec<NewerCareerError> {
+    NEWER_SAVES.with(|v| v.borrow().clone())
 }
 
 /// How many real save-directory scans have run on this thread.
@@ -209,18 +227,11 @@ pub fn pending_notice_state(ctx: &GameContext) -> Option<SharedState> {
     None
 }
 
-/// Whether a first-run player should hear the orinks.net offer at all.
-// TODO(lead): belongs in `states::online_offer` (`should_offer_online`);
-// reproduced here until that module lands.
-pub fn should_offer_online(ctx: &GameContext) -> bool {
-    if ctx.settings.online_offer_seen {
-        return false;
-    }
-    IdentityStore::platform(&data_dir()).load().is_none()
-}
-
-/// The first-day welcome spoken at career creation (the `states::city`
-/// briefing, joined).
+/// The first-day welcome spoken at career creation. On 2.0 it is the
+/// terminal's briefing joined, because only that form says where
+/// orientation is and who paid the travel to the home terminal; the
+/// First-day briefing screen reads the same lines one row each
+/// ([`crate::states::city::first_day_orientation_lines`]).
 pub fn first_day_orientation_message(ctx: &GameContext, prefix: &str) -> String {
     if ctx.profile.is_none() {
         return String::new();
@@ -276,7 +287,7 @@ pub fn world_entry_state(ctx: &mut GameContext, queue_entry_announcement: bool) 
             }
             ctx.save_profile();
             ctx.say(
-                "Local service drives were retired in this update; you are parked at the terminal.",
+                "Local service drives were retired in this update. You are parked at the terminal.",
             );
             return share(CityMenuState::new(ctx, true));
         }
@@ -333,6 +344,12 @@ pub fn world_entry_state(ctx: &mut GameContext, queue_entry_announcement: bool) 
                 })
         };
         if let Some(state) = resumed {
+            // Checked in at a ferry terminal: back in the lanes.
+            if let Some(terminal) =
+                crate::states::driving_menu_states::FerryTerminalState::resume(ctx, &state)
+            {
+                return share(terminal);
+            }
             return state;
         }
         // An unreadable snapshot: clear it rather than retry it on every load.
@@ -496,6 +513,16 @@ pub fn career_location(ctx: &GameContext, profile: &Profile) -> String {
             };
             return format!("{loaded} {facility}");
         }
+        // Checked in at a ferry terminal: parked in its lanes.
+        let checked_in = job
+            .get("ferry")
+            .and_then(|f| f.get("passage"))
+            .and_then(|p| p.get("state"))
+            .and_then(serde_json::Value::as_str)
+            == Some("waiting");
+        if checked_in {
+            return format!("at {facility}");
+        }
         return format!("on the road to {facility}");
     }
     if profile.is_unassigned_company_driver() {
@@ -543,14 +570,32 @@ pub fn career_summary(
                 status_label(&profile.business_status)
             )
         },
-        format!("{} dollars", fmt_grouped(profile.money(), 0)),
-        career_location(ctx, profile),
-        format!("{} deliveries", profile.career.deliveries),
     ];
+    parts.extend(career_progress(ctx, profile));
     if include_saved {
         parts.push(format!("last saved {}", saved_label(path)));
     }
     parts.join(", ")
+}
+
+/// The main menu's Continue row: the newest career without its carrier,
+/// which the player already knows.
+pub fn continue_summary(ctx: &GameContext, profile: &Profile) -> String {
+    let mut parts = vec![format!("level {}", profile.career.level())];
+    parts.extend(career_progress(ctx, profile));
+    format!("Continue {}: {}", profile.name, parts.join(", "))
+}
+
+fn career_progress(ctx: &GameContext, profile: &Profile) -> [String; 3] {
+    [
+        format!("{} dollars", fmt_grouped(profile.money(), 0)),
+        career_location(ctx, profile),
+        if profile.career.deliveries == 1 {
+            "1 delivery".to_string()
+        } else {
+            format!("{} deliveries", profile.career.deliveries)
+        },
+    ]
 }
 
 // -- the main menu ----------------------------------------------------------------------
@@ -560,18 +605,22 @@ static UPDATE_CHECK: Mutex<(Option<UpdateChecker>, bool)> = Mutex::new((None, fa
 
 pub struct MainMenuState {
     menu: MenuCore<Self>,
+    /// This screen's hold on the ambient bed, while it is the holder's.
+    ambience: Option<BedClaim>,
 }
 
 impl MainMenuState {
     pub fn new() -> Self {
         Self {
             menu: MenuCore::new("Freight Fate"),
+            ambience: None,
         }
     }
 
     /// Start a fresh silent check for the next main-menu update cycle.
     pub fn arm_update_check(settings: &ff_core::settings::Settings) {
-        if !updater::is_frozen() || !updater::self_updates() {
+        let host = updater::Host::current();
+        if updater::blocked(updater::running().as_ref(), &host).is_some() {
             return;
         }
         let mut guard = UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
@@ -592,6 +641,10 @@ impl MainMenuState {
     }
 
     fn continue_latest(&mut self, ctx: &mut GameContext) {
+        if ctx.cloud_saves_service().resume_pending() {
+            ctx.say(crate::cloud_saves::RESUME_CHECKING);
+            return;
+        }
         let saves = loadable_saves();
         let Some((_, latest)) = saves.into_iter().next() else {
             ctx.say("No saved careers found.");
@@ -614,300 +667,16 @@ impl MainMenuState {
         }
     }
 
+    /// The logs go ahead to orinks.net and the report form opens in the
+    /// browser; the GitHub page is the fallback (see `states::problem_report`).
     fn report_issue(&mut self, ctx: &mut GameContext) {
-        let url = format!(
-            "https://github.com/{}/issues/new?template=bug_report.yml",
-            updater::REPO
-        );
-        // Through `browser::open_url`, not `webbrowser::open` directly: this
-        // row used to be the one browser door with no seam on it at all, so
-        // nothing could stand between a test that pressed it and a real page
-        // in a real browser.
-        let opened = open_url(&url);
-        if !opened {
-            ctx.say(&format!(
-                "Could not open a web browser. Report problems at github.com/{}/issues.",
-                updater::REPO
-            ));
-            return;
-        }
-        ctx.say(&format!(
-            "Opening the bug report page in your web browser. Attach your game \
-             log: game.log in {}. If you restarted the game after the problem, \
-             attach game.prev.log, the previous run's log.",
-            crate::app::logging::log_folder_words()
-        ));
+        ctx.push_state(ProblemReportLinkState::new(false));
     }
 }
 
 impl Default for MainMenuState {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Menu for MainMenuState {
-    fn menu(&self) -> &MenuCore<Self> {
-        &self.menu
-    }
-
-    fn menu_mut(&mut self) -> &mut MenuCore<Self> {
-        &mut self.menu
-    }
-
-    fn enter(&mut self, ctx: &mut GameContext) {
-        let (sequence, ambience) = reuse_loadable_saves_scan(|| {
-            // The base `Menu::enter`: rebuild the rows, play the open sound,
-            // announce.
-            self.refresh(ctx, true);
-            if let Some(key) = self.menu.open_sound_key.clone() {
-                ctx.audio.play(&key);
-            }
-            self.announce_entry(ctx);
-            let newest;
-            let profile: Option<&Profile> = match ctx.profile.as_ref() {
-                Some(p) => Some(p),
-                None => {
-                    newest = loadable_saves().into_iter().next().map(|(_, p)| p);
-                    newest.as_ref()
-                }
-            };
-            let profile = profile.map(|p| p as &dyn MenuMusicProfile);
-            (
-                select_menu_music_sequence(profile),
-                select_menu_ambience(profile),
-            )
-        });
-        let refs: Vec<&str> = sequence.iter().map(String::as_str).collect();
-        ctx.play_music_sequence("menu", &refs);
-        ctx.audio.set_ambient(Some(ambience));
-        let armed = UPDATE_CHECK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .is_some();
-        if !armed {
-            Self::arm_update_check(&ctx.settings);
-        }
-    }
-
-    fn exit(&mut self, ctx: &mut GameContext) {
-        ctx.audio.set_ambient(None);
-    }
-
-    fn update(&mut self, ctx: &mut GameContext, dt: f64) {
-        ctx.update_music_rotation(dt);
-        // The sound device now opens on a worker thread, so its verdict can
-        // land a beat AFTER this menu's greeting already asked. Same rule
-        // as at entry: silence with no word is never allowed.
-        if ctx.audio.take_silence_notice() {
-            ctx.say(
-                "Game sounds could not start on this computer: the voice, but \
-                 no engine, traffic, or alert sounds. Check that sound works \
-                 elsewhere, then start Freight Fate again.",
-            );
-        }
-        if crate::online_presence::take_secret_store_timeout_notice() {
-            ctx.say(
-                "The system password store did not answer in time, so online \
-                 features may need you to link your account again under Online. \
-                 If a permission dialog is still open, allow Freight Fate and \
-                 restart.",
-            );
-        }
-        let info = {
-            let mut guard = UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-            let (checker, prompted) = &mut *guard;
-            let Some(checker) = checker else {
-                return;
-            };
-            if *prompted || !checker.is_done() {
-                return;
-            }
-            *prompted = true;
-            checker.result()
-        };
-        if let Some(info) = info {
-            if info.tag != ctx.settings.skipped_update {
-                ctx.push_state(UpdatePromptState::new(info));
-            }
-        }
-    }
-
-    fn announce_entry(&mut self, ctx: &mut GameContext) {
-        let mut warning = String::new();
-        let invalid = last_invalid_saves();
-        if !invalid.is_empty() {
-            let count = invalid.len();
-            warning = if count == 1 {
-                format!("{count} saved career could not be read and was moved aside. ")
-            } else {
-                format!("{count} saved careers could not be read and were moved aside. ")
-            };
-        }
-        if ctx.settings.lane_keeping_unreadable {
-            // Falling back to full lane keeping is the right answer and a
-            // silent one is not: it deletes the destination-exit decision
-            // outright, and nothing later in the drive would explain why.
-            ctx.settings.lane_keeping_unreadable = false;
-            warning.push_str(
-                "Your lane keeping setting could not be read, so it is set to \
-                 full: the truck holds the lane and takes your exits. Change it \
-                 in Settings, Gameplay, Driving assistance. ",
-            );
-        }
-        if ctx.audio.take_silence_notice() {
-            // The game starts anyway when the sound device will not open --
-            // that is the design, and a driver who can still hear the voice
-            // can still work. What must not happen is the player being left
-            // to guess: with no engine, no traffic and no alerts, and nothing
-            // said, a broken sound setup is indistinguishable from a broken
-            // game. Reported on Linux, where the device open failed and the
-            // whole drive ran silent without a word.
-            warning.push_str(
-                "Game sounds could not start on this computer: the voice, but \
-                 no engine, traffic, or alert sounds. Check that sound works \
-                 elsewhere, then start Freight Fate again. ",
-            );
-        }
-        if crate::online_presence::take_secret_store_timeout_notice() {
-            // A Keychain ACL prompt after a new Mac signature can block the
-            // driver-token read at launch. We stop waiting after a few
-            // seconds so the menu opens; say why online may need a re-link.
-            warning.push_str(
-                "The system password store did not answer in time, so online \
-                 features may need you to link your account again under Online. \
-                 If a permission dialog is still open, allow Freight Fate and \
-                 restart. ",
-            );
-        }
-        if loadable_saves().is_empty() && !legacy_saves().is_empty() {
-            // Every saved career predates 1.9, so there is no Continue item
-            // where the player expects one. Say where the careers went before
-            // that silence reads as data loss; once a 1.9 career exists, the
-            // labels in Choose career carry the explanation instead.
-            warning.push_str(
-                "Your saved careers are from an earlier version of Freight \
-                 Fate; they are listed under Choose career. ",
-            );
-        }
-        let text = format!(
-            "Freight Fate {}. {warning}",
-            updater::spoken_version(version())
-        );
-        ctx.say(text.trim_end());
-        let current = self.current_text(ctx);
-        ctx.say_with(current, Say::queued().review(false));
-    }
-
-    fn build_items(&mut self, ctx: &mut GameContext) -> Vec<MenuItem<Self>> {
-        let mut items: Vec<MenuItem<Self>> = Vec::new();
-        let saves = loadable_saves();
-        if let Some((latest_path, latest_profile)) = saves.first() {
-            items.push(
-                MenuItem::new(
-                    format!(
-                        "Continue latest career: {}",
-                        career_summary(ctx, latest_path, latest_profile, false)
-                    ),
-                    |s: &mut Self, ctx| s.continue_latest(ctx),
-                )
-                .help(format!("Load the newest save for {}.", latest_profile.name)),
-            );
-        }
-        if !saves.is_empty() || !legacy_saves().is_empty() {
-            // Careers from earlier versions cannot continue, but they still
-            // belong on the list: even with nothing loadable, Choose career is
-            // where a player finds them and hears what happened.
-            items.push(
-                MenuItem::new("Choose career", |_s: &mut Self, ctx| {
-                    ctx.push_state(LoadDriverState::new())
-                })
-                .help("Any saved career, not only the newest."),
-            );
-        }
-        if !saves.is_empty() || !legacy_saves().is_empty() {
-            items.push(
-                MenuItem::new("Manage careers", |_s: &mut Self, ctx| {
-                    ctx.push_state(ManageCareersState::new())
-                })
-                .help("Reset or delete saved careers."),
-            );
-        }
-        items.push(
-            MenuItem::new("New career", |_s: &mut Self, ctx| {
-                ctx.push_state(NameEntryState::new())
-            })
-            .help("Start a fresh career."),
-        );
-        items.push(
-            MenuItem::new("Achievements", |_s: &mut Self, ctx| {
-                ctx.push_state(AchievementCareerState::new())
-            })
-            .help("Earned and locked achievements for a saved career."),
-        );
-        items.push(
-            MenuItem::new("Online", |_s: &mut Self, ctx| {
-                let hub = OnlineHubState::new(ctx);
-                ctx.push_state(hub)
-            })
-            .help(
-                "Drivers on duty, your orinks.net account, cloud backup \
-                 and restore, and Discord presence.",
-            ),
-        );
-        items.push(
-            MenuItem::new("How to play", |_s: &mut Self, ctx| {
-                ctx.push_state(HelpState::new())
-            })
-            .help("The controls and the goal of the game."),
-        );
-        items.push(
-            MenuItem::new("Learn game sounds", |_s: &mut Self, ctx| {
-                ctx.push_state(LearnSoundsState::new())
-            })
-            .help("Any sound the road uses, and what it means."),
-        );
-        items.push(
-            MenuItem::new("Practice keys and buttons", |_s: &mut Self, ctx| {
-                ctx.push_state(InputPracticeState::new())
-            })
-            .help("Names what each key or controller button does while driving."),
-        );
-        items.push(
-            MenuItem::new("Settings", |_s: &mut Self, ctx| {
-                ctx.push_state(SettingsState::new())
-            })
-            .help(if !updater::self_updates() {
-                "Units, transmission mode, volumes, weather, voices, and trip pacing."
-            } else {
-                "Units, transmission mode, volumes, weather, voices, \
-                 update channel, and trip pacing."
-            }),
-        );
-        items.push(
-            MenuItem::new("Report a problem", |s: &mut Self, ctx| s.report_issue(ctx))
-                .help("The bug report page on GitHub, in your web browser."),
-        );
-        // An iPhone app is never quit from inside; the system closes it.
-        if !cfg!(target_os = "ios") {
-            items.push(
-                MenuItem::new("Quit", |_s: &mut Self, ctx| ctx.quit()).help("Exit the game."),
-            );
-        }
-        items
-    }
-
-    fn go_back(&mut self, ctx: &mut GameContext) {
-        if cfg!(target_os = "ios") {
-            return;
-        }
-        ctx.audio.play("ui/menu_back");
-        ctx.push_state(ConfirmQuitState::new());
-    }
-
-    fn presence(&self, _ctx: &GameContext) -> Option<PresenceState> {
-        Some(PresenceState::activity("In the main menu"))
     }
 }
 
@@ -978,6 +747,8 @@ impl Menu for ConfirmQuitState {
                 s.go_back(ctx)
             }),
             MenuItem::new("Yes, quit Freight Fate", |_s: &mut Self, ctx| {
+                #[cfg(windows)]
+                log::info!("Quit confirmed");
                 // The close button is the one exit that skips the terminal's
                 // own save, so it saves the way Escape there does. Nowhere
                 // else has anything to write: a drive saves only at a stop,
@@ -1038,10 +809,10 @@ impl TextEntry for NameEntryState {
     }
 
     fn enter(&mut self, ctx: &mut GameContext) {
-        if crate::states::text_entry::touch_prompt(ctx) {
+        if let Some(help) = crate::states::text_entry::touch_field_help(ctx) {
             ctx.say(&format!(
-                "New career. Type your driver name. {}",
-                crate::states::text_entry::TOUCH_FIELD_HELP
+                "New career. Type your driver name. {TOUCH_FIELD_HELP}",
+                TOUCH_FIELD_HELP = help
             ));
             return;
         }

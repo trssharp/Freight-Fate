@@ -160,13 +160,13 @@ pub fn preventable_damage_charge(driving: &DrivingState) -> (f64, f64, String) {
 pub fn cargo_status_clause(truck: &TruckState) -> String {
     let condition = truck.cargo_damage_pct;
     // A tank load gets the tank vocabulary. Diesel does not "shift but sound".
-    let liquid = truck.liquid.is_some();
+    let vocabulary = truck.cargo_vocabulary();
     if condition < 1.0 {
-        return if liquid { "settled" } else { "secure" }.to_string();
+        return cargo_condition_text(condition, vocabulary).to_string();
     }
     format!(
         "{}, {condition:.0} percent",
-        cargo_condition_text(condition, liquid)
+        cargo_condition_text(condition, vocabulary)
     )
 }
 
@@ -254,11 +254,17 @@ impl DrivingState {
 
     pub fn announce_cargo_condition(&mut self, ctx: &mut GameContext) {
         let cargo_damage_pct = self.trip.truck.cargo_damage_pct;
-        let liquid = self.trip.truck.liquid.is_some();
         let outcome = cargo_outcome(cargo_damage_pct);
-        let words = cargo_condition_text(cargo_damage_pct, liquid);
+        let words = cargo_condition_text(cargo_damage_pct, self.trip.truck.cargo_vocabulary());
         ctx.audio.play("ui/warning");
-        let message = if self.terse_speech(ctx) {
+        let message = if self.trip.truck.livestock.is_some() {
+            let terse = self.terse_speech(ctx);
+            ff_core::sim::livestock::cattle_condition_line(
+                cargo_damage_pct,
+                terse,
+                !self.cargo_coaching_said,
+            )
+        } else if self.terse_speech(ctx) {
             let consequence = match outcome {
                 "exception" => "Exception on the bill.",
                 "claim" => "Claim likely.",
@@ -268,11 +274,10 @@ impl DrivingState {
         } else {
             let consequence = match outcome {
                 "exception" => {
-                    "The receiver will note an exception on the bill of lading and hold back part \
-                     of the pay."
+                    "The receiver will note the damage and hold back part of the pay."
                 }
                 "claim" => {
-                    "Claim territory now. The receiver will take it, and the carrier pays for \
+                    "Damaged enough for a claim. The receiver will take it, and the carrier pays for \
                      what you broke."
                 }
                 _ => "The dock will refuse a load in this state.",
@@ -373,7 +378,7 @@ impl DrivingState {
                     format!("Reduced power. Damage {damage:.0} percent.")
                 } else {
                     format!(
-                        "Reduced power. Damage is past {DAMAGE_DERATE_PCT:.0} percent; the engine \
+                        "Reduced power. Damage is past {DAMAGE_DERATE_PCT:.0} percent. The engine \
                          is holding back and burning more fuel."
                     )
                 };
@@ -382,7 +387,7 @@ impl DrivingState {
                     format!("Limp mode. Capped at {cap}.")
                 } else {
                     format!(
-                        "Limp mode. Damage is past {DAMAGE_LIMP_PCT:.0} percent; the engine is \
+                        "Limp mode. Damage is past {DAMAGE_LIMP_PCT:.0} percent. The engine is \
                          winding down to a {cap} cap."
                     )
                 };
@@ -414,14 +419,14 @@ impl DrivingState {
                 message = if terse {
                     format!("Damage {damage:.0} percent. Full power.")
                 } else {
-                    format!("Repair complete. Damage {damage:.0} percent; full power restored.")
+                    format!("Repair complete. Damage {damage:.0} percent. Full power restored.")
                 };
             } else if band == DAMAGE_BAND_REDUCED {
                 message = if terse {
                     format!("Reduced power. Damage {damage:.0} percent.")
                 } else {
                     format!(
-                        "Damage {damage:.0} percent. Limp mode is off; the truck is still in \
+                        "Damage {damage:.0} percent. Limp mode is off. The truck is still in \
                          reduced power."
                     )
                 };
@@ -495,7 +500,7 @@ impl DrivingState {
             );
         }
         format!(
-            "Out of service. Damage is past {DAMAGE_OUT_OF_SERVICE_PCT:.0} percent; the truck may \
+            "Out of service. Damage is past {DAMAGE_OUT_OF_SERVICE_PCT:.0} percent. The truck may \
              not be driven. {creep} to clear the lane, then stop on the shoulder for road \
              service. {}.",
             self.recovery_cost_text(ctx)
@@ -629,9 +634,10 @@ impl DrivingState {
         }
         self.bc_limiter_said = true;
         let message = if self.terse_speech(ctx) {
-            "Limiter, 105 kilometres an hour."
+            "Limiter, 105 kilometers per hour."
         } else {
-            "Speed limiter: British Columbia caps heavy trucks at 105 kilometres an hour."
+            "Speed limiter: British Columbia caps heavy trucks at 105 kilometers per hour, about 65 \
+             miles per hour."
         };
         ctx.say_event_with(
             message,
@@ -694,7 +700,18 @@ impl DrivingState {
         for component in &failures {
             component.clear(&mut self.trip.truck);
         }
+        accrue_on_duty_fatigue(self, ctx, BREAKDOWN_REPAIR_MIN);
+        let start_hour = self.absolute_game_hour(ctx, None);
         self.trip.game_minutes += BREAKDOWN_REPAIR_MIN;
+        record_duty_interval(
+            self,
+            ctx,
+            start_hour,
+            start_hour + BREAKDOWN_REPAIR_MIN / 60.0,
+            "on_duty_not_driving",
+            "",
+            None,
+        );
         hos_mut_of(ctx).on_duty(BREAKDOWN_REPAIR_MIN);
         ctx.audio.play("ui/error");
         let damage_pct = self.trip.truck.damage_pct;
@@ -748,7 +765,7 @@ impl DrivingState {
             )
         } else {
             format!(
-                "Roadside repair got the truck moving for {} dollars; damage is down to \
+                "Roadside repair got the truck moving for {} dollars. Damage is down to \
                  {damage_pct:.0} percent, still in reduced power. It took {:.0} hours and it is \
                  now {}. You have {} dollars. Press {} to restart the engine.",
                 fmt_grouped(cost, 0),
@@ -758,6 +775,17 @@ impl DrivingState {
                 ctx.control_hint("engine")
             )
         };
+        let restart = format!(
+            "Press {} to restart the engine.",
+            ctx.control_hint("engine")
+        );
+        let message = self.without_key_hint(ctx, message, &restart);
+        let message = self.with_touch_sentence(
+            ctx,
+            message,
+            &restart,
+            "Turn two fingers right to restart the engine.",
+        );
         ctx.say_event_with(message, SayEvent::new().category(SpeechCategory::Safety));
     }
 
@@ -778,7 +806,18 @@ impl DrivingState {
         self.record_equipment_event(ctx);
         let grounded = self.tractor_label(ctx);
         let spare = self.draw_yard_spare(ctx);
+        accrue_on_duty_fatigue(self, ctx, GROUNDED_SWAP_MIN);
+        let start_hour = self.absolute_game_hour(ctx, None);
         self.trip.game_minutes += GROUNDED_SWAP_MIN;
+        record_duty_interval(
+            self,
+            ctx,
+            start_hour,
+            start_hour + GROUNDED_SWAP_MIN / 60.0,
+            "on_duty_not_driving",
+            "",
+            None,
+        );
         hos_mut_of(ctx).on_duty(GROUNDED_SWAP_MIN);
         ctx.audio.play("ui/error");
         let terse = self.terse_speech(ctx);
@@ -871,13 +910,24 @@ impl DrivingState {
                 "Dispatch has taken the {grounded} out of service. The carrier covers the bill. \
                  {handover}. That cost {:.0} hours and it is now {}. Damage on the truck you are \
                  in is {damage_pct:.0} percent. Dispatch logged preventable equipment damage \
-                 against your record; a pattern of it costs the seat. Press {} to restart the \
+                 against your record. Repeated damage can cost you your job. Press {} to restart the \
                  engine.",
                 GROUNDED_SWAP_MIN / 60.0,
                 clock_text(self.trip.local_hour()),
                 ctx.control_hint("engine")
             )
         };
+        let restart = format!(
+            "Press {} to restart the engine.",
+            ctx.control_hint("engine")
+        );
+        let message = self.without_key_hint(ctx, message, &restart);
+        let message = self.with_touch_sentence(
+            ctx,
+            message,
+            &restart,
+            "Turn two fingers right to restart the engine.",
+        );
         ctx.say_event_with(message, SayEvent::new().category(SpeechCategory::Safety));
     }
 
@@ -976,6 +1026,7 @@ impl DrivingState {
         truck.cargo_damage_pct = old.cargo_damage_pct;
         truck.cargo_fragility = old.cargo_fragility;
         truck.liquid = old.liquid;
+        truck.livestock = old.livestock;
         truck.preventable_damage_pct = old.preventable_damage_pct;
         profile_of(ctx).load_truck_condition(&mut self.trip.truck);
         let damage_pct = self.trip.truck.damage_pct;
