@@ -610,13 +610,19 @@ fn coverage_reproduces_the_committed_file() {
     let rows = file.get("approaches").and_then(Value::as_object).unwrap();
     // Compared as the writer dumps them: the file is sorted, the block is built in order.
     let show = |v: &Value| pyjson::dumps(v, &pyjson::Options::indent(2).sorted());
-    // `street_limits` is written by `facility-limit-merge` from the run it
-    // merged, not from the rows, so it is left out of the comparison.
-    let mut stored = file.get("coverage").unwrap().clone();
-    if let Value::Object(block) = &mut stored {
-        block.remove("street_limits");
+    // These fields record decisions made during the routing or limit merge.
+    // The committed routes cannot recover the candidates those runs rejected.
+    let mut stored = file.get("coverage").unwrap().as_object().unwrap().clone();
+    for field in [
+        "street_limits",
+        "exit_chains_left_out_no_trip_takes",
+        "exit_chains_left_out_slower_by_the_wheel",
+        "exit_chains_left_out_slower_than_today",
+        "rebaked_chains_kept_as_stored_slower",
+    ] {
+        stored.remove(field);
     }
-    assert_eq!(show(&approach_coverage(rows)), show(&stored));
+    assert_eq!(show(&approach_coverage(rows)), show(&Value::Object(stored)));
 }
 
 #[test]

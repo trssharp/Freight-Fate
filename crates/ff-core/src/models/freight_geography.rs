@@ -811,7 +811,9 @@ mod tests {
     fn malformed_or_mislabeled_provenance_is_rejected_without_panicking() {
         assert!(parse_freight_geography("{not json").is_err());
 
-        let text = read_data_text("freight_geography.json").unwrap();
+        let text = read_data_text("freight_geography.json")
+            .unwrap()
+            .replace("\r\n", "\n");
         // Hand-set numbers claiming a derivation are refused.
         let bad_base = text.replacen(r#""kind": "assumed""#, r#""kind": "derived""#, 1);
         assert!(parse_freight_geography(&bad_base).is_err());
