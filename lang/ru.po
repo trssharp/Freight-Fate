@@ -1888,6 +1888,9 @@ msgstr "Сортировка: исходный порядок"
 msgid "{key}, sound_taken"
 msgstr ""
 
+msgid "launching"
+msgstr ""
+
 msgid "active"
 msgstr ""
 
@@ -12490,6 +12493,9 @@ msgstr "зафиксировано"
 msgid "released"
 msgstr "отпущено"
 
+msgid "gas"
+msgstr "газ"
+
 msgid "diesel-price"
 msgstr "diesel-price"
 
@@ -15542,6 +15548,9 @@ msgstr "Игрок держит клавишу гудка."
 msgid "It means you braked hard, which you know."
 msgstr "Он означает, что вы резко затормозили, а это вы и так знаете."
 
+msgid "The brake valve as you press the pedal, right after you pressed it."
+msgstr ""
+
 msgid "The air letting off after you released the brake pedal."
 msgstr "Воздух стравливается после того, как вы отпустили педаль тормоза."
 
@@ -15838,9 +15847,6 @@ msgstr ""
 
 msgid "deciding"
 msgstr ""
-
-msgid "gas"
-msgstr "газ"
 
 msgid "spent"
 msgstr ""
@@ -16163,6 +16169,33 @@ msgstr "экран"
 msgid "system"
 msgstr "system"
 
+msgid "choose"
+msgstr ""
+
+msgid "back"
+msgstr "back"
+
+msgid "Steer left"
+msgstr "Руль влево"
+
+msgid "Steer right"
+msgstr "Руль вправо"
+
+msgid "Horn"
+msgstr "Гудок"
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Driving commands"
+msgstr "Команды вождения"
+
+msgid "Toggle gas"
+msgstr ""
+
+msgid "Toggle brake"
+msgstr ""
+
 #. placeholders: {spacing}
 msgid ", {spacing} ms after the last press"
 msgstr ", через {spacing} мс после последнего нажатия"
@@ -16359,6 +16392,18 @@ msgstr "recording"
 msgid "tilt {key}; tilt_level {angle}; tilt_angle {angle2}"
 msgstr ""
 
+msgid "Gas released."
+msgstr ""
+
+msgid "Brake released."
+msgstr "Тормоз отпущен."
+
+msgid "Gas latched."
+msgstr ""
+
+msgid "Brake latched."
+msgstr "Тормоз зафиксирован."
+
 msgid "title"
 msgstr "title"
 
@@ -16433,12 +16478,6 @@ msgstr "Газ"
 msgid "Brake"
 msgstr "Тормоз"
 
-msgid "Steer left"
-msgstr "Руль влево"
-
-msgid "Steer right"
-msgstr "Руль вправо"
-
 msgid "Straighten up"
 msgstr "Выровнять руль"
 
@@ -16447,9 +16486,6 @@ msgstr "Включить или выключить двигатель"
 
 msgid "Parking brake"
 msgstr "Стояночный тормоз"
-
-msgid "Horn"
-msgstr "Гудок"
 
 msgid "Driver window down or up"
 msgstr "Опустить или поднять окно водителя"
@@ -16677,9 +16713,6 @@ msgstr "{spoken} и {spoken2}"
 msgid "or"
 msgstr "или"
 
-msgid "Pause"
-msgstr "Пауза"
-
 msgid "Driving command list"
 msgstr "Список команд вождения"
 
@@ -16775,14 +16808,8 @@ msgstr ""
 msgid "Nothing"
 msgstr "Ничего"
 
-msgid "choose"
-msgstr ""
-
 msgid "resume"
 msgstr ""
-
-msgid "back"
-msgstr "back"
 
 msgid ""
 "Flick right or left to move and double tap to choose. Flick down with two "
@@ -18493,6 +18520,28 @@ msgstr "сейчас"
 msgid "{name_list} went off duty."
 msgstr "{name_list} закончили смену."
 
+msgid "Total Miles Driven"
+msgstr ""
+
+msgid "Completed Deliveries"
+msgstr ""
+
+msgid "Lifetime Earnings"
+msgstr ""
+
+msgid "Career Level"
+msgstr ""
+
+msgid "On-Time Delivery Streak"
+msgstr ""
+
+#. placeholders: {display_name}
+msgid "Signed in to Game Center as {display_name}."
+msgstr ""
+
+msgid "Could not sign in to Game Center. Check Game Center in iOS Settings."
+msgstr ""
+
 #. placeholders: {path}
 msgid "The log is saved as {path}."
 msgstr "Журнал сохранён как {path}."
@@ -19279,9 +19328,6 @@ msgstr ""
 "Топливо, ремонт, износ грузовика, программы прицепов и резервы бизнеса "
 "оплачиваются из ваших денег."
 
-msgid "Next: the dispatch board."
-msgstr "Дальше: доска заказов."
-
 #. placeholders: {prefix}, {carrier_name}
 msgid "{prefix}First-day briefing: welcome aboard {carrier_name}."
 msgstr "{prefix}Инструктаж первого дня: добро пожаловать в {carrier_name}."
@@ -19303,6 +19349,9 @@ msgid ""
 msgstr ""
 "Новичку диспетчер сам назначает груз и маршрут, а отказ от назначения "
 "записывается в историю работы."
+
+msgid "Next: the dispatch board."
+msgstr "Дальше: доска заказов."
 
 msgid "level"
 msgstr "level"
@@ -20474,8 +20523,10 @@ msgstr "Часы, день карьеры и погода снаружи."
 msgid "Logbook"
 msgstr "Путевой журнал"
 
-msgid "Recent logbook entries."
-msgstr "Последние записи журнала режима труда и отдыха."
+msgid "Your hours left to drive, then recent logbook entries."
+msgstr ""
+"Оставшееся время вождения, затем последние записи журнала режима труда и "
+"отдыха."
 
 msgid "Sleep 10 hours"
 msgstr "Поспать 10 часов"
@@ -23880,6 +23931,11 @@ msgid "No route stop is nearby. You can pull over and rest on the shoulder."
 msgstr ""
 "Остановок на маршруте поблизости нет. Можно съехать на обочину и отдохнуть."
 
+msgid ""
+"To change direction, stop and choose Reverse or Shift up from Driving "
+"commands, Gears and engine brake. Gas drives in either direction."
+msgstr ""
+
 #. placeholders: {pickup_facility_text}
 msgid ""
 "Pickup: drive to {pickup_facility_text}, stop at the gate, check in and "
@@ -23891,6 +23947,19 @@ msgstr ""
 msgid "At your destination, stop, then dock and deliver. "
 msgstr ""
 "В пункте назначения остановитесь, затем встаньте к доку и сдайте груз. "
+
+#. one sentence of a longer line
+msgid "Press again to release."
+msgstr ""
+
+#. placeholders: {up}, {down}
+#. one sentence of a longer line
+msgid "Press {up} for gas or {down} for brake."
+msgstr ""
+
+#. placeholders: {up}, {down}
+msgid "Press {up} for gas or {down} for brake. Press again to release."
+msgstr ""
 
 #. placeholders: {up}, {down}
 msgid "Hold {up} to accelerate, {down} to brake."
@@ -24411,6 +24480,10 @@ msgid ""
 msgstr ""
 "При полном удержании полосы наклон влево или вправо меняет одну полосу."
 
+msgid ""
+"Pull and release a trigger to latch the pedal; pull again to release it."
+msgstr ""
+
 msgid "Hold the right bumper for the clutch."
 msgstr "Удерживайте правый бампер для сцепления."
 
@@ -24563,6 +24636,11 @@ msgid ""
 msgstr ""
 "Любую из этих кнопок можно переназначить в разделе «Настройки», «Игровой "
 "процесс», «Управление», «Кнопки геймпада»."
+
+msgid ""
+"Start the gas or brake gesture, then lift. Repeat the gesture to release "
+"the pedal. "
+msgstr ""
 
 msgid ""
 "A flick is one step. A swipe and hold is continuous. Everything works "
@@ -25085,11 +25163,14 @@ msgstr "Полоса {name} здесь закрыта."
 msgid "Changing to the {lane_label} lane."
 msgstr "Перестраиваемся в полосу {lane_label}."
 
-msgid "Brake released."
-msgstr "Тормоз отпущен."
+msgid "Stop before changing direction."
+msgstr ""
 
-msgid "Brake latched."
-msgstr "Тормоз зафиксирован."
+msgid "Reverse selected."
+msgstr ""
+
+msgid "Forward gear selected."
+msgstr "Включена передача вперёд."
 
 #. placeholders: {grouped}, {level}
 msgid "{grouped} experience to level {level}"
@@ -30809,9 +30890,6 @@ msgstr "Радио и рация"
 msgid "Hours and clock"
 msgstr "Часы и время"
 
-msgid "Driving commands"
-msgstr "Команды вождения"
-
 msgid "Tilt steering treats the way you hold the phone now as level."
 msgstr ""
 
@@ -34827,6 +34905,10 @@ msgstr "{co_driver_name}: пройдено {distance_text}"
 msgid " and fueled at {stop}"
 msgstr " и заправка в {stop}"
 
+#. placeholders: {cost}
+msgid "Fuel on this shift cost {cost}."
+msgstr ""
+
 #. placeholders: {co_driver_name}, {round}
 msgid ""
 "You pay {co_driver_name} {round} percent of the settlement for the miles "
@@ -35263,6 +35345,10 @@ msgstr "{co_driver_name} сделал 30-минутный перерыв: {place
 msgid "{co_driver_name} stopped at {place}."
 msgstr "{co_driver_name} остановился: {place}."
 
+#. placeholders: {money_text}
+msgid "The fuel cost {money_text}."
+msgstr ""
+
 #. one sentence of a longer line
 msgid "The inspection decal got the truck waved through."
 msgstr "Благодаря наклейке о проверке грузовик пропустили."
@@ -35407,9 +35493,6 @@ msgstr ""
 #. one sentence of a longer line
 msgid "Press {brake_hint} to release the parking brake."
 msgstr "Нажмите {brake_hint}, чтобы отпустить стояночный тормоз."
-
-msgid "Forward gear selected."
-msgstr "Включена передача вперёд."
 
 msgid "Reverse selected. Backing slowly."
 msgstr "Включён задний ход. Медленно сдаём назад."
@@ -36794,6 +36877,75 @@ msgid "You are still in reverse, backing away from your destination."
 msgstr "Вы всё ещё на заднем ходу и удаляетесь от места доставки."
 
 msgid ""
+"Check your Game Center sign-in, open your Game Center achievements or "
+"leaderboards, or sync your earned progress now."
+msgstr ""
+
+msgid "Game Center"
+msgstr ""
+
+#. placeholders: {display_name}
+msgid "Game Center: signed in as {display_name}"
+msgstr ""
+
+msgid "Game Center: signing in"
+msgstr ""
+
+msgid "Sign in to Game Center"
+msgstr ""
+
+msgid "Game Center: unavailable"
+msgstr ""
+
+msgid "Signing in to Game Center."
+msgstr ""
+
+msgid "Game Center is only available on iPhone and iPad."
+msgstr ""
+
+msgid "Sign in to Game Center first."
+msgstr ""
+
+#. placeholders: {label}
+msgid "Opening {label}."
+msgstr ""
+
+#. placeholders: {achievements}, {scores}
+msgid ""
+"Sent {achievements} achievements and {scores} leaderboards to Game Center."
+msgstr ""
+
+msgid "Your Game Center account status. Activate to sign in."
+msgstr ""
+
+msgid "Open Game Center"
+msgstr ""
+
+msgid "Open the Apple Game Center dashboard."
+msgstr ""
+
+msgid "Game Center achievements"
+msgstr ""
+
+msgid "View your unlocked Freight Fate achievements in Game Center."
+msgstr ""
+
+msgid "Game Center leaderboards"
+msgstr ""
+
+msgid "Compare your miles, deliveries, earnings, level, and streaks."
+msgstr ""
+
+msgid "Sync progress now"
+msgstr ""
+
+msgid "Send your earned achievements and career stats to Game Center."
+msgstr ""
+
+msgid "Return to the main menu."
+msgstr ""
+
+msgid ""
 "Up and Down choose a group of sounds, Enter opens it, Escape goes back. "
 "Inside a group, Enter plays a sound and F1 explains it."
 msgstr ""
@@ -37564,6 +37716,9 @@ msgstr ""
 "Водители в рейсе, ваш аккаунт orinks.net, резервное копирование в облако и "
 "восстановление, а также статус в Discord."
 
+msgid "Check your Game Center sign-in, achievements, and leaderboards."
+msgstr ""
+
 msgid "How to play"
 msgstr "Как играть"
 
@@ -38288,20 +38443,29 @@ msgid ""
 msgstr "Одно нажатие {control_brake} отпускает его, и газ тоже."
 
 #. one sentence of a longer line
-msgid "Tap the brake, then press it again and hold half a second."
-msgstr "Коротко нажмите тормоз, затем нажмите снова и держите полсекунды."
+msgid ""
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second."
+msgstr ""
 
 #. placeholders: {control_brake}
 msgid ""
-"Tap the brake, then press it again and hold half a second. A click means "
-"the brake now holds by itself. One press of {control_brake} releases it, "
-"and so does the accelerator. The throttle key never latches. Presets never "
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second. A click means the brake now holds by itself. One press of "
+"{control_brake} releases it, and so does the accelerator. Presets never "
 "change this."
 msgstr ""
-"Коротко нажмите тормоз, затем нажмите снова и держите полсекунды. Щелчок "
-"значит, что тормоз теперь держит сам. Одно нажатие {control_brake} "
-"отпускает его, и газ тоже. Клавиша газа никогда не фиксируется. "
-"Предустановки это никогда не меняют."
+
+msgid "Toggle pedals"
+msgstr ""
+
+msgid ""
+"Press and release gas or brake to keep it on. Press it again to let it go, "
+"or press the other pedal to switch. On a controller, a full pull of the "
+"brake trigger is the emergency brake. To change direction, stop and choose "
+"Reverse or Shift up in Driving commands, Gears and engine brake. This "
+"replaces Latching brake while on."
+msgstr ""
 
 msgid "Predictive cruise"
 msgstr "Прогнозирующий круиз-контроль"
@@ -39052,21 +39216,6 @@ msgstr ""
 msgid "Menu movement, selection, warning, and cash sounds."
 msgstr "Звуки перемещения по меню, выбора, предупреждений и денег."
 
-msgid "keeps playing"
-msgstr ""
-
-msgid "pauses"
-msgstr ""
-
-#. placeholders: {value}
-msgid "Other apps' audio: {value}"
-msgstr ""
-
-msgid ""
-"Keeps playing lets music or a podcast from another app play along with the "
-"game. Pauses stops it when the game starts."
-msgstr ""
-
 msgid "Controller: disabled"
 msgstr "Геймпад: выключен"
 
@@ -39509,9 +39658,9 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Brake briefly, lift, then swipe down and hold again for half a second. A "
-"click means the brake now holds by itself. Brake again or accelerate to "
-"release it. The gas never latches. Presets never change this."
+"With Toggle pedals off, brake briefly, lift, then swipe down and hold again "
+"for half a second. A click means the brake now holds by itself. Brake again "
+"or accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -39522,24 +39671,22 @@ msgstr "Щелчок значит, что тормоз теперь держит
 msgid "Brake again or accelerate to release it."
 msgstr ""
 
-#. placeholders: {brake}
-#. one sentence of a longer line
-msgid "Brake briefly, lift, then {brake} again for half a second."
-msgstr ""
-
-#. placeholders: {brake}
-msgid ""
-"Brake briefly, lift, then {brake} again for half a second. A click means "
-"the brake now holds by itself. Brake again or accelerate to release it. The "
-"gas never latches. Presets never change this."
-msgstr ""
-
 #. one sentence of a longer line
 msgid "Presets never change this."
 msgstr "Наборы помощников это никогда не меняют."
 
+#. placeholders: {brake}
 #. one sentence of a longer line
-msgid "The gas never latches."
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second."
+msgstr ""
+
+#. placeholders: {brake}
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second. A click means the brake now holds by itself. Brake again or "
+"accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -43134,24 +43281,9 @@ msgid ""
 "{do_help} for the wheel's help."
 msgstr ""
 
-#. one sentence of a longer line
-msgid "Flick left or right with three fingers to tune the radio."
-msgstr ""
-
-#. one sentence of a longer line
-msgid "Flick left or right with two fingers to review messages."
-msgstr ""
-
-#. placeholders: {do_radio}
 msgid ""
 "Flick left or right with two fingers to review messages. Flick left or "
-"right with three fingers to tune the radio. {do_radio} to switch it on or "
-"off."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-msgid "{do_radio} to switch it on or off."
+"right with three fingers to tune the radio."
 msgstr ""
 
 #. placeholders: {do_previous_message}, {do_next_message}
@@ -43161,22 +43293,17 @@ msgid ""
 "the next."
 msgstr ""
 
-#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}, {do_radio}
+#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}
 msgid ""
 "{do_previous_message} for the previous message, and {do_next_message} for "
 "the next. {do_radio_tune_prev} to tune back, and {do_radio_tune_next} to "
-"tune forward. {do_radio} to switch the radio on or off."
+"tune forward."
 msgstr ""
 
 #. placeholders: {do_radio_tune_prev}, {do_radio_tune_next}
 #. one sentence of a longer line
 msgid ""
 "{do_radio_tune_prev} to tune back, and {do_radio_tune_next} to tune forward."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-msgid "{do_radio} to switch the radio on or off."
 msgstr ""
 
 msgid ""
@@ -43548,6 +43675,11 @@ msgid ""
 msgstr ""
 
 #. placeholders: {do_radio}
+#. one sentence of a longer line
+msgid "{do_radio} to switch it on or off."
+msgstr ""
+
+#. placeholders: {do_radio}
 msgid ""
 "The radio plays while the engine runs. {do_radio} to switch it on or off. "
 "{{a:radio_tune_next}} tunes forward, and {{a:radio_tune_prev}} tunes "
@@ -43590,6 +43722,36 @@ msgid "flick left or right to change lanes"
 msgstr ""
 
 msgid "swipe left or right and hold to steer"
+msgstr ""
+
+#. placeholders: {do_fuel}
+msgid "To hear fuel and remaining range, {do_fuel}."
+msgstr ""
+
+#. placeholders: {do_speed_limit}
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, "
+"{do_speed_limit}."
+msgstr ""
+
+#. placeholders: {do_radio}
+msgid "{do_radio} to switch the radio on or off."
+msgstr ""
+
+msgid ""
+"To hear fuel and remaining range, scrub with two fingers to pause, then "
+"open Driving commands, Truck, and Fuel."
+msgstr ""
+
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, scrub with "
+"two fingers to pause, then open Driving commands, Speed and cruise, and "
+"Posted speed limit."
+msgstr ""
+
+msgid ""
+"Scrub with two fingers to pause, then open Driving commands. Flick to a "
+"command and double tap to run it."
 msgstr ""
 
 msgid ""
@@ -43771,9 +43933,7 @@ msgid ""
 "reports, plus Driver apps."
 msgstr ""
 
-msgid ""
-"Under Speed and cruise, Posted speed limit reads the limit, the zone, and "
-"how far over you are. Safe speed is there too."
+msgid "Safe speed is under Speed and cruise."
 msgstr ""
 
 msgid ""
@@ -43794,9 +43954,6 @@ msgstr ""
 msgid ""
 "Where am I has the state, the road, the town or nearest town, the "
 "direction, and the county."
-msgstr ""
-
-msgid "Under Truck, Fuel reads fuel and range."
 msgstr ""
 
 msgid ""
@@ -43872,11 +44029,6 @@ msgid ""
 msgstr ""
 
 msgid ""
-"On iPhone and iPad, Other apps' audio decides whether music or a podcast "
-"from another app keeps playing along with the game."
-msgstr ""
-
-msgid ""
 "Driving speech chooses Standard, Quiet, or Urgent only announcements. "
 "Readouts still answer when asked. Place names and roadside chatter have "
 "separate controls."
@@ -43947,8 +44099,25 @@ msgstr ""
 "Для профиля нужен ваш аккаунт orinks.net. Сначала выберите «Настроить "
 "аккаунт orinks.net»."
 
+msgid "Checking whether this computer is still signed in to orinks.net."
+msgstr ""
+
+msgid "guest-account-check"
+msgstr ""
+
+msgid "Could not check your orinks.net sign-in. Try again."
+msgstr ""
+
 msgid "Your orinks.net account is connected, so there's no guest driver."
 msgstr "Ваш аккаунт orinks.net подключён, поэтому гостевого водителя нет."
+
+msgid ""
+"orinks.net no longer accepts this sign-in. Choose Drive online as a guest, "
+"or set up your account again."
+msgstr ""
+
+msgid "Could not remove the old sign-in from this computer. Try again."
+msgstr ""
 
 #. placeholders: {display_name}
 msgid "Guest name: {display_name}"
@@ -43959,31 +44128,6 @@ msgstr "Гостевой водитель: выключен, аккаунт по
 
 msgid "Drive online as a guest"
 msgstr "Онлайн как гость"
-
-msgid "The browser could not be opened. The address is on your clipboard."
-msgstr "Не удалось открыть браузер. Адрес скопирован в буфер обмена."
-
-#. placeholders: {url}
-#. one sentence of a longer line
-msgid "Go to {url} in any browser."
-msgstr "Откройте {url} в любом браузере."
-
-#. one sentence of a longer line
-msgid ""
-"The browser could not be opened and the clipboard did not take the address."
-msgstr ""
-"Не удалось открыть браузер, и адрес не удалось скопировать в буфер обмена."
-
-#. placeholders: {url}
-msgid ""
-"The browser could not be opened and the clipboard did not take the address. "
-"Go to {url} in any browser."
-msgstr ""
-"Не удалось открыть браузер, и адрес не удалось скопировать в буфер обмена. "
-"Откройте {url} в любом браузере."
-
-msgid " The address is also on your clipboard."
-msgstr " Адрес также скопирован в буфер обмена."
 
 #. placeholders: {clipboard_note}
 msgid "Opening your driver setup page in your browser.{clipboard_note}"
@@ -44201,6 +44345,9 @@ msgstr ""
 msgid "Hear your guest name or ask orinks.net for a new one."
 msgstr "Услышать своё гостевое имя или попросить у orinks.net новое."
 
+msgid "Check whether this computer is still signed in to orinks.net."
+msgstr ""
+
 msgid ""
 "Puts you on the drivers board under a name orinks.net picks, with no "
 "account. A profile and cloud backup need an account."
@@ -44284,6 +44431,12 @@ msgstr ""
 "не сохранения и не личные данные. Нужен запущенный Discord, профиль "
 "водителя не нужен."
 
+msgid "Delete account"
+msgstr ""
+
+msgid "Start deleting your orinks.net account and cloud backups."
+msgstr ""
+
 #. placeholders: {on_off}
 msgid "Resume careers from other devices: {on_off}"
 msgstr "Продолжать карьеры с других устройств: {on_off}"
@@ -44295,6 +44448,59 @@ msgstr ""
 "При возврате в главное меню проверяет, нет ли более нового прогресса. "
 "Сначала один раз восстановите здесь каждую карьеру; при конфликте "
 "сохранений выбор за вами в «Облачном копировании»."
+
+msgid " The address is also on your clipboard."
+msgstr " Адрес также скопирован в буфер обмена."
+
+msgid "The browser could not be opened. The address is on your clipboard."
+msgstr "Не удалось открыть браузер. Адрес скопирован в буфер обмена."
+
+#. placeholders: {url}
+#. one sentence of a longer line
+msgid "Go to {url} in any browser."
+msgstr "Откройте {url} в любом браузере."
+
+#. one sentence of a longer line
+msgid ""
+"The browser could not be opened and the clipboard did not take the address."
+msgstr ""
+"Не удалось открыть браузер, и адрес не удалось скопировать в буфер обмена."
+
+#. placeholders: {url}
+msgid ""
+"The browser could not be opened and the clipboard did not take the address. "
+"Go to {url} in any browser."
+msgstr ""
+"Не удалось открыть браузер, и адрес не удалось скопировать в буфер обмена. "
+"Откройте {url} в любом браузере."
+
+#. placeholders: {clipboard_note}
+msgid "Opening the account deletion page in your browser.{clipboard_note}"
+msgstr ""
+
+#. one sentence of a longer line
+msgid "Careers saved on your device stay there."
+msgstr ""
+
+#. one sentence of a longer line
+msgid "Confirm deletion in your browser."
+msgstr ""
+
+#. one sentence of a longer line
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups."
+msgstr ""
+
+#. placeholders: {current}
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups. Careers saved on your device stay there. "
+"Confirm deletion in your browser. {current}"
+msgstr ""
+
+msgid "Open account deletion page"
+msgstr ""
 
 msgid "Connect to orinks.net"
 msgstr "Подключение к orinks.net"
@@ -47439,6 +47645,23 @@ msgstr "смахивание влево"
 
 msgid "flick right"
 msgstr "смахивание вправо"
+
+#~ msgid "Recent logbook entries."
+#~ msgstr "Последние записи журнала режима труда и отдыха."
+
+#~ msgid "Tap the brake, then press it again and hold half a second."
+#~ msgstr "Коротко нажмите тормоз, затем нажмите снова и держите полсекунды."
+
+#~ msgid ""
+#~ "Tap the brake, then press it again and hold half a second. A click means "
+#~ "the brake now holds by itself. One press of {control_brake} releases it, "
+#~ "and so does the accelerator. The throttle key never latches. Presets never "
+#~ "change this."
+#~ msgstr ""
+#~ "Коротко нажмите тормоз, затем нажмите снова и держите полсекунды. Щелчок "
+#~ "значит, что тормоз теперь держит сам. Одно нажатие {control_brake} "
+#~ "отпускает его, и газ тоже. Клавиша газа никогда не фиксируется. "
+#~ "Предустановки это никогда не меняют."
 
 #~ msgid ""
 #~ "The radio plays while the engine runs. A three-finger flick right tunes "

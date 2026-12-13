@@ -4,18 +4,10 @@
 
 ### Added
 
-- **On Android with TalkBack suspended, text fields have a talking keyboard.** Slide to hear keys, lift to type, flick up or down to move the cursor.
+- **Toggle pedals lets you keep gas or brake on without holding the control.** Press the same pedal again to release it.
 
-- **On iPhone and iPad, VoiceOver can read the current text in an open field without submitting it.**
-- **On a phone or tablet, a three-finger hold while driving switches the radio on or off.** Touch gestures settings can move it.
-- **On a phone or tablet, every tap, flick and turn at the wheel can run another command.** Settings lists them under Driving gestures.
-- **On a phone or tablet, the holds at the wheel can run other commands too.** Gas and brake can swap holds, but always keep one.
-- **On a phone or tablet, spoken prompts and How to play name the gesture you chose for each command.**
-- **On a phone or tablet, menu gestures can run other commands too.** Settings lists them under Menu gestures.
-
-- **Tilt steering has a Tilt dead zone setting, and Tilt for full steering now reaches 60 degrees.** Raising either keeps small phone movements from steering.
+- **Delete account in the Online menu opens the orinks.net account deletion page.**
 - **Settings, Audio now has Outside sounds volume and Road surface volume.** Birds, insects, rivers, seams and bridge joints no longer share a volume with weather or gameplay cues.
-- **On iPhone and iPad, music or a podcast from another app keeps playing under the game.** Settings, Audio, Other apps' audio set to Pauses stops it instead.
 - **Page Up and Page Down now move ten options at a time in every menu.**
 - **Tires hum on steel grate bridge decks.** The pitch rises and falls with your speed.
 - **Driver apps and the Online menu have a Newspaper, the weekly driver paper from orinks.net.** Each section reads as a list of lines: driver news, records, carrier standings and the back page.
@@ -24,6 +16,7 @@
 
 - **You stay on duty at the terminal between loads.** Quitting to the main menu, or half an hour there, takes you off.
 - **A pause shorter than a minute no longer shows on the drivers list.** A longer one still shows you as paused.
+- **The terminal's Logbook help now says it reads your hours left to drive.** Those lines come first, before the recent entries.
 
 ### Improved
 
@@ -35,28 +28,21 @@
 
 ### Fixed
 
+- **Fuel your co-driver buys while you sleep now says what it cost.** The wake-up summary and their note name the dollars taken from your money.
+- **The automatic engine brake stays off when armed at cruising speed on mild grades or when cruise slows for lower limits on flats.**
+- **Interstate routes hold highway speed past towns.** The limit no longer drops to 25 or 30 at a city, before the receiver's exit, or mid-route.
 - **The Made It Through December achievement now waits for December to end.** A delivery in January or February earns it.
 - **Loading at a pickup no longer takes you off duty.**
 - **Driving in real time no longer takes you off duty every half hour.** You stay on the drivers list for as long as the truck is moving.
-- **Leaving the app at the wheel now shows you as paused on the drivers list.** You used to go off duty a few minutes into a call.
-- **On Android, letters typed on a keyboard now reach the driver name and other text fields.** Each letter is spoken as you type it.
-- **On Android, the Back gesture goes back in the game instead of leaving it,** the same as a two-finger scrub.
-- **On a phone or tablet, a gesture given a radio tuning, volume or category command now works.**
 - **Radio status says whether the station is a favorite.** O only saves it; Shift+O removes it. (#897)
 - **Saving a radio favorite keeps your place on the dial.** (#825)
 - **Call dispatch has a Back option to hang up.** (#823)
 - **Hours of service and the trip clock stay in step when time slows for a turn.** (#817)
 
 - **Changing the Speech voice or quitting no longer crashes on Windows with SAPI voices, third-party voices included.**
-- **VoiceOver announces the driver-name prompt after the on-screen keyboard opens on iPhone and iPad.**
-- **On iPhone and iPad, VoiceOver reads the keys during name entry.** Use the Characters rotor to move the cursor before typing or deleting.
-- **On iPhone and iPad, VoiceOver names text fields by what they ask for, such as Driver name.**
-- **On phones and tablets, the first-day briefing explains how to go back and save your career before returning to the main menu.**
 - **Cruise no longer slows on the highway for a town limit past your exit,** then speeds up again before the exit. It eases to its exit speed by the exit.
 - **The ramp curve warning comes before the exit when the truck needs more room than the exit lane to slow.**
 - **The GPS no longer calls a speed limit drop that lies past the exit you are taking.**
-- **Closing the game from Android's recent apps screen no longer offers a problem report at the next start.** It also no longer reads the menu as it closes.
-- **On Android, a Bluetooth keyboard is no longer taken for a controller.** Its arrow keys work as arrow keys while driving and in menus.
 - **The engine cab sound no longer has a short, phasey echo.**
 - **The Logbook now includes driving, unloading and 30-minute breaks in its entries and daily totals.**
 - **Weather reports and alerts now use the selected language.** Players hear over a thousand fewer English lines.
@@ -67,7 +53,7 @@
 - **Cruise now keeps the truck at chain speed downhill.** It used to drift over and wear the chains faster.
 - **"Too fast for chains" is now spoken every time you go over, not once per drive.**
 - **Left curve calls say "left" again in every language.** They are spoken in English for now.
-- **The hours of service countdown plays a chime again.** The alarm tone is still kept for a violation.
+- **The hours of service countdown plays its old warning tone again.** It no longer sounds like a menu notice.
 - **Lines that were said twice or late are now said once, in order.** This covers the first drive, stop arrivals and leaving Settings.
 - **An open weigh station is announced once, then its exit signal.** The stop callout that repeated it is gone.
 - **Report a problem now says plainly when orinks.net cannot be reached.** It used to read the error text aloud.
@@ -88,6 +74,40 @@
 - **Exit, stop, fuel and road report calls no longer end in "ahead".** "Signal set for exit 323, 5 miles."
 - **F1 in a text field now repeats how the field works.**
 - **The manual now explains which NVDA Braille settings show Freight Fate's menu text.**
+
+### Mobile
+
+- **On iPhone and iPad, Game Center now tracks 100 achievements across every category.** Already-earned badges backfill automatically the next time you sign in.
+- **On iPhone and iPad, Game Center signs you in and syncs achievements and leaderboards.** Open Game Center from the main menu to check status or view standings.
+- **On iPhone and iPad, custom actions let you navigate menus, steer, sound the horn, pause, and toggle pedals without swiping or holding.**
+
+- **On iPhone and iPad, your truck keeps driving while the screen is locked or another app is open.** Phone calls still pause the drive.
+- **On iPhone and iPad, VoiceOver Direct Touch lets go when a call comes in.**
+- **On iPhone and iPad, game audio stays quiet during calls and comes back when they end.**
+- **On iPhone and iPad, VoiceOver no longer announces the Freight Fate touch area as adjustable.**
+- **On Android with TalkBack suspended, text fields have a talking keyboard.** Slide to hear keys, lift to type, flick up or down to move the cursor.
+- **On iPhone and iPad, VoiceOver can read the current text in an open field without submitting it.**
+- **On a phone or tablet, a three-finger hold while driving switches the radio on or off.** Touch gestures settings can move it.
+- **On a phone or tablet, every tap, flick and turn at the wheel can run another command.** Settings lists them under Driving gestures.
+- **On a phone or tablet, the holds at the wheel can run other commands too.** Gas and brake can swap holds, but always keep one.
+- **On a phone or tablet, spoken prompts and How to play name the gesture you chose for each command.**
+- **On a phone or tablet, menu gestures can run other commands too.** Settings lists them under Menu gestures.
+- **Tilt steering has a Tilt dead zone setting, and Tilt for full steering now reaches 60 degrees.** Raising either keeps small phone movements from steering.
+- **On iPhone and iPad, music or a podcast from another app always plays alongside the game.** There is no longer an Other apps' audio setting.
+- **On phones and tablets, How to play and the first-day briefing teach the fuel, speed limit, and radio power controls.**
+- **On iPhone and iPad, game sounds come back as soon as a phone call ends.** They could stay silent for up to 16 seconds.
+- **Leaving the app at the wheel now shows you as paused on the drivers list.** You used to go off duty a few minutes into a call.
+- **On iPhone and iPad, the game no longer reports a crash after iOS starts it in the background before you open it.** Game sounds start once the game is on screen.
+- **On iPhone and iPad, reopening after a normal closure or TestFlight update no longer triggers a crash report.**
+- **On Android, letters typed on a keyboard now reach the driver name and other text fields.** Each letter is spoken as you type it.
+- **On Android, the Back gesture goes back in the game instead of leaving it,** the same as a two-finger scrub.
+- **On a phone or tablet, a gesture given a radio tuning, volume or category command now works.**
+- **VoiceOver announces the driver-name prompt after the on-screen keyboard opens on iPhone and iPad.**
+- **On iPhone and iPad, VoiceOver reads the keys during name entry.** Use the Characters rotor to move the cursor before typing or deleting.
+- **On iPhone and iPad, VoiceOver names text fields by what they ask for, such as Driver name.**
+- **On phones and tablets, the first-day briefing explains how to go back and save your career before returning to the main menu.**
+- **Closing the game from Android's recent apps screen no longer offers a problem report at the next start.** It also no longer reads the menu as it closes.
+- **On Android, a Bluetooth keyboard is no longer taken for a controller.** Its arrow keys work as arrow keys while driving and in menus.
 
 ## 1.9.7 - 2026-11-21
 

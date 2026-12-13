@@ -164,6 +164,7 @@ pub enum Command {
         /// way the phone does while Practice gestures is open.
         length: Option<u16>,
     },
+    IosCustomAction(crate::app::ios_actions::CustomAction),
     /// Raw finger events through the shared recognizer, each at its time
     /// from the call's start.
     Fingers {
@@ -732,6 +733,10 @@ impl AgentPolicy {
                     )),
                 }
                 text.push_str(&format!("\nTILT: {}.", input.tilt_status()));
+                text.push_str(&format!(
+                    "\nTOGGLE PEDALS: {}.",
+                    input.toggle_pedal_status()
+                ));
                 let moved = input.bindings().touch_saved();
                 text.push_str(&format!(
                     "\nTOUCH BINDINGS: {}.",
@@ -879,6 +884,11 @@ impl AgentPolicy {
                     if self.send_gesture(gesture, seconds, length, reply) {
                         break;
                     }
+                }
+                Command::IosCustomAction(action) => {
+                    input.queue_player_input(InputEvent::IosCustomAction(action));
+                    self.wait_until(PEDAL_SETTLE_SECONDS, Until::Elapsed, false, reply);
+                    break;
                 }
                 Command::Fingers { events } => {
                     if self.send_fingers(events, reply) {

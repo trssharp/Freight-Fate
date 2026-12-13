@@ -1,12 +1,16 @@
 //! The co-driver driving whole loads through the real frame: the app's
 //! own tick, the player's controls, and the screens the road opens.
 
+use ff_core::app_lifecycle::AppEvent;
+use ff_core::models::business::LEASED_OWNER_OPERATOR;
 use ff_core::models::co_driver::{self, PairingReason};
 use ff_core::sim::weather::WeatherKind;
+use freight_fate::app::GameContext;
 use freight_fate::playtest::harness::{PlaytestHarness, StartDelivery};
 use freight_fate::states::base::{InputEvent, Key};
 use freight_fate::states::driving::DrivingState;
 use freight_fate::states::driving_menu_states::{ArrivalState, FacilityArrivalState};
+use freight_fate::states::driving_pause_states::PauseMenuState;
 use freight_fate::states::driving_team::{TeamDrive, TeamMode};
 
 const DT: f64 = 1.0 / 60.0;
@@ -268,6 +272,43 @@ fn the_pause_menu_offers_a_co_driver_only_on_a_load_that_left_with_one() {
         rows.contains(&"Hand the wheel to Dan and sleep".to_string()),
         "{rows:?}"
     );
+}
+
+#[test]
+fn the_wheel_cannot_change_hands_from_pause_while_the_sound_is_held() {
+    let mut harness = team_ready();
+    harness.with_drive(|d, ctx| d.ensure_team(ctx));
+
+    harness
+        .app
+        .handle_event(&InputEvent::App(AppEvent::AudioInterruptionBegan));
+    for row in [
+        "Hand the wheel to Dan and ride along",
+        "Hand the wheel to Dan and sleep",
+    ] {
+        harness.select_menu_item(row);
+        assert!(harness.state_is::<PauseMenuState>());
+        assert!(!harness.app.ctx.co_driver_away);
+    }
+    harness
+        .app
+        .handle_event(&InputEvent::App(AppEvent::AudioInterruptionEnded));
+    harness.select_menu_item("Hand the wheel to Dan and ride along");
+    assert!(harness.state_is::<DrivingState>());
+    assert!(harness.app.ctx.co_driver_away);
+
+    harness
+        .app
+        .handle_event(&InputEvent::App(AppEvent::AudioInterruptionBegan));
+    harness.select_menu_item("Take the wheel back");
+    assert!(harness.state_is::<PauseMenuState>());
+    assert!(harness.app.ctx.co_driver_away);
+    harness
+        .app
+        .handle_event(&InputEvent::App(AppEvent::AudioInterruptionEnded));
+    harness.select_menu_item("Take the wheel back");
+    assert!(harness.state_is::<DrivingState>());
+    assert!(!harness.app.ctx.co_driver_away);
 }
 
 #[test]
@@ -607,16 +648,32 @@ fn a_slept_shift_fuels_without_leaving_the_road() {
         (fuel_stops_ahead(d).first().cloned(), exit)
     });
     let first_fuel = first_fuel.expect("this route sells diesel");
-    let (jump, fuel, fueled_at) = harness.with_drive(|d, ctx| {
+    let (jump, fuel, fueled_at, spent, paid) = harness.with_drive(|d, ctx| {
+        if let Some(profile) = ctx.profile.as_mut() {
+            profile.business_status = LEASED_OWNER_OPERATOR.to_string();
+        }
+        let money = |ctx: &GameContext| ctx.profile.as_ref().expect("a career").money();
+        let before = money(ctx);
         let jump = d.sleep_ahead(ctx);
-        let fueled = d
+        let log = d
             .team
             .as_ref()
             .and_then(|team| team.wheel.as_ref())
-            .map(|wheel| wheel.log.fuel_stops.clone())
+            .map(|wheel| wheel.log.clone())
             .unwrap_or_default();
-        (jump, d.truck().fuel_fraction(), fueled)
+        let fuel = d.truck().fuel_fraction();
+        (
+            jump,
+            fuel,
+            log.fuel_stops,
+            before - money(ctx),
+            log.fuel_spent,
+        )
     });
+    // The wake-up summary names what the fuel took from the player's
+    // money, so it has to be all of it (player report, 2026-12-10).
+    assert!(paid > 0.0, "the player paid for the fuel");
+    assert!((spent - paid).abs() < 0.01, "spent {spent}, logged {paid}");
     let jump = jump.expect("the shift passes as time");
     assert!(
         !fueled_at.is_empty(),

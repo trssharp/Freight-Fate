@@ -4,10 +4,9 @@
 // VoiceOver users meet a single element, "Freight Fate", that allows direct
 // interaction (silent on touch), so the gestures below reach the game with
 // VoiceOver on or off. The standard VoiceOver actions (double tap to
-// activate, swipe up and down on an adjustable element, the two-finger
-// scrub, the magic tap, the three-finger scroll) are answered too, for when
-// direct touch is not active. While the system keyboard is open, it owns
-// VoiceOver touch exploration instead.
+// activate, the two-finger scrub, the magic tap, the three-finger scroll)
+// are answered too, for when direct touch is not active. While the system
+// keyboard is open, it owns VoiceOver touch exploration instead.
 //
 // The core rule: a flick is one step, a swipe and hold is continuous. A
 // stroke that travels ff_flick_points and lifts within ff_flick_seconds is
@@ -55,8 +54,7 @@ enum {
     FF_ESCAPE = 17,
     FF_MAGIC_TAP = 18,
     FF_ACTIVATE = 19,
-    FF_INCREMENT = 20,
-    FF_DECREMENT = 21,
+    // 20 and 21 were the VoiceOver adjustable actions.
     FF_THREE_FINGER_SWIPE_LEFT = 22,
     FF_THREE_FINGER_SWIPE_RIGHT = 23,
     FF_THREE_FINGER_TAP = 24,
@@ -724,11 +722,52 @@ static FFDirection ff_direction(CGFloat dx, CGFloat dy) {
 
 @interface FFTouchView : UIView <UIGestureRecognizerDelegate>
 @property(nonatomic) BOOL softwareKeyboardShown;
+- (void)updateDirectTouch;
+- (BOOL)allowsDirectTouch;
+- (void)setGameCustomActions:(NSArray<UIAccessibilityCustomAction *> *)actions;
 - (BOOL)setFieldLabel:(NSString *)label text:(NSString *)text cursor:(NSUInteger)cursor;
 - (const char *)takeFieldEdit:(size_t *)len cursor:(size_t *)cursor;
 @end
 
 static __weak FFTouchView *ff_touch_surface;
+static BOOL ff_touch_sound_held;
+
+typedef struct {
+    int32_t code;
+    const uint8_t *label;
+    size_t len;
+} FFCustomActionEntry;
+
+void ff_touch_set_custom_actions(const FFCustomActionEntry *entries, size_t count) {
+    FFTouchView *surface = ff_touch_surface;
+    if (!surface) return;
+
+    NSMutableArray<UIAccessibilityCustomAction *> *actions = [NSMutableArray arrayWithCapacity:count];
+    __weak FFTouchView *weakSurface = surface;
+    for (size_t i = 0; i < count; i++) {
+        const FFCustomActionEntry entry = entries[i];
+        NSString *name = [[NSString alloc] initWithBytes:entry.label length:entry.len encoding:NSUTF8StringEncoding];
+        if (!name.length) continue;
+        const int32_t code = entry.code;
+        UIAccessibilityCustomAction *action = [[UIAccessibilityCustomAction alloc]
+            initWithName:name actionHandler:^BOOL(UIAccessibilityCustomAction *invoked) {
+                NSArray *available = weakSurface.accessibilityCustomActions;
+                if (!available || [available indexOfObjectIdenticalTo:invoked] == NSNotFound) return NO;
+                ff_push(code);
+                return YES;
+            }];
+        [actions addObject:action];
+    }
+    [surface setGameCustomActions:actions];
+}
+
+// app/lifecycle/direct_touch.rs.
+int32_t ff_touch_allows_direct_touch(int32_t active, int32_t held, int32_t keyboard, int32_t field);
+
+void ff_touch_update_sound_hold(int32_t held) {
+    ff_touch_sound_held = held != 0;
+    [ff_touch_surface updateDirectTouch];
+}
 
 int32_t ff_touch_voice_over_running(void) {
     return UIAccessibilityIsVoiceOverRunning();
@@ -759,6 +798,9 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
     FFTextField *_field;
     BOOL _rotationFired;
     BOOL _hornCancelled;
+    BOOL _foregroundActive;
+    BOOL _keyboardTakingTouches;
+    NSArray<UIAccessibilityCustomAction *> *_gameCustomActions;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -773,12 +815,20 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
     self.accessibilityLabel = @"Freight Fate";
     self.accessibilityHint = @"A flick is one step, a swipe and hold is continuous. Swipe up and hold "
                              @"for gas, swipe down and hold to brake, anywhere on the screen.";
-    self.accessibilityTraits =
-        UIAccessibilityTraitAllowsDirectInteraction | UIAccessibilityTraitAdjustable;
     if (@available(iOS 17.0, *)) {
         self.accessibilityDirectTouchOptions = UIAccessibilityDirectTouchOptionSilentOnTouch;
     }
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    for (NSNotificationName name in @[UISceneWillDeactivateNotification,
+                                      UISceneDidEnterBackgroundNotification,
+                                      UIApplicationWillResignActiveNotification,
+                                      UIApplicationDidEnterBackgroundNotification]) {
+        [center addObserver:self selector:@selector(becameInactive:) name:name object:nil];
+    }
+    for (NSNotificationName name in @[UISceneDidActivateNotification,
+                                      UIApplicationDidBecomeActiveNotification]) {
+        [center addObserver:self selector:@selector(becameActive:) name:name object:nil];
+    }
     [center addObserver:self
                selector:@selector(voiceOverChanged:)
                    name:UIAccessibilityVoiceOverStatusDidChangeNotification
@@ -940,14 +990,67 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
     }
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    UIWindowScene *scene = self.window.windowScene;
+    _foregroundActive = self.window && (scene
+        ? scene.activationState == UISceneActivationStateForegroundActive
+        : UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+    [self updateDirectTouch];
+}
+
+- (BOOL)notificationMatchesWindow:(NSNotification *)notification {
+    UIWindowScene *scene = self.window.windowScene;
+    return self.window && (scene ? notification.object == scene
+                                 : notification.object == UIApplication.sharedApplication);
+}
+
+- (void)becameInactive:(NSNotification *)notification {
+    if ([self notificationMatchesWindow:notification]) {
+        _foregroundActive = NO;
+        [self updateDirectTouch];
+    }
+}
+
+- (void)becameActive:(NSNotification *)notification {
+    if ([self notificationMatchesWindow:notification]) {
+        _foregroundActive = YES;
+        [self updateDirectTouch];
+    }
+}
+
+- (BOOL)allowsDirectTouch {
+    return ff_touch_allows_direct_touch(_foregroundActive, ff_touch_sound_held,
+                                        _keyboardTakingTouches, _field != nil) != 0;
+}
+
+- (void)setGameCustomActions:(NSArray<UIAccessibilityCustomAction *> *)actions {
+    _gameCustomActions = [actions copy];
+}
+
+- (NSArray<UIAccessibilityCustomAction *> *)accessibilityCustomActions {
+    return [self allowsDirectTouch] && _gameCustomActions.count ? _gameCustomActions : nil;
+}
+
+- (void)updateDirectTouch {
+    UIAccessibilityTraits traits = self.accessibilityTraits;
+    UIAccessibilityTraits next = [self allowsDirectTouch]
+        ? traits | UIAccessibilityTraitAllowsDirectInteraction
+        : traits & ~UIAccessibilityTraitAllowsDirectInteraction;
+    if (next != traits) {
+        self.accessibilityTraits = next;
+    }
+}
+
 - (void)voiceOverChanged:(NSNotification *)notification {
-    if (!_field && (self.accessibilityTraits & UIAccessibilityTraitAllowsDirectInteraction)) {
+    if ([self allowsDirectTouch] && UIAccessibilityIsVoiceOverRunning()) {
         UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, self);
     }
 }
 
 - (void)keyboardWillShow:(NSNotification *)notification {
-    self.accessibilityTraits &= ~UIAccessibilityTraitAllowsDirectInteraction;
+    _keyboardTakingTouches = YES;
+    [self updateDirectTouch];
 }
 
 - (void)keyboardDidShow:(NSNotification *)notification {
@@ -956,8 +1059,9 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
 
 - (void)keyboardDidHide:(NSNotification *)notification {
     self.softwareKeyboardShown = NO;
-    self.accessibilityTraits |= UIAccessibilityTraitAllowsDirectInteraction;
-    if (!_field && UIAccessibilityIsVoiceOverRunning()) {
+    _keyboardTakingTouches = NO;
+    [self updateDirectTouch];
+    if ([self allowsDirectTouch] && UIAccessibilityIsVoiceOverRunning()) {
         UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self);
     }
 }
@@ -970,7 +1074,8 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
             self.isAccessibilityElement = YES;
             [closed resignFirstResponder];
             [closed removeFromSuperview];
-            if (!self.softwareKeyboardShown && UIAccessibilityIsVoiceOverRunning()) {
+            [self updateDirectTouch];
+            if ([self allowsDirectTouch] && UIAccessibilityIsVoiceOverRunning()) {
                 UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self);
             }
         }
@@ -1016,6 +1121,7 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
             return NO;
         }
         self.isAccessibilityElement = NO;
+        [self updateDirectTouch];
     }
 
     BOOL textChanged = ![_field.text isEqualToString:text];
@@ -1122,20 +1228,16 @@ const char *ff_touch_take_field_edit(size_t *len, size_t *cursor) {
     return YES;
 }
 
-- (void)accessibilityIncrement {
-    ff_emit(FF_INCREMENT);
-}
-
-- (void)accessibilityDecrement {
-    ff_emit(FF_DECREMENT);
-}
-
 - (BOOL)accessibilityPerformEscape {
     ff_emit(FF_ESCAPE);
     return YES;
 }
 
 - (BOOL)accessibilityPerformMagicTap {
+    // While iOS owns the interruption, leave the two-finger double tap to it.
+    if (!_foregroundActive || ff_touch_sound_held) {
+        return NO;
+    }
     ff_emit(FF_MAGIC_TAP);
     return YES;
 }
@@ -1205,6 +1307,8 @@ int32_t ff_touch_install(void *window) {
     ff_fingers_attach(surface);
     ff_defer_screen_edges(host.window.rootViewController);
     ff_no_editing_gestures(host.window.rootViewController);
-    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, surface);
+    if ([surface allowsDirectTouch]) {
+        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, surface);
+    }
     return 1;
 }

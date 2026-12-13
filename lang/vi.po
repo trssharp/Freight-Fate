@@ -1935,6 +1935,9 @@ msgstr "Sắp xếp: Thứ tự gốc"
 msgid "{key}, sound_taken"
 msgstr ""
 
+msgid "launching"
+msgstr ""
+
 msgid "active"
 msgstr ""
 
@@ -12719,6 +12722,9 @@ msgstr "đã khóa chốt"
 msgid "released"
 msgstr "đã nhả"
 
+msgid "gas"
+msgstr "ga"
+
 msgid "diesel-price"
 msgstr "diesel-price"
 
@@ -15772,6 +15778,9 @@ msgstr "Người chơi đang giữ phím bấm còi."
 msgid "It means you braked hard, which you know."
 msgstr "Nghĩa là bạn vừa phanh gấp, điều mà chính bạn đã biết rõ."
 
+msgid "The brake valve as you press the pedal, right after you pressed it."
+msgstr ""
+
 msgid "The air letting off after you released the brake pedal."
 msgstr "Tiếng xì hơi sau khi bạn nhả bàn đạp phanh."
 
@@ -16062,9 +16071,6 @@ msgstr ""
 
 msgid "deciding"
 msgstr ""
-
-msgid "gas"
-msgstr "ga"
 
 msgid "spent"
 msgstr ""
@@ -16387,6 +16393,33 @@ msgstr "màn hình"
 msgid "system"
 msgstr "hệ thống"
 
+msgid "choose"
+msgstr ""
+
+msgid "back"
+msgstr "back"
+
+msgid "Steer left"
+msgstr "Đánh lái trái"
+
+msgid "Steer right"
+msgstr "Đánh lái phải"
+
+msgid "Horn"
+msgstr "Còi"
+
+msgid "Pause"
+msgstr "Tạm dừng"
+
+msgid "Driving commands"
+msgstr "Lệnh lái xe"
+
+msgid "Toggle gas"
+msgstr ""
+
+msgid "Toggle brake"
+msgstr ""
+
 #. placeholders: {spacing}
 msgid ", {spacing} ms after the last press"
 msgstr ", sau lần nhấn trước {spacing} ms"
@@ -16576,6 +16609,18 @@ msgstr "bản ghi âm"
 msgid "tilt {key}; tilt_level {angle}; tilt_angle {angle2}"
 msgstr ""
 
+msgid "Gas released."
+msgstr ""
+
+msgid "Brake released."
+msgstr "Đã nhả khóa phanh."
+
+msgid "Gas latched."
+msgstr ""
+
+msgid "Brake latched."
+msgstr "Đã khóa giữ phanh."
+
 msgid "title"
 msgstr "tiêu đề"
 
@@ -16650,12 +16695,6 @@ msgstr "Tăng ga"
 msgid "Brake"
 msgstr "Phanh"
 
-msgid "Steer left"
-msgstr "Đánh lái trái"
-
-msgid "Steer right"
-msgstr "Đánh lái phải"
-
 msgid "Straighten up"
 msgstr "Trả thẳng lái"
 
@@ -16664,9 +16703,6 @@ msgstr "Bật hoặc tắt máy"
 
 msgid "Parking brake"
 msgstr "Phanh đỗ"
-
-msgid "Horn"
-msgstr "Còi"
 
 msgid "Driver window down or up"
 msgstr "Hạ hoặc nâng kính cửa lái"
@@ -16894,9 +16930,6 @@ msgstr "{spoken} và {spoken2}"
 msgid "or"
 msgstr "hoặc"
 
-msgid "Pause"
-msgstr "Tạm dừng"
-
 msgid "Driving command list"
 msgstr "Danh sách lệnh lái xe"
 
@@ -16992,14 +17025,8 @@ msgstr ""
 msgid "Nothing"
 msgstr "Không gán"
 
-msgid "choose"
-msgstr ""
-
 msgid "resume"
 msgstr ""
-
-msgid "back"
-msgstr "back"
 
 msgid ""
 "Flick right or left to move and double tap to choose. Flick down with two "
@@ -18695,6 +18722,28 @@ msgstr "is"
 msgid "{name_list} went off duty."
 msgstr "{name_list} vừa nghỉ ca."
 
+msgid "Total Miles Driven"
+msgstr ""
+
+msgid "Completed Deliveries"
+msgstr ""
+
+msgid "Lifetime Earnings"
+msgstr ""
+
+msgid "Career Level"
+msgstr ""
+
+msgid "On-Time Delivery Streak"
+msgstr ""
+
+#. placeholders: {display_name}
+msgid "Signed in to Game Center as {display_name}."
+msgstr ""
+
+msgid "Could not sign in to Game Center. Check Game Center in iOS Settings."
+msgstr ""
+
 #. placeholders: {path}
 msgid "The log is saved as {path}."
 msgstr "Đã lưu nhật ký tại {path}."
@@ -19474,9 +19523,6 @@ msgstr ""
 "Tiền dầu, sửa chữa, hao mòn xe, chương trình rơ-moóc và quỹ dự phòng kinh "
 "doanh đều trừ vào tiền mặt của bạn."
 
-msgid "Next: the dispatch board."
-msgstr "Tiếp theo: bảng đơn hàng."
-
 #. placeholders: {prefix}, {carrier_name}
 msgid "{prefix}First-day briefing: welcome aboard {carrier_name}."
 msgstr "{prefix}Hướng dẫn ngày đầu: chào mừng bạn gia nhập {carrier_name}."
@@ -19499,6 +19545,9 @@ msgid ""
 msgstr ""
 "Là tài xế mới, bộ phận điều phối sẽ giao lô hàng và lộ trình cho bạn; nếu "
 "từ chối chuyến được giao sẽ bị ghi vào hồ sơ công tác."
+
+msgid "Next: the dispatch board."
+msgstr "Tiếp theo: bảng đơn hàng."
 
 msgid "level"
 msgstr "cấp độ"
@@ -20669,8 +20718,9 @@ msgstr "Giờ hiện tại, ngày sự nghiệp và thời tiết bên ngoài."
 msgid "Logbook"
 msgstr "Nhật ký hành trình"
 
-msgid "Recent logbook entries."
-msgstr "Các mục nhật ký hành trình gần đây."
+msgid "Your hours left to drive, then recent logbook entries."
+msgstr ""
+"Số giờ lái xe còn lại của bạn, sau đó là các mục nhật ký hành trình gần đây."
 
 msgid "Sleep 10 hours"
 msgstr "Ngủ 10 giờ"
@@ -23901,6 +23951,11 @@ msgid "No route stop is nearby. You can pull over and rest on the shoulder."
 msgstr ""
 "Gần đây không có điểm dừng trên tuyến. Bạn có thể tấp vào lề đường nghỉ tạm."
 
+msgid ""
+"To change direction, stop and choose Reverse or Shift up from Driving "
+"commands, Gears and engine brake. Gas drives in either direction."
+msgstr ""
+
 #. placeholders: {pickup_facility_text}
 msgid ""
 "Pickup: drive to {pickup_facility_text}, stop at the gate, check in and "
@@ -23911,6 +23966,19 @@ msgstr ""
 
 msgid "At your destination, stop, then dock and deliver. "
 msgstr "Tới điểm giao, dừng hẳn xe, vào bến bốc dỡ và bàn giao hàng. "
+
+#. one sentence of a longer line
+msgid "Press again to release."
+msgstr ""
+
+#. placeholders: {up}, {down}
+#. one sentence of a longer line
+msgid "Press {up} for gas or {down} for brake."
+msgstr ""
+
+#. placeholders: {up}, {down}
+msgid "Press {up} for gas or {down} for brake. Press again to release."
+msgstr ""
 
 #. placeholders: {up}, {down}
 msgid "Hold {up} to accelerate, {down} to brake."
@@ -24420,6 +24488,10 @@ msgid ""
 msgstr ""
 "Khi giữ làn đặt toàn phần, gạt cần sang trái hoặc phải sẽ chuyển một làn."
 
+msgid ""
+"Pull and release a trigger to latch the pedal; pull again to release it."
+msgstr ""
+
 msgid "Hold the right bumper for the clutch."
 msgstr "Giữ nút vai phải để đạp côn."
 
@@ -24570,6 +24642,11 @@ msgid ""
 msgstr ""
 "Mọi nút trên đều có thể gán lại trong Cài đặt, Lối chơi, Điều khiển, Nút "
 "tay cầm."
+
+msgid ""
+"Start the gas or brake gesture, then lift. Repeat the gesture to release "
+"the pedal. "
+msgstr ""
 
 msgid ""
 "A flick is one step. A swipe and hold is continuous. Everything works "
@@ -25082,11 +25159,14 @@ msgstr "Làn {name} đang đóng tại đây."
 msgid "Changing to the {lane_label} lane."
 msgstr "Đang chuyển sang làn {lane_label}."
 
-msgid "Brake released."
-msgstr "Đã nhả khóa phanh."
+msgid "Stop before changing direction."
+msgstr ""
 
-msgid "Brake latched."
-msgstr "Đã khóa giữ phanh."
+msgid "Reverse selected."
+msgstr ""
+
+msgid "Forward gear selected."
+msgstr "Đã vào số tiến."
 
 #. placeholders: {grouped}, {level}
 msgid "{grouped} experience to level {level}"
@@ -30605,9 +30685,6 @@ msgstr "Đài phát thanh và CB"
 msgid "Hours and clock"
 msgstr "Giờ lái và đồng hồ"
 
-msgid "Driving commands"
-msgstr "Lệnh lái xe"
-
 msgid "Tilt steering treats the way you hold the phone now as level."
 msgstr ""
 
@@ -34535,6 +34612,10 @@ msgstr "{co_driver_name} đã lái {distance_text}"
 msgid " and fueled at {stop}"
 msgstr " và đổ dầu tại {stop}"
 
+#. placeholders: {cost}
+msgid "Fuel on this shift cost {cost}."
+msgstr ""
+
 #. placeholders: {co_driver_name}, {round}
 msgid ""
 "You pay {co_driver_name} {round} percent of the settlement for the miles "
@@ -34966,6 +35047,10 @@ msgstr "{co_driver_name} đã nghỉ 30 phút giữa ca tại {place}."
 msgid "{co_driver_name} stopped at {place}."
 msgstr "{co_driver_name} đã dừng tại {place}."
 
+#. placeholders: {money_text}
+msgid "The fuel cost {money_text}."
+msgstr ""
+
 #. one sentence of a longer line
 msgid "The inspection decal got the truck waved through."
 msgstr ""
@@ -35104,9 +35189,6 @@ msgstr "Áp suất hơi đã đủ. Nhấn {brake_hint} để nhả phanh đỗ.
 #. one sentence of a longer line
 msgid "Press {brake_hint} to release the parking brake."
 msgstr "Nhấn {brake_hint} để nhả phanh đỗ."
-
-msgid "Forward gear selected."
-msgstr "Đã vào số tiến."
 
 msgid "Reverse selected. Backing slowly."
 msgstr "Đã vào số lùi. Đang lùi chậm."
@@ -36477,6 +36559,75 @@ msgid "You are still in reverse, backing away from your destination."
 msgstr "Xe vẫn đang ở số lùi, chạy xa dần khỏi điểm đến."
 
 msgid ""
+"Check your Game Center sign-in, open your Game Center achievements or "
+"leaderboards, or sync your earned progress now."
+msgstr ""
+
+msgid "Game Center"
+msgstr ""
+
+#. placeholders: {display_name}
+msgid "Game Center: signed in as {display_name}"
+msgstr ""
+
+msgid "Game Center: signing in"
+msgstr ""
+
+msgid "Sign in to Game Center"
+msgstr ""
+
+msgid "Game Center: unavailable"
+msgstr ""
+
+msgid "Signing in to Game Center."
+msgstr ""
+
+msgid "Game Center is only available on iPhone and iPad."
+msgstr ""
+
+msgid "Sign in to Game Center first."
+msgstr ""
+
+#. placeholders: {label}
+msgid "Opening {label}."
+msgstr ""
+
+#. placeholders: {achievements}, {scores}
+msgid ""
+"Sent {achievements} achievements and {scores} leaderboards to Game Center."
+msgstr ""
+
+msgid "Your Game Center account status. Activate to sign in."
+msgstr ""
+
+msgid "Open Game Center"
+msgstr ""
+
+msgid "Open the Apple Game Center dashboard."
+msgstr ""
+
+msgid "Game Center achievements"
+msgstr ""
+
+msgid "View your unlocked Freight Fate achievements in Game Center."
+msgstr ""
+
+msgid "Game Center leaderboards"
+msgstr ""
+
+msgid "Compare your miles, deliveries, earnings, level, and streaks."
+msgstr ""
+
+msgid "Sync progress now"
+msgstr ""
+
+msgid "Send your earned achievements and career stats to Game Center."
+msgstr ""
+
+msgid "Return to the main menu."
+msgstr ""
+
+msgid ""
 "Up and Down choose a group of sounds, Enter opens it, Escape goes back. "
 "Inside a group, Enter plays a sound and F1 explains it."
 msgstr ""
@@ -37242,6 +37393,9 @@ msgstr ""
 "Tài xế đang chạy, tài khoản orinks.net của bạn, sao lưu và khôi phục đám "
 "mây, và hiển thị trạng thái Discord."
 
+msgid "Check your Game Center sign-in, achievements, and leaderboards."
+msgstr ""
+
 msgid "How to play"
 msgstr "Hướng dẫn chơi"
 
@@ -37963,20 +38117,29 @@ msgid ""
 msgstr "Nhấn {control_brake} một lần để nhả phanh, đạp ga cũng nhả phanh."
 
 #. one sentence of a longer line
-msgid "Tap the brake, then press it again and hold half a second."
-msgstr "Nhấp phanh một lần, rồi nhấn lại và giữ nửa giây."
+msgid ""
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second."
+msgstr ""
 
 #. placeholders: {control_brake}
 msgid ""
-"Tap the brake, then press it again and hold half a second. A click means "
-"the brake now holds by itself. One press of {control_brake} releases it, "
-"and so does the accelerator. The throttle key never latches. Presets never "
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second. A click means the brake now holds by itself. One press of "
+"{control_brake} releases it, and so does the accelerator. Presets never "
 "change this."
 msgstr ""
-"Nhấp phanh một lần, rồi nhấn lại và giữ nửa giây. Tiếng tạch báo hiệu phanh "
-"đã tự giữ nguyên. Nhấn {control_brake} một lần để nhả phanh, đạp ga cũng "
-"nhả phanh. Phím ga không bao giờ tự giữ. Các mức thiết lập sẵn không thay "
-"đổi cài đặt này."
+
+msgid "Toggle pedals"
+msgstr ""
+
+msgid ""
+"Press and release gas or brake to keep it on. Press it again to let it go, "
+"or press the other pedal to switch. On a controller, a full pull of the "
+"brake trigger is the emergency brake. To change direction, stop and choose "
+"Reverse or Shift up in Driving commands, Gears and engine brake. This "
+"replaces Latching brake while on."
+msgstr ""
 
 msgid "Predictive cruise"
 msgstr "Ga tự động dự báo địa hình"
@@ -38730,21 +38893,6 @@ msgid "Menu movement, selection, warning, and cash sounds."
 msgstr ""
 "Âm thanh di chuyển menu, chọn mục, cảnh báo và tiếng tiền thanh toán."
 
-msgid "keeps playing"
-msgstr ""
-
-msgid "pauses"
-msgstr ""
-
-#. placeholders: {value}
-msgid "Other apps' audio: {value}"
-msgstr ""
-
-msgid ""
-"Keeps playing lets music or a podcast from another app play along with the "
-"game. Pauses stops it when the game starts."
-msgstr ""
-
 msgid "Controller: disabled"
 msgstr "Tay cầm: đã tắt"
 
@@ -39187,9 +39335,9 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Brake briefly, lift, then swipe down and hold again for half a second. A "
-"click means the brake now holds by itself. Brake again or accelerate to "
-"release it. The gas never latches. Presets never change this."
+"With Toggle pedals off, brake briefly, lift, then swipe down and hold again "
+"for half a second. A click means the brake now holds by itself. Brake again "
+"or accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -39200,24 +39348,22 @@ msgstr "Tiếng tạch báo hiệu phanh đã tự giữ nguyên."
 msgid "Brake again or accelerate to release it."
 msgstr ""
 
-#. placeholders: {brake}
-#. one sentence of a longer line
-msgid "Brake briefly, lift, then {brake} again for half a second."
-msgstr ""
-
-#. placeholders: {brake}
-msgid ""
-"Brake briefly, lift, then {brake} again for half a second. A click means "
-"the brake now holds by itself. Brake again or accelerate to release it. The "
-"gas never latches. Presets never change this."
-msgstr ""
-
 #. one sentence of a longer line
 msgid "Presets never change this."
 msgstr "Các gói cài đặt sẵn không bao giờ thay đổi mục này."
 
+#. placeholders: {brake}
 #. one sentence of a longer line
-msgid "The gas never latches."
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second."
+msgstr ""
+
+#. placeholders: {brake}
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second. A click means the brake now holds by itself. Brake again or "
+"accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -42802,24 +42948,9 @@ msgid ""
 "{do_help} for the wheel's help."
 msgstr ""
 
-#. one sentence of a longer line
-msgid "Flick left or right with three fingers to tune the radio."
-msgstr ""
-
-#. one sentence of a longer line
-msgid "Flick left or right with two fingers to review messages."
-msgstr ""
-
-#. placeholders: {do_radio}
 msgid ""
 "Flick left or right with two fingers to review messages. Flick left or "
-"right with three fingers to tune the radio. {do_radio} to switch it on or "
-"off."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-msgid "{do_radio} to switch it on or off."
+"right with three fingers to tune the radio."
 msgstr ""
 
 #. placeholders: {do_previous_message}, {do_next_message}
@@ -42829,22 +42960,17 @@ msgid ""
 "the next."
 msgstr ""
 
-#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}, {do_radio}
+#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}
 msgid ""
 "{do_previous_message} for the previous message, and {do_next_message} for "
 "the next. {do_radio_tune_prev} to tune back, and {do_radio_tune_next} to "
-"tune forward. {do_radio} to switch the radio on or off."
+"tune forward."
 msgstr ""
 
 #. placeholders: {do_radio_tune_prev}, {do_radio_tune_next}
 #. one sentence of a longer line
 msgid ""
 "{do_radio_tune_prev} to tune back, and {do_radio_tune_next} to tune forward."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-msgid "{do_radio} to switch the radio on or off."
 msgstr ""
 
 msgid ""
@@ -43216,6 +43342,11 @@ msgid ""
 msgstr ""
 
 #. placeholders: {do_radio}
+#. one sentence of a longer line
+msgid "{do_radio} to switch it on or off."
+msgstr ""
+
+#. placeholders: {do_radio}
 msgid ""
 "The radio plays while the engine runs. {do_radio} to switch it on or off. "
 "{{a:radio_tune_next}} tunes forward, and {{a:radio_tune_prev}} tunes "
@@ -43258,6 +43389,36 @@ msgid "flick left or right to change lanes"
 msgstr ""
 
 msgid "swipe left or right and hold to steer"
+msgstr ""
+
+#. placeholders: {do_fuel}
+msgid "To hear fuel and remaining range, {do_fuel}."
+msgstr ""
+
+#. placeholders: {do_speed_limit}
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, "
+"{do_speed_limit}."
+msgstr ""
+
+#. placeholders: {do_radio}
+msgid "{do_radio} to switch the radio on or off."
+msgstr ""
+
+msgid ""
+"To hear fuel and remaining range, scrub with two fingers to pause, then "
+"open Driving commands, Truck, and Fuel."
+msgstr ""
+
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, scrub with "
+"two fingers to pause, then open Driving commands, Speed and cruise, and "
+"Posted speed limit."
+msgstr ""
+
+msgid ""
+"Scrub with two fingers to pause, then open Driving commands. Flick to a "
+"command and double tap to run it."
 msgstr ""
 
 msgid ""
@@ -43438,9 +43599,7 @@ msgid ""
 "reports, plus Driver apps."
 msgstr ""
 
-msgid ""
-"Under Speed and cruise, Posted speed limit reads the limit, the zone, and "
-"how far over you are. Safe speed is there too."
+msgid "Safe speed is under Speed and cruise."
 msgstr ""
 
 msgid ""
@@ -43461,9 +43620,6 @@ msgstr ""
 msgid ""
 "Where am I has the state, the road, the town or nearest town, the "
 "direction, and the county."
-msgstr ""
-
-msgid "Under Truck, Fuel reads fuel and range."
 msgstr ""
 
 msgid ""
@@ -43539,11 +43695,6 @@ msgid ""
 msgstr ""
 
 msgid ""
-"On iPhone and iPad, Other apps' audio decides whether music or a podcast "
-"from another app keeps playing along with the game."
-msgstr ""
-
-msgid ""
 "Driving speech chooses Standard, Quiet, or Urgent only announcements. "
 "Readouts still answer when asked. Place names and roadside chatter have "
 "separate controls."
@@ -43614,9 +43765,26 @@ msgstr ""
 "Hồ sơ của bạn cần có tài khoản orinks.net. Hãy chọn Thiết lập tài khoản "
 "orinks.net trước."
 
+msgid "Checking whether this computer is still signed in to orinks.net."
+msgstr ""
+
+msgid "guest-account-check"
+msgstr ""
+
+msgid "Could not check your orinks.net sign-in. Try again."
+msgstr ""
+
 msgid "Your orinks.net account is connected, so there's no guest driver."
 msgstr ""
 "Tài khoản orinks.net của bạn đã được kết nối, nên không có tài xế khách."
+
+msgid ""
+"orinks.net no longer accepts this sign-in. Choose Drive online as a guest, "
+"or set up your account again."
+msgstr ""
+
+msgid "Could not remove the old sign-in from this computer. Try again."
+msgstr ""
 
 #. placeholders: {display_name}
 msgid "Guest name: {display_name}"
@@ -43627,31 +43795,6 @@ msgstr "Tài xế khách: tắt, đã kết nối tài khoản"
 
 msgid "Drive online as a guest"
 msgstr "Lái trực tuyến với tư cách khách"
-
-msgid "The browser could not be opened. The address is on your clipboard."
-msgstr "Không mở được trình duyệt. Địa chỉ đã được chép vào khay nhớ tạm."
-
-#. placeholders: {url}
-#. one sentence of a longer line
-msgid "Go to {url} in any browser."
-msgstr "Hãy truy cập {url} trên trình duyệt bất kỳ."
-
-#. one sentence of a longer line
-msgid ""
-"The browser could not be opened and the clipboard did not take the address."
-msgstr ""
-"Không mở được trình duyệt và cũng không chép được địa chỉ vào khay nhớ tạm."
-
-#. placeholders: {url}
-msgid ""
-"The browser could not be opened and the clipboard did not take the address. "
-"Go to {url} in any browser."
-msgstr ""
-"Không mở được trình duyệt và cũng không chép được địa chỉ vào khay nhớ tạm. "
-"Hãy truy cập {url} trên trình duyệt bất kỳ."
-
-msgid " The address is also on your clipboard."
-msgstr " Địa chỉ cũng đã được chép vào khay nhớ tạm."
 
 #. placeholders: {clipboard_note}
 msgid "Opening your driver setup page in your browser.{clipboard_note}"
@@ -43865,6 +44008,9 @@ msgstr ""
 msgid "Hear your guest name or ask orinks.net for a new one."
 msgstr "Nghe tên khách của bạn hoặc xin orinks.net một tên mới."
 
+msgid "Check whether this computer is still signed in to orinks.net."
+msgstr ""
+
 msgid ""
 "Puts you on the drivers board under a name orinks.net picks, with no "
 "account. A profile and cloud backup need an account."
@@ -43947,6 +44093,12 @@ msgstr ""
 "bao giờ lộ bản lưu hay thông tin cá nhân. Chỉ cần Discord đang chạy, không "
 "cần hồ sơ tài xế."
 
+msgid "Delete account"
+msgstr ""
+
+msgid "Start deleting your orinks.net account and cloud backups."
+msgstr ""
+
 #. placeholders: {on_off}
 msgid "Resume careers from other devices: {on_off}"
 msgstr "Tiếp tục sự nghiệp từ thiết bị khác: {on_off}"
@@ -43958,6 +44110,59 @@ msgstr ""
 "Kiểm tra tiến độ mới hơn khi bạn quay lại menu chính. Trước tiên hãy khôi "
 "phục mỗi sự nghiệp ở đây một lần; các bản lưu xung đột cần bạn chọn trong "
 "Sao lưu đám mây."
+
+msgid " The address is also on your clipboard."
+msgstr " Địa chỉ cũng đã được chép vào khay nhớ tạm."
+
+msgid "The browser could not be opened. The address is on your clipboard."
+msgstr "Không mở được trình duyệt. Địa chỉ đã được chép vào khay nhớ tạm."
+
+#. placeholders: {url}
+#. one sentence of a longer line
+msgid "Go to {url} in any browser."
+msgstr "Hãy truy cập {url} trên trình duyệt bất kỳ."
+
+#. one sentence of a longer line
+msgid ""
+"The browser could not be opened and the clipboard did not take the address."
+msgstr ""
+"Không mở được trình duyệt và cũng không chép được địa chỉ vào khay nhớ tạm."
+
+#. placeholders: {url}
+msgid ""
+"The browser could not be opened and the clipboard did not take the address. "
+"Go to {url} in any browser."
+msgstr ""
+"Không mở được trình duyệt và cũng không chép được địa chỉ vào khay nhớ tạm. "
+"Hãy truy cập {url} trên trình duyệt bất kỳ."
+
+#. placeholders: {clipboard_note}
+msgid "Opening the account deletion page in your browser.{clipboard_note}"
+msgstr ""
+
+#. one sentence of a longer line
+msgid "Careers saved on your device stay there."
+msgstr ""
+
+#. one sentence of a longer line
+msgid "Confirm deletion in your browser."
+msgstr ""
+
+#. one sentence of a longer line
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups."
+msgstr ""
+
+#. placeholders: {current}
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups. Careers saved on your device stay there. "
+"Confirm deletion in your browser. {current}"
+msgstr ""
+
+msgid "Open account deletion page"
+msgstr ""
 
 msgid "Connect to orinks.net"
 msgstr "Kết nối tới orinks.net"
@@ -47071,6 +47276,23 @@ msgstr "vuốt nhanh sang trái"
 
 msgid "flick right"
 msgstr "vuốt nhanh sang phải"
+
+#~ msgid "Recent logbook entries."
+#~ msgstr "Các mục nhật ký hành trình gần đây."
+
+#~ msgid "Tap the brake, then press it again and hold half a second."
+#~ msgstr "Nhấp phanh một lần, rồi nhấn lại và giữ nửa giây."
+
+#~ msgid ""
+#~ "Tap the brake, then press it again and hold half a second. A click means "
+#~ "the brake now holds by itself. One press of {control_brake} releases it, "
+#~ "and so does the accelerator. The throttle key never latches. Presets never "
+#~ "change this."
+#~ msgstr ""
+#~ "Nhấp phanh một lần, rồi nhấn lại và giữ nửa giây. Tiếng tạch báo hiệu phanh "
+#~ "đã tự giữ nguyên. Nhấn {control_brake} một lần để nhả phanh, đạp ga cũng "
+#~ "nhả phanh. Phím ga không bao giờ tự giữ. Các mức thiết lập sẵn không thay "
+#~ "đổi cài đặt này."
 
 #~ msgid ""
 #~ "The radio plays while the engine runs. A three-finger flick right tunes "

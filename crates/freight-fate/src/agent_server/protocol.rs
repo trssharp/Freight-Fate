@@ -112,7 +112,7 @@ fn scenario_properties() -> Value {
         "board_seed": {"type": "integer"},
         "came_from": {"type": "string"},
         "newspaper": {"type": "string", "description": "a file holding a driver newspaper issue in the site's body (crates/ff-core/src/newspaper/fixture_issue.json is a made-up one) for the game to hold, or none for no issue"},
-        "settings": {"type": "object"},
+        "settings": {"type": "object", "description": "Setting names and values, e.g. toggle_pedals: true"},
     });
     for key in [
         "co_driver_driving_min",
@@ -189,6 +189,15 @@ fn tools_list() -> Value {
                 "seconds": {"type": "number", "description": "real seconds down, 0.05 to 30"},
             }),
             &["key", "seconds"],
+        ),
+        tool(
+            "ios_action",
+            "Invoke a fixed iOS custom action after UIKit, through the game's input dispatch. \
+             Menu: next_option, previous_option, next_value, previous_value, choose, back. \
+             Wheel: steer_left, steer_right, horn, pause, driving_commands, toggle_gas, toggle_brake. \
+             Actions outside their active context do nothing, as on iPhone and iPad.",
+            json!({"name": {"type": "string"}}),
+            &["name"],
         ),
         tool(
             "gesture",
@@ -797,6 +806,12 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
             }
             Ok(Command::Pedal { key, seconds })
         }
+        "ios_action" => args
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(crate::app::ios_actions::CustomAction::from_id)
+            .map(Command::IosCustomAction)
+            .ok_or_else(|| "Unknown iOS custom action.".to_string()),
         "gesture" => {
             let name = args
                 .get("name")

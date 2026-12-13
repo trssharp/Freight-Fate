@@ -149,9 +149,10 @@ fn a_second_finger_on_the_brake_runs_the_engine_brake_or_what_is_assigned() {
         "{:#?}",
         harness.transcript()
     );
-    let jake = harness.with_drive(|d, _| d.trip.truck.engine_brake());
+    let jake_armed = harness.with_drive(|d, _| d.auto_jake);
     touch(&mut harness, &mut input, Gesture::LowerHoldTap);
-    assert_ne!(harness.with_drive(|d, _| d.trip.truck.engine_brake()), jake);
+    assert_ne!(harness.with_drive(|d, _| d.auto_jake), jake_armed);
+    assert!(!harness.with_drive(|d, _| d.trip.truck.engine_brake()));
     drop(harness);
 
     let (expected, engine_by_key) = by_key("Touch Engine Key", parked, Action::Engine, |h| {
@@ -375,6 +376,28 @@ fn the_fixed_gestures_keep_their_keys_at_the_wheel() {
     // Back out with the two-finger swipe down, which is Escape.
     touch(&mut harness, &mut input, Gesture::TwoFingerSwipeDown);
     assert!(harness.state_is::<DrivingState>());
+}
+
+#[test]
+fn a_three_finger_hold_speaks_both_radio_power_states() {
+    let mut harness = a_drive("Touch Radio Power");
+    rolling(&mut harness, 30.0);
+    harness.with_drive(|drive, _| drive.radio.enabled = true);
+    let mut input = TouchInput::new();
+
+    touch(&mut harness, &mut input, Gesture::ThreeFingerHoldBegan);
+    assert!(!harness.with_drive(|drive, _| drive.radio.enabled));
+    let spoken = harness.transcript();
+    assert!(spoken.iter().any(|line| line == "Radio off."), "{spoken:?}");
+
+    harness.clear_speech();
+    touch(&mut harness, &mut input, Gesture::ThreeFingerHoldBegan);
+    assert!(harness.with_drive(|drive, _| drive.radio.enabled));
+    let spoken = harness.transcript();
+    assert!(
+        spoken.iter().any(|line| line.starts_with("Radio on.")),
+        "{spoken:?}"
+    );
 }
 
 #[test]

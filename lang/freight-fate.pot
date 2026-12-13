@@ -380,7 +380,7 @@ msgstr ""
 msgid "James Taylor - Traffic Jam"
 msgstr ""
 
-#: crates/ff-core/src/achievements/catalog.rs crates/ff-core/src/sim/trip_models.rs crates/freight-fate/src/states/driving_core.rs
+#: crates/ff-core/src/achievements/catalog.rs crates/ff-core/src/sim/trip_models.rs crates/freight-fate/src/game_center.rs crates/freight-fate/src/states/driving_core.rs
 msgid "inspection"
 msgstr ""
 
@@ -2414,6 +2414,10 @@ msgstr ""
 #. placeholders: {key}
 #: crates/ff-core/src/app_lifecycle.rs
 msgid "{key}, sound_taken"
+msgstr ""
+
+#: crates/ff-core/src/app_lifecycle.rs
+msgid "launching"
 msgstr ""
 
 #: crates/ff-core/src/app_lifecycle.rs
@@ -7313,7 +7317,7 @@ msgstr ""
 msgid "a swipe down and hold"
 msgstr ""
 
-#: crates/ff-core/src/input_hints.rs crates/ff-core/src/touch/recognizer.rs crates/ff-core/src/touch_holds.rs crates/freight-fate/src/bindings/touch/words.rs
+#: crates/ff-core/src/input_hints.rs crates/ff-core/src/sim/pedal_latch.rs crates/ff-core/src/touch/recognizer.rs crates/ff-core/src/touch_holds.rs
 msgid "brake"
 msgstr ""
 
@@ -7325,7 +7329,7 @@ msgstr ""
 msgid "a two-finger hold"
 msgstr ""
 
-#: crates/ff-core/src/input_hints.rs crates/ff-core/src/touch/recognizer.rs crates/ff-core/src/touch_holds.rs crates/freight-fate/src/bindings.rs
+#: crates/ff-core/src/input_hints.rs crates/ff-core/src/touch/recognizer.rs crates/ff-core/src/touch_holds.rs crates/freight-fate/src/app/ios_actions.rs
 msgid "horn"
 msgstr ""
 
@@ -7349,7 +7353,7 @@ msgstr ""
 msgid "a two-finger flick down"
 msgstr ""
 
-#: crates/ff-core/src/input_hints.rs crates/freight-fate/src/bindings/touch.rs
+#: crates/ff-core/src/input_hints.rs crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings/touch.rs
 msgid "pause"
 msgstr ""
 
@@ -14133,6 +14137,10 @@ msgstr ""
 msgid "released"
 msgstr ""
 
+#: crates/ff-core/src/sim/pedal_latch.rs crates/ff-core/src/touch/recognizer.rs crates/freight-fate/src/bindings/touch/words.rs
+msgid "gas"
+msgstr ""
+
 #: crates/ff-core/src/sim/real_fuel_price.rs
 msgid "diesel-price"
 msgstr ""
@@ -17728,6 +17736,10 @@ msgid "It means you braked hard, which you know."
 msgstr ""
 
 #: crates/ff-core/src/sound_catalog.rs
+msgid "The brake valve as you press the pedal, right after you pressed it."
+msgstr ""
+
+#: crates/ff-core/src/sound_catalog.rs
 msgid "The air letting off after you released the brake pedal."
 msgstr ""
 
@@ -18092,10 +18104,6 @@ msgstr ""
 
 #: crates/ff-core/src/touch/recognizer.rs
 msgid "deciding"
-msgstr ""
-
-#: crates/ff-core/src/touch/recognizer.rs crates/freight-fate/src/bindings/touch/words.rs
-msgid "gas"
 msgstr ""
 
 #: crates/ff-core/src/touch/recognizer.rs
@@ -18471,6 +18479,42 @@ msgstr ""
 msgid "system"
 msgstr ""
 
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings/touch/menu.rs
+msgid "choose"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings/touch/menu.rs
+msgid "back"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings.rs
+msgid "Steer left"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings.rs
+msgid "Steer right"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings.rs
+msgid "Horn"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/bindings/touch.rs
+msgid "Pause"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs crates/freight-fate/src/states/driving_menu_states/commands.rs crates/freight-fate/src/states/driving_menu_states/status.rs crates/freight-fate/src/states/driving_pause_states.rs
+msgid "Driving commands"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs
+msgid "Toggle gas"
+msgstr ""
+
+#: crates/freight-fate/src/app/ios_actions.rs
+msgid "Toggle brake"
+msgstr ""
+
 #. placeholders: {spacing}
 #: crates/freight-fate/src/app/key_probe.rs
 msgid ", {spacing} ms after the last press"
@@ -18674,6 +18718,22 @@ msgstr ""
 msgid "tilt {key}; tilt_level {angle}; tilt_angle {angle2}"
 msgstr ""
 
+#: crates/freight-fate/src/app/touch_holds.rs
+msgid "Gas released."
+msgstr ""
+
+#: crates/freight-fate/src/app/touch_holds.rs crates/freight-fate/src/states/driving_controls/latches.rs
+msgid "Brake released."
+msgstr ""
+
+#: crates/freight-fate/src/app/touch_holds.rs
+msgid "Gas latched."
+msgstr ""
+
+#: crates/freight-fate/src/app/touch_holds.rs crates/freight-fate/src/states/driving_controls/latches.rs
+msgid "Brake latched."
+msgstr ""
+
 #: crates/freight-fate/src/audio.rs
 msgid "title"
 msgstr ""
@@ -18773,14 +18833,6 @@ msgid "Brake"
 msgstr ""
 
 #: crates/freight-fate/src/bindings.rs
-msgid "Steer left"
-msgstr ""
-
-#: crates/freight-fate/src/bindings.rs
-msgid "Steer right"
-msgstr ""
-
-#: crates/freight-fate/src/bindings.rs
 msgid "Straighten up"
 msgstr ""
 
@@ -18790,10 +18842,6 @@ msgstr ""
 
 #: crates/freight-fate/src/bindings.rs
 msgid "Parking brake"
-msgstr ""
-
-#: crates/freight-fate/src/bindings.rs
-msgid "Horn"
 msgstr ""
 
 #: crates/freight-fate/src/bindings.rs
@@ -19098,10 +19146,6 @@ msgid "or"
 msgstr ""
 
 #: crates/freight-fate/src/bindings/touch.rs
-msgid "Pause"
-msgstr ""
-
-#: crates/freight-fate/src/bindings/touch.rs
 msgid "Driving command list"
 msgstr ""
 
@@ -19227,15 +19271,7 @@ msgid "Nothing"
 msgstr ""
 
 #: crates/freight-fate/src/bindings/touch/menu.rs
-msgid "choose"
-msgstr ""
-
-#: crates/freight-fate/src/bindings/touch/menu.rs
 msgid "resume"
-msgstr ""
-
-#: crates/freight-fate/src/bindings/touch/menu.rs
-msgid "back"
 msgstr ""
 
 #: crates/freight-fate/src/bindings/touch/menu_lines.rs crates/freight-fate/src/states/base/menu.rs
@@ -21231,6 +21267,35 @@ msgstr ""
 msgid "{name_list} went off duty."
 msgstr ""
 
+#: crates/freight-fate/src/game_center.rs
+msgid "Total Miles Driven"
+msgstr ""
+
+#: crates/freight-fate/src/game_center.rs
+msgid "Completed Deliveries"
+msgstr ""
+
+#: crates/freight-fate/src/game_center.rs
+msgid "Lifetime Earnings"
+msgstr ""
+
+#: crates/freight-fate/src/game_center.rs
+msgid "Career Level"
+msgstr ""
+
+#: crates/freight-fate/src/game_center.rs
+msgid "On-Time Delivery Streak"
+msgstr ""
+
+#. placeholders: {display_name}
+#: crates/freight-fate/src/game_center.rs crates/freight-fate/src/states/game_center.rs
+msgid "Signed in to Game Center as {display_name}."
+msgstr ""
+
+#: crates/freight-fate/src/game_center.rs
+msgid "Could not sign in to Game Center. Check Game Center in iOS Settings."
+msgstr ""
+
 #. placeholders: {path}
 #: crates/freight-fate/src/main.rs
 msgid "The log is saved as {path}."
@@ -22056,10 +22121,6 @@ msgid ""
 "of your cash."
 msgstr ""
 
-#: crates/freight-fate/src/states/city.rs
-msgid "Next: the dispatch board."
-msgstr ""
-
 #. placeholders: {prefix}, {carrier_name}
 #: crates/freight-fate/src/states/city.rs
 msgid "{prefix}First-day briefing: welcome aboard {carrier_name}."
@@ -22083,6 +22144,10 @@ msgstr ""
 msgid ""
 "As a new hire, dispatch assigns your load and route, and refusing an "
 "assignment goes on your service record."
+msgstr ""
+
+#: crates/freight-fate/src/states/city.rs
+msgid "Next: the dispatch board."
 msgstr ""
 
 #: crates/freight-fate/src/states/city.rs crates/freight-fate/src/states/online_states/profile.rs
@@ -23362,7 +23427,7 @@ msgid "Logbook"
 msgstr ""
 
 #: crates/freight-fate/src/states/city/terminal.rs
-msgid "Recent logbook entries."
+msgid "Your hours left to drive, then recent logbook entries."
 msgstr ""
 
 #: crates/freight-fate/src/states/city/terminal.rs crates/freight-fate/src/states/driving_rest_states/rest_stop.rs
@@ -26986,6 +27051,12 @@ msgstr ""
 msgid "No route stop is nearby. You can pull over and rest on the shoulder."
 msgstr ""
 
+#: crates/freight-fate/src/states/driving_controls/help.rs
+msgid ""
+"To change direction, stop and choose Reverse or Shift up from Driving "
+"commands, Gears and engine brake. Gas drives in either direction."
+msgstr ""
+
 #. placeholders: {pickup_facility_text}
 #: crates/freight-fate/src/states/driving_controls/help.rs
 msgid ""
@@ -26995,6 +27066,22 @@ msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/help.rs
 msgid "At your destination, stop, then dock and deliver. "
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_controls/help.rs
+msgid "Press again to release."
+msgstr ""
+
+#. placeholders: {up}, {down}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_controls/help.rs
+msgid "Press {up} for gas or {down} for brake."
+msgstr ""
+
+#. placeholders: {up}, {down}
+#: crates/freight-fate/src/states/driving_controls/help.rs
+msgid "Press {up} for gas or {down} for brake. Press again to release."
 msgstr ""
 
 #. placeholders: {up}, {down}
@@ -27519,6 +27606,11 @@ msgid ""
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/help.rs
+msgid ""
+"Pull and release a trigger to latch the pedal; pull again to release it."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_controls/help.rs
 msgid "Hold the right bumper for the clutch."
 msgstr ""
 
@@ -27670,6 +27762,12 @@ msgstr ""
 msgid ""
 "Any of these buttons can be moved under Settings, Gameplay, Controls, "
 "Controller buttons."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_controls/help.rs
+msgid ""
+"Start the gas or brake gesture, then lift. Repeat the gesture to release "
+"the pedal. "
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/help.rs
@@ -28282,11 +28380,15 @@ msgid "Changing to the {lane_label} lane."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/latches.rs
-msgid "Brake released."
+msgid "Stop before changing direction."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/latches.rs
-msgid "Brake latched."
+msgid "Reverse selected."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_controls/latches.rs crates/freight-fate/src/states/driving_updates/air.rs
+msgid "Forward gear selected."
 msgstr ""
 
 #. placeholders: {grouped}, {level}
@@ -34624,10 +34726,6 @@ msgstr ""
 msgid "Hours and clock"
 msgstr ""
 
-#: crates/freight-fate/src/states/driving_menu_states/commands.rs crates/freight-fate/src/states/driving_menu_states/status.rs crates/freight-fate/src/states/driving_pause_states.rs
-msgid "Driving commands"
-msgstr ""
-
 #: crates/freight-fate/src/states/driving_menu_states/commands.rs
 msgid "Tilt steering treats the way you hold the phone now as level."
 msgstr ""
@@ -38125,7 +38223,7 @@ msgstr ""
 msgid "Sleep at the chain control"
 msgstr ""
 
-#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs crates/freight-fate/src/states/online_states/guest.rs crates/freight-fate/src/states/online_states.rs
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs crates/freight-fate/src/states/online_hub.rs crates/freight-fate/src/states/online_states/guest.rs crates/freight-fate/src/states/online_states.rs
 msgid "Cancel"
 msgstr ""
 
@@ -38970,6 +39068,11 @@ msgstr ""
 msgid " and fueled at {stop}"
 msgstr ""
 
+#. placeholders: {cost}
+#: crates/freight-fate/src/states/driving_team.rs
+msgid "Fuel on this shift cost {cost}."
+msgstr ""
+
 #. placeholders: {co_driver_name}, {round}
 #: crates/freight-fate/src/states/driving_team/handover.rs
 msgid ""
@@ -39439,6 +39542,11 @@ msgstr ""
 msgid "{co_driver_name} stopped at {place}."
 msgstr ""
 
+#. placeholders: {money_text}
+#: crates/freight-fate/src/states/driving_team/stop_work.rs
+msgid "The fuel cost {money_text}."
+msgstr ""
+
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_team/stop_work.rs
 msgid "The inspection decal got the truck waved through."
@@ -39607,10 +39715,6 @@ msgstr ""
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_updates/air.rs
 msgid "Press {brake_hint} to release the parking brake."
-msgstr ""
-
-#: crates/freight-fate/src/states/driving_updates/air.rs
-msgid "Forward gear selected."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_updates/air.rs
@@ -41090,6 +41194,96 @@ msgstr ""
 msgid "You are still in reverse, backing away from your destination."
 msgstr ""
 
+#: crates/freight-fate/src/states/game_center.rs
+msgid ""
+"Check your Game Center sign-in, open your Game Center achievements or "
+"leaderboards, or sync your earned progress now."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs crates/freight-fate/src/states/main_menu/home.rs
+msgid "Game Center"
+msgstr ""
+
+#. placeholders: {display_name}
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center: signed in as {display_name}"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center: signing in"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Sign in to Game Center"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center: unavailable"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Signing in to Game Center."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center is only available on iPhone and iPad."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Sign in to Game Center first."
+msgstr ""
+
+#. placeholders: {label}
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Opening {label}."
+msgstr ""
+
+#. placeholders: {achievements}, {scores}
+#: crates/freight-fate/src/states/game_center.rs
+msgid ""
+"Sent {achievements} achievements and {scores} leaderboards to Game Center."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Your Game Center account status. Activate to sign in."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Open Game Center"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Open the Apple Game Center dashboard."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center achievements"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "View your unlocked Freight Fate achievements in Game Center."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Game Center leaderboards"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Compare your miles, deliveries, earnings, level, and streaks."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Sync progress now"
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Send your earned achievements and career stats to Game Center."
+msgstr ""
+
+#: crates/freight-fate/src/states/game_center.rs
+msgid "Return to the main menu."
+msgstr ""
+
 #: crates/freight-fate/src/states/learn_sounds.rs
 msgid ""
 "Up and Down choose a group of sounds, Enter opens it, Escape goes back. "
@@ -41916,6 +42110,10 @@ msgid ""
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu/home.rs
+msgid "Check your Game Center sign-in, achievements, and leaderboards."
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu/home.rs
 msgid "How to play"
 msgstr ""
 
@@ -42709,16 +42907,31 @@ msgstr ""
 
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/main_menu/settings_items.rs
-msgid "Tap the brake, then press it again and hold half a second."
+msgid ""
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second."
 msgstr ""
 
 #. placeholders: {control_brake}
 #: crates/freight-fate/src/states/main_menu/settings_items.rs
 msgid ""
-"Tap the brake, then press it again and hold half a second. A click means "
-"the brake now holds by itself. One press of {control_brake} releases it, "
-"and so does the accelerator. The throttle key never latches. Presets never "
+"With Toggle pedals off, tap the brake, then press it again and hold half a "
+"second. A click means the brake now holds by itself. One press of "
+"{control_brake} releases it, and so does the accelerator. Presets never "
 "change this."
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid "Toggle pedals"
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid ""
+"Press and release gas or brake to keep it on. Press it again to let it go, "
+"or press the other pedal to switch. On a controller, a full pull of the "
+"brake trigger is the emergency brake. To change direction, stop and choose "
+"Reverse or Shift up in Driving commands, Gears and engine brake. This "
+"replaces Latching brake while on."
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu/settings_items.rs
@@ -43447,25 +43660,6 @@ msgstr ""
 msgid "Menu movement, selection, warning, and cash sounds."
 msgstr ""
 
-#: crates/freight-fate/src/states/main_menu/settings_items.rs
-msgid "keeps playing"
-msgstr ""
-
-#: crates/freight-fate/src/states/main_menu/settings_items.rs
-msgid "pauses"
-msgstr ""
-
-#. placeholders: {value}
-#: crates/freight-fate/src/states/main_menu/settings_items.rs
-msgid "Other apps' audio: {value}"
-msgstr ""
-
-#: crates/freight-fate/src/states/main_menu/settings_items.rs
-msgid ""
-"Keeps playing lets music or a podcast from another app play along with the "
-"game. Pauses stops it when the game starts."
-msgstr ""
-
 #: crates/freight-fate/src/states/main_menu/settings_items/controls.rs
 msgid "Controller: disabled"
 msgstr ""
@@ -43909,9 +44103,9 @@ msgstr ""
 
 #: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
 msgid ""
-"Brake briefly, lift, then swipe down and hold again for half a second. A "
-"click means the brake now holds by itself. Brake again or accelerate to "
-"release it. The gas never latches. Presets never change this."
+"With Toggle pedals off, brake briefly, lift, then swipe down and hold again "
+"for half a second. A click means the brake now holds by itself. Brake again "
+"or accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -43924,28 +44118,25 @@ msgstr ""
 msgid "Brake again or accelerate to release it."
 msgstr ""
 
-#. placeholders: {brake}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
-msgid "Brake briefly, lift, then {brake} again for half a second."
-msgstr ""
-
-#. placeholders: {brake}
-#: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
-msgid ""
-"Brake briefly, lift, then {brake} again for half a second. A click means "
-"the brake now holds by itself. Brake again or accelerate to release it. The "
-"gas never latches. Presets never change this."
-msgstr ""
-
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
 msgid "Presets never change this."
 msgstr ""
 
+#. placeholders: {brake}
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
-msgid "The gas never latches."
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second."
+msgstr ""
+
+#. placeholders: {brake}
+#: crates/freight-fate/src/states/main_menu/settings_items/touch_help.rs
+msgid ""
+"With Toggle pedals off, brake briefly, lift, then {brake} again for half a "
+"second. A click means the brake now holds by itself. Brake again or "
+"accelerate to release it. Presets never change this."
 msgstr ""
 
 #. one sentence of a longer line
@@ -47315,28 +47506,10 @@ msgid ""
 "{do_help} for the wheel's help."
 msgstr ""
 
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/main_menu_help_moved.rs
-msgid "Flick left or right with three fingers to tune the radio."
-msgstr ""
-
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/main_menu_help_moved.rs
-msgid "Flick left or right with two fingers to review messages."
-msgstr ""
-
-#. placeholders: {do_radio}
 #: crates/freight-fate/src/states/main_menu_help_moved.rs crates/freight-fate/src/states/main_menu_help_phone.rs
 msgid ""
 "Flick left or right with two fingers to review messages. Flick left or "
-"right with three fingers to tune the radio. {do_radio} to switch it on or "
-"off."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/main_menu_help_moved.rs
-msgid "{do_radio} to switch it on or off."
+"right with three fingers to tune the radio."
 msgstr ""
 
 #. placeholders: {do_previous_message}, {do_next_message}
@@ -47347,12 +47520,12 @@ msgid ""
 "the next."
 msgstr ""
 
-#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}, {do_radio}
+#. placeholders: {do_previous_message}, {do_next_message}, {do_radio_tune_prev}, {do_radio_tune_next}
 #: crates/freight-fate/src/states/main_menu_help_moved.rs
 msgid ""
 "{do_previous_message} for the previous message, and {do_next_message} for "
 "the next. {do_radio_tune_prev} to tune back, and {do_radio_tune_next} to "
-"tune forward. {do_radio} to switch the radio on or off."
+"tune forward."
 msgstr ""
 
 #. placeholders: {do_radio_tune_prev}, {do_radio_tune_next}
@@ -47360,12 +47533,6 @@ msgstr ""
 #: crates/freight-fate/src/states/main_menu_help_moved.rs
 msgid ""
 "{do_radio_tune_prev} to tune back, and {do_radio_tune_next} to tune forward."
-msgstr ""
-
-#. placeholders: {do_radio}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/main_menu_help_moved.rs
-msgid "{do_radio} to switch the radio on or off."
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_moved.rs crates/freight-fate/src/states/main_menu_help_phone.rs
@@ -47800,6 +47967,12 @@ msgid ""
 msgstr ""
 
 #. placeholders: {do_radio}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/main_menu_help_moved.rs
+msgid "{do_radio} to switch it on or off."
+msgstr ""
+
+#. placeholders: {do_radio}
 #: crates/freight-fate/src/states/main_menu_help_moved.rs
 msgid ""
 "The radio plays while the engine runs. {do_radio} to switch it on or off. "
@@ -47850,6 +48023,42 @@ msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_moved.rs
 msgid "swipe left or right and hold to steer"
+msgstr ""
+
+#. placeholders: {do_fuel}
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid "To hear fuel and remaining range, {do_fuel}."
+msgstr ""
+
+#. placeholders: {do_speed_limit}
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, "
+"{do_speed_limit}."
+msgstr ""
+
+#. placeholders: {do_radio}
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid "{do_radio} to switch the radio on or off."
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid ""
+"To hear fuel and remaining range, scrub with two fingers to pause, then "
+"open Driving commands, Truck, and Fuel."
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid ""
+"To hear the posted limit, the zone, and how far over you are, scrub with "
+"two fingers to pause, then open Driving commands, Speed and cruise, and "
+"Posted speed limit."
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu_help_phone.rs
+msgid ""
+"Scrub with two fingers to pause, then open Driving commands. Flick to a "
+"command and double tap to run it."
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_phone.rs
@@ -48050,9 +48259,7 @@ msgid ""
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_phone.rs
-msgid ""
-"Under Speed and cruise, Posted speed limit reads the limit, the zone, and "
-"how far over you are. Safe speed is there too."
+msgid "Safe speed is under Speed and cruise."
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_phone.rs
@@ -48077,10 +48284,6 @@ msgstr ""
 msgid ""
 "Where am I has the state, the road, the town or nearest town, the "
 "direction, and the county."
-msgstr ""
-
-#: crates/freight-fate/src/states/main_menu_help_phone.rs
-msgid "Under Truck, Fuel reads fuel and range."
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_phone.rs
@@ -48168,12 +48371,6 @@ msgstr ""
 
 #: crates/freight-fate/src/states/main_menu_help_phone.rs
 msgid ""
-"On iPhone and iPad, Other apps' audio decides whether music or a podcast "
-"from another app keeps playing along with the game."
-msgstr ""
-
-#: crates/freight-fate/src/states/main_menu_help_phone.rs
-msgid ""
 "Driving speech chooses Standard, Quiet, or Urgent only announcements. "
 "Readouts still answer when asked. Place names and roadside chatter have "
 "separate controls."
@@ -48247,7 +48444,29 @@ msgid ""
 msgstr ""
 
 #: crates/freight-fate/src/states/online_hub.rs
+msgid "Checking whether this computer is still signed in to orinks.net."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "guest-account-check"
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Could not check your orinks.net sign-in. Try again."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
 msgid "Your orinks.net account is connected, so there's no guest driver."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid ""
+"orinks.net no longer accepts this sign-in. Choose Drive online as a guest, "
+"or set up your account again."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Could not remove the old sign-in from this computer. Try again."
 msgstr ""
 
 #. placeholders: {display_name}
@@ -48261,33 +48480,6 @@ msgstr ""
 
 #: crates/freight-fate/src/states/online_hub.rs crates/freight-fate/src/states/online_states/guest.rs
 msgid "Drive online as a guest"
-msgstr ""
-
-#: crates/freight-fate/src/states/online_hub.rs
-msgid "The browser could not be opened. The address is on your clipboard."
-msgstr ""
-
-#. placeholders: {url}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/online_hub.rs
-msgid "Go to {url} in any browser."
-msgstr ""
-
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/online_hub.rs
-msgid ""
-"The browser could not be opened and the clipboard did not take the address."
-msgstr ""
-
-#. placeholders: {url}
-#: crates/freight-fate/src/states/online_hub.rs
-msgid ""
-"The browser could not be opened and the clipboard did not take the address. "
-"Go to {url} in any browser."
-msgstr ""
-
-#: crates/freight-fate/src/states/online_hub.rs
-msgid " The address is also on your clipboard."
 msgstr ""
 
 #. placeholders: {clipboard_note}
@@ -48505,6 +48697,10 @@ msgid "Hear your guest name or ask orinks.net for a new one."
 msgstr ""
 
 #: crates/freight-fate/src/states/online_hub.rs
+msgid "Check whether this computer is still signed in to orinks.net."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
 msgid ""
 "Puts you on the drivers board under a name orinks.net picks, with no "
 "account. A profile and cloud backup need an account."
@@ -48584,6 +48780,14 @@ msgid ""
 "personal details. Needs Discord running, no driver profile needed."
 msgstr ""
 
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Delete account"
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Start deleting your orinks.net account and cloud backups."
+msgstr ""
+
 #. placeholders: {on_off}
 #: crates/freight-fate/src/states/online_hub.rs
 msgid "Resume careers from other devices: {on_off}"
@@ -48593,6 +48797,67 @@ msgstr ""
 msgid ""
 "Checks for newer progress when you return to the main menu. Restore each "
 "career here once first; conflicting saves need your choice in Cloud backup."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid " The address is also on your clipboard."
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "The browser could not be opened. The address is on your clipboard."
+msgstr ""
+
+#. placeholders: {url}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Go to {url} in any browser."
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/online_hub.rs
+msgid ""
+"The browser could not be opened and the clipboard did not take the address."
+msgstr ""
+
+#. placeholders: {url}
+#: crates/freight-fate/src/states/online_hub.rs
+msgid ""
+"The browser could not be opened and the clipboard did not take the address. "
+"Go to {url} in any browser."
+msgstr ""
+
+#. placeholders: {clipboard_note}
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Opening the account deletion page in your browser.{clipboard_note}"
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Careers saved on your device stay there."
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Confirm deletion in your browser."
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/online_hub.rs
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups."
+msgstr ""
+
+#. placeholders: {current}
+#: crates/freight-fate/src/states/online_hub.rs
+msgid ""
+"Deleting your orinks.net account permanently removes its online data, "
+"including your cloud backups. Careers saved on your device stay there. "
+"Confirm deletion in your browser. {current}"
+msgstr ""
+
+#: crates/freight-fate/src/states/online_hub.rs
+msgid "Open account deletion page"
 msgstr ""
 
 #: crates/freight-fate/src/states/online_offer.rs

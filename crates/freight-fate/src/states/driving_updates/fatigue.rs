@@ -8,6 +8,7 @@ use ff_core::sim::fatigue_costs::{
     fatigue_stop_outcome, mark_officer_warned, officer_warned, FatigueStopOutcome,
     OFFICER_FATIGUE_WARNING,
 };
+use ff_core::sim::pedal_latch::TogglePedal;
 use ff_core::speech_pacing::SpeechCategory;
 
 use crate::app::{GameContext, SayEvent};
@@ -50,18 +51,14 @@ impl DrivingState {
             for message in warnings {
                 // The clock running down is the drive, not colour: even the
                 // non-urgent countdown must not queue behind chatter, and if
-                // something cuts it off it comes back. The alarm and the
-                // rumble are for a violation only; a notice gets the soft
-                // chime, so a countdown spoken under other speech is still
-                // noticed (player report, 2026-11-22: the countdown had no
-                // tone at all after the alarm was kept for violations).
+                // something cuts it off it comes back. Every hours notice,
+                // countdown or violation, sounds the warning tone and rumbles,
+                // as it did from 1.5 to 1.9.4 (owner ruling, 2026-12-09: the
+                // soft notify chime given to the countdown in 1.9.8 sounded
+                // like any menu notice). Only a violation cuts in.
+                ctx.audio.play("ui/warning");
+                ctx.controller.rumble.alert();
                 let urgent = hos::warning_is_urgent(&message);
-                if urgent {
-                    ctx.audio.play("ui/warning");
-                    ctx.controller.rumble.alert();
-                } else {
-                    ctx.audio.play_with("ui/notify", 0.7, 0.0);
-                }
                 let opts = SayEvent::new()
                     .interrupt(urgent)
                     .priority(if urgent {
@@ -260,6 +257,14 @@ impl DrivingState {
     }
 
     pub fn update_microsleep(&mut self, ctx: &mut GameContext, dt: f64) {
+        self.advance_microsleep(ctx, dt, false);
+    }
+
+    pub(crate) fn catch_microsleep_with_steering(&mut self, ctx: &mut GameContext) {
+        self.advance_microsleep(ctx, 0.0, true);
+    }
+
+    fn advance_microsleep(&mut self, ctx: &mut GameContext, dt: f64, steering_tap: bool) {
         if !self.nod.demands_driver() {
             return;
         }
@@ -274,10 +279,13 @@ impl DrivingState {
         let reacted = !crawling && {
             let pad_reacted = ctx.controller.active()
                 && (ctx.controller.steering().abs() > 0.0 || ctx.controller.brake() > 0.05);
-            ctx.control_held(Action::SteerLeft)
+            let tapped_brake = ctx.settings.toggle_pedals && ctx.toggle_pedal == TogglePedal::Brake;
+            steering_tap
+                || ctx.control_held(Action::SteerLeft)
                 || ctx.control_held(Action::SteerRight)
                 || ctx.control_held(Action::Brake)
                 || ctx.control_held(Action::EmergencyBrake)
+                || tapped_brake
                 || pad_reacted
         };
         let outcome = if reacted {
@@ -293,6 +301,7 @@ impl DrivingState {
         match outcome {
             NodOutcome::None | NodOutcome::CaughtSilent => {}
             NodOutcome::Began => {
+                ctx.release_toggle_pedal();
                 self.cancel_cruise(ctx, false); // the nod takes your hands off the wheel
                 ctx.audio.play_with("vehicle/rumble_strip", 1.0, 0.0);
                 ctx.controller.rumble.alert();

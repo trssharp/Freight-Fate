@@ -25,9 +25,13 @@ impl DrivingState {
     /// pedal the driver can release, and the downgrade call asks for J with
     /// cruise still pulling up to the crest (agent drive, I-70, 2026-09-25).
     pub fn toggle_engine_brake(&mut self, ctx: &mut GameContext) {
-        let foot_on_it = self.held(ctx, Action::Accelerate)
-            || (self.pad_live(ctx) && ctx.controller.throttle_target() > 0.05);
-        if foot_on_it && !self.trip.truck.engine_brake() {
+        let foot_on_it = if ctx.settings.toggle_pedals && !self.co_driver_driving() {
+            ctx.toggle_pedal == ff_core::sim::pedal_latch::TogglePedal::Gas
+        } else {
+            self.held(ctx, Action::Accelerate)
+                || (self.pad_live(ctx) && ctx.controller.throttle_target() > 0.05)
+        };
+        if foot_on_it && !self.trip.truck.engine_brake() && !self.auto_jake {
             ctx.say("Release the accelerator before turning the jake on.");
             return;
         }
@@ -47,7 +51,6 @@ impl DrivingState {
             self.auto_jake = true;
             self.auto_jake_hold_mph = Some(5.0f64.max(self.trip.truck.speed_mph()));
             self.auto_jake_cooldown_s = 0.0;
-            self.trip.truck.engine_brake_stage = 1; // the controller climbs from here
             ctx.say("Jake on, automatic.");
             return;
         }
@@ -67,13 +70,15 @@ impl DrivingState {
         if !self.auto_jake_enabled && self.auto_jake {
             // Managing right now: hand the current stage over to the driver.
             self.auto_jake = false;
-            let stage = 1.max(self.trip.truck.engine_brake_stage);
-            self.jake_selected_stage = stage;
-            ctx.say(&format!(
-                "Automatic jake off. Holding stage {}.",
-                jake_stage_word(stage)
-            ));
-            return;
+            let stage = self.trip.truck.engine_brake_stage;
+            if stage > 0 {
+                self.jake_selected_stage = stage;
+                ctx.say(&format!(
+                    "Automatic jake off. Holding stage {}.",
+                    jake_stage_word(stage)
+                ));
+                return;
+            }
         }
         let state = if self.auto_jake_enabled { "on" } else { "off" };
         ctx.say(&format!("Automatic jake {state}."));
@@ -346,6 +351,7 @@ impl DrivingState {
             }
             return;
         }
+        ctx.release_toggle_pedal();
         self.trip.truck.set_parking_brake();
         self.trip.truck.throttle = 0.0;
         self.cancel_cruise_for_parking_brake(ctx);
@@ -404,9 +410,13 @@ impl DrivingState {
         let rolling_reverse =
             gear == REVERSE && self.trip.truck.speed_mph() > REVERSE_ENGAGE_MAX_MPH;
         let by_touch = ctx.touch_hints() && !self.trip.truck.transmission.automatic;
-        let before = (self.touch_clutch, self.trip.truck.transmission.clutch);
         let from = self.trip.truck.transmission.gear;
-        if by_touch {
+        let no_hold_direction = ctx.settings.toggle_pedals
+            && self.trip.truck.velocity_mps.abs() < 0.3
+            && (gear == REVERSE || (from <= NEUTRAL && gear == 1));
+        let works_clutch = by_touch || no_hold_direction;
+        let before = (self.touch_clutch, self.trip.truck.transmission.clutch);
+        if works_clutch {
             self.touch_clutch = self
                 .touch_clutch
                 .next(TouchClutchEvent::Shift { from, to: gear });
@@ -414,10 +424,13 @@ impl DrivingState {
             tr.clutch = tr.clutch.max(self.touch_clutch.pedal());
         }
         let result = self.trip.truck.request_gear(gear);
-        if by_touch && !result.ok {
+        if works_clutch && !result.ok {
             (self.touch_clutch, self.trip.truck.transmission.clutch) = before;
         }
         if result.ok {
+            if no_hold_direction {
+                ctx.release_toggle_pedal();
+            }
             // The lever: kachunk. The second half -- the gear taking as the
             // clutch comes back in -- is played by update_audio when it
             // actually happens, the way an automatic's engagement is.

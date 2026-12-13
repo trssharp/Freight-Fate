@@ -240,7 +240,7 @@ impl SettingsCategoryState {
         }
         if matches!(
             field,
-            "curve_callouts" | "predictive_cruise" | "speed_keeper"
+            "curve_callouts" | "predictive_cruise" | "speed_keeper" | "toggle_pedals"
         ) {
             // Input-accessibility aids and information layers, not realism
             // choices: they live outside the presets, so toggling one never
@@ -249,6 +249,7 @@ impl SettingsCategoryState {
             match field {
                 "curve_callouts" => s.curve_callouts = !s.curve_callouts,
                 "predictive_cruise" => s.predictive_cruise = !s.predictive_cruise,
+                "toggle_pedals" => s.toggle_pedals = !s.toggle_pedals,
                 _ => s.speed_keeper = !s.speed_keeper,
             }
             self.announce(ctx);
@@ -534,13 +535,6 @@ impl SettingsCategoryState {
             // A duck held at the moment of the flip must not stick.
             ctx.audio.set_speech_duck(1.0);
         }
-        self.announce(ctx);
-    }
-
-    pub(super) fn toggle_other_apps_audio(&mut self, ctx: &mut GameContext, _d: i64) {
-        ctx.settings.other_apps_audio = !ctx.settings.other_apps_audio;
-        save_settings(&ctx.settings);
-        crate::app::lifecycle::share_sound_with_other_apps(ctx.settings.other_apps_audio);
         self.announce(ctx);
     }
 

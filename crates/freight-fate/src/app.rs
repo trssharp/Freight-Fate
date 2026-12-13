@@ -46,6 +46,7 @@ pub mod context;
 #[cfg(windows)]
 mod crash_log;
 pub mod held_keys;
+pub mod ios_actions;
 pub mod key_probe;
 pub mod language;
 pub(crate) mod lifecycle;
@@ -57,6 +58,7 @@ pub mod synth_music;
 pub mod testing;
 pub mod tilt;
 mod touch_holds;
+pub(crate) use touch_holds::TogglePedalSource;
 #[cfg(any(windows, test))]
 mod win_keys;
 
@@ -221,9 +223,6 @@ pub struct App {
     /// The watch that logs a frame part holding the loop (see
     /// `app::loop_watch`); only the windowed loop starts one.
     loop_watch: Option<loop_watch::LoopWatch>,
-    /// Where a phone app is (`ff_core::app_lifecycle`); moved only by
-    /// `handle_app_event`.
-    app_lifecycle: ff_core::app_lifecycle::AppLifecycle,
     /// The drive saved as the app reached the background, until it returns.
     background_save: Option<lifecycle::BackgroundSave>,
 }
@@ -473,6 +472,14 @@ impl PlayerInputFrame<'_> {
     /// What the touch holds are pressing, for the agent server's `status`.
     pub fn touch_holds(&self) -> ff_core::touch_holds::TouchHolds {
         self.app.ctx.touch_holds
+    }
+
+    pub fn toggle_pedal_status(&self) -> &'static str {
+        if self.app.ctx.settings.toggle_pedals {
+            self.app.ctx.toggle_pedal.key()
+        } else {
+            "off"
+        }
     }
 
     pub fn queue_player_input(&mut self, event: InputEvent) {
@@ -871,6 +878,11 @@ impl App {
             cache_path: Some(data_dir.join(ff_core::newspaper::PAPER_FILE)),
             ..Default::default()
         });
+        let game_center = if shell.is_some() {
+            crate::game_center::GameCenterService::native()
+        } else {
+            crate::game_center::GameCenterService::dormant()
+        };
         boot_timing::mark("online services");
         let pads_allowed = crate::controller::pads_allowed(
             settings.controller_enabled,
@@ -909,6 +921,7 @@ impl App {
                 cloud,
                 journal,
                 newspaper,
+                game_center,
             },
         });
         // The windowed game speaks the player's language. Headless runs (the
@@ -936,7 +949,6 @@ impl App {
             key_probe: None,
             co_driver: co_driver::CoDriverHands::default(),
             loop_watch: None,
-            app_lifecycle: Default::default(),
             background_save: None,
         }
     }
@@ -1184,8 +1196,31 @@ impl App {
     /// controller; only those reach the state, so a duplicate from a pad
     /// that enumerates twice can never fire an action a second time.
     pub fn dispatch_controller(&mut self, event: &InputEvent) {
+        use crate::controller::ControllerAxis;
+        let trigger = |ctx: &GameContext| match event {
+            InputEvent::ControllerAxis {
+                axis: ControllerAxis::TriggerRight,
+                ..
+            } => ctx.controller.throttle_target(),
+            InputEvent::ControllerAxis {
+                axis: ControllerAxis::TriggerLeft,
+                ..
+            } => ctx.controller.brake_target(),
+            _ => 0.0,
+        };
+        let before = trigger(&self.ctx);
         let forward = self.ctx.controller.process_event(event);
-        if forward && self.ctx.controller.active() {
+        let toggle_press = self.ctx.settings.toggle_pedals
+            && ((before <= 0.05 && trigger(&self.ctx) > 0.05)
+                || (matches!(
+                    event,
+                    InputEvent::ControllerAxis {
+                        axis: ControllerAxis::TriggerLeft,
+                        ..
+                    }
+                ) && before < crate::states::driving_updates::PAD_EMERGENCY_BRAKE
+                    && trigger(&self.ctx) >= crate::states::driving_updates::PAD_EMERGENCY_BRAKE));
+        if (forward || toggle_press) && self.ctx.controller.active() {
             // Back plus Start opens key and button practice over any screen;
             // inside practice it is one more chord to name.
             if let InputEvent::ControllerButtonDown { button, .. } = event {
@@ -1258,6 +1293,10 @@ impl App {
         let mode = self.touch_mode();
         let route = crate::touch::route(mode, gesture);
         if route == Route::Keyboard {
+            if gesture == Gesture::KeyboardDisconnected {
+                self.ctx
+                    .release_toggle_pedal_from(TogglePedalSource::Keyboard);
+            }
             self.ctx
                 .controller
                 .set_hardware_keyboard(gesture == Gesture::KeyboardConnected);
@@ -1376,6 +1415,7 @@ impl App {
         #[cfg(windows)]
         log::info!("Window close requested");
         if crate::device::phone() {
+            #[cfg(not(target_os = "ios"))]
             crate::problem_reports::end_session();
             self.ctx.running = false;
             return;
@@ -1411,6 +1451,20 @@ impl App {
 
     /// [`App::handle_event`]'s switch itself.
     fn route_event(&mut self, event: &InputEvent) {
+        // Input already queued when iOS took focus must not reapply a
+        // control after the background drive let it go.
+        if crate::device::iphone()
+            && self.app_place() != ff_core::app_lifecycle::AppPlace::Active
+            && matches!(
+                event,
+                InputEvent::KeyDown { .. }
+                    | InputEvent::ControllerButtonDown { .. }
+                    | InputEvent::ControllerAxis { .. }
+                    | InputEvent::Gesture(_)
+            )
+        {
+            return;
+        }
         match event {
             InputEvent::WindowFocusGained => {
                 log::info!("window focus returned");
@@ -1432,12 +1486,14 @@ impl App {
             }
             InputEvent::WindowFocusLost => {
                 log::info!("window focus lost");
+                self.ctx.release_toggle_pedal();
                 self.ctx.input.clear();
                 self.dispatch_to_state(event);
             }
             InputEvent::Quit => self.handle_close_request(),
             InputEvent::App(event) => self.handle_app_event(*event),
             InputEvent::Gesture(gesture) => self.dispatch_gesture(*gesture),
+            InputEvent::IosCustomAction(action) => self.dispatch_ios_custom_action(*action),
             InputEvent::KeyDown { key, mods, .. } => {
                 self.ctx.input.press(*key, *mods);
                 self.dispatch_to_state(event);
@@ -1495,6 +1551,8 @@ impl App {
             self.ctx.say(&line);
         }
         if self.ctx.controller.take_disconnect() {
+            self.ctx
+                .release_toggle_pedal_from(TogglePedalSource::Controller);
             self.ctx.say(
                 "Controller disconnected. You can keep playing with the \
                  keyboard, or reconnect your controller.",
@@ -1535,6 +1593,7 @@ impl App {
         for line in self.ctx.services.jaws_script.take_announcements() {
             self.ctx.say_with(line, Say::queued());
         }
+        self.ctx.poll_game_center();
         self.ctx.audio.update(dt); // advance time-based audio fades
         self.ctx.update_event_voice_report();
         self.ctx.update_speech_duck(); // restore the mix after speech
@@ -1687,9 +1746,23 @@ impl App {
         self.update_tilt(dt);
         self.tick(dt);
         self.co_driver_fast_forward();
-        self.sync_text_field();
-        self.mark(loop_watch::Phase::Render);
-        self.render();
+        if crate::device::iphone() {
+            self.checkpoint_background_drive();
+        }
+        // iOS can keep ticking with audio while its window has no drawable.
+        if !cfg!(target_os = "ios") || self.app_place() == ff_core::app_lifecycle::AppPlace::Active
+        {
+            self.sync_text_field();
+            #[cfg(target_os = "ios")]
+            {
+                let actions = self.ios_custom_actions();
+                if let Some(shell) = self.shell.as_mut() {
+                    shell.set_ios_custom_actions(actions, &self.ctx);
+                }
+            }
+            self.mark(loop_watch::Phase::Render);
+            self.render();
+        }
         self.mark(loop_watch::Phase::BetweenFrames);
     }
 
@@ -1757,6 +1830,7 @@ impl App {
         self.ctx.services.duty.start(); // opt-in on/off duty notices; dormant unless on
         self.ctx.services.cloud.start(); // opt-in save backup; dormant unless confirmed
         self.ctx.services.newspaper.start(); // one read; holds nothing until the site publishes
+        self.ctx.services.game_center.start(); // iOS GameKit sign-in; dormant off iOS
         boot_timing::mark("background services started");
         self.loop_watch = loop_watch::LoopWatch::start();
         let mut frames = 0u32;
@@ -2008,15 +2082,18 @@ pub fn main_with(options: CliOptions) -> i32 {
     // Before anything is read from the game folder: an update stopped
     // part-way is put back first (the main menu says so).
     crate::updater::note_interrupted_update();
-    // The crash marker: set now, cleared on the way out, so a run that
-    // ends any other way is offered as a report next time.
+    // Check for a previous crash and start tracking this run.
     crate::problem_reports::begin_session(&ff_core::settings::data_dir());
     // Before the audio engine opens: the sound session plays through the
-    // silent switch, mixes with other apps' sound if the player wants it,
-    // and its interruptions reach the loop.
+    // silent switch, mixes with other apps' sound, and its interruptions
+    // reach the loop.
     #[cfg(target_os = "ios")]
-    lifecycle::native::install(ff_core::settings::Settings::load().other_apps_audio);
+    {
+        lifecycle::native::install();
+        lifecycle::note_launch_place();
+    }
     let code = run_game(&options);
+    #[cfg(not(target_os = "ios"))]
     crate::problem_reports::end_session();
     guard.release();
     boot_timing::mark("quit: done");
@@ -2027,13 +2104,11 @@ fn run_game(options: &CliOptions) -> i32 {
     let max_frames = options.smoke.then_some(5);
     if options.smoke {
         if let Err(e) = smoke_checks() {
-            log::error!("Fatal error: {e}");
-            return 1;
+            return fatal_startup_error(e);
         }
         if options.headless {
             if let Err(e) = smoke_audio_checks() {
-                log::error!("Fatal error: {e}");
-                return 1;
+                return fatal_startup_error(e);
             }
         }
         boot_timing::mark("smoke checks");
@@ -2044,10 +2119,7 @@ fn run_game(options: &CliOptions) -> i32 {
         } else {
             match App::new() {
                 Ok(app) => app,
-                Err(e) => {
-                    log::error!("Fatal error: {e}");
-                    return 1;
-                }
+                Err(e) => return fatal_startup_error(e),
             }
         };
         app.run(max_frames);
@@ -2056,10 +2128,21 @@ fn run_game(options: &CliOptions) -> i32 {
     match result {
         Ok(code) => code,
         Err(_) => {
+            // The hook logs the panic. Only record it as a crash once it
+            // escapes the game: SDL can recover from a panic in its pump.
+            #[cfg(target_os = "ios")]
+            crate::problem_reports::record_ios_crash(crate::problem_reports::IosCrash::Panic);
             log::error!("Fatal error");
             1
         }
     }
+}
+
+fn fatal_startup_error(error: impl std::fmt::Display) -> i32 {
+    #[cfg(target_os = "ios")]
+    crate::problem_reports::record_ios_crash(crate::problem_reports::IosCrash::FatalError);
+    log::error!("Fatal error: {error}");
+    1
 }
 
 #[cfg(test)]
