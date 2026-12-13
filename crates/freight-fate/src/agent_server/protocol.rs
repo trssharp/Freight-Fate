@@ -141,6 +141,7 @@ fn scenario_properties() -> Value {
     properties["trailer_programs"] = json!({"type": "array", "items": {"type": "string"}, "description": "trailer program keys the career runs (dry_van, reefer, flatbed, ...), replacing what it held"});
     properties["carrier"] = json!({"type": "string", "description": "a carriers.json key (prairie_link, northstar, ...): the career drives for it, or is leased to it as an owner-operator; the home terminal is re-derived, the truck stays"});
     properties["home_city"] = json!({"type": "string", "description": "the driver's home city; empty string for a blank home, as on a 1.9 save"});
+    properties["carrier_home_time"] = json!({"type": "string", "enum": ["working", "at_home_truck_at_terminal", "at_home_truck_at_home"], "description": "stage carrier home time; city sets the truck location, home_city sets the driver's home"});
     properties["first_delivery_city"] = json!({"type": "string", "description": "the city the first delivery loaded in, as a 1.9 save records it; empty string clears the record"});
     properties["copied_from_1_9"] = json!({"type": "boolean", "description": "true runs the 1.9 copy's carry-over on the career as staged (home fix and carryover state), after carrier, home_city and first_delivery_city"});
     properties["border_authority"] = json!({"type": "string", "enum": ["not_held", "pending", "held"], "description": "an independent's Canadian (or US) authority; a scenario that sets business or business_stage without it stages not_held"});
@@ -156,6 +157,7 @@ fn scenario_properties() -> Value {
     properties["chain_repair_links"] = json!({"type": "integer"});
     properties["abs"] = json!({"type": "string", "enum": ["inactive", "modulating"]});
     properties["drive_traction"] = json!({"type": "string", "enum": ["grip", "spinning"]});
+    properties["climb"] = json!({"type": "string", "enum": ["able", "cannot_climb"]});
     properties["trailer_sway"] =
         json!({"type": "string", "enum": ["steady", "swaying", "off_tracking"]});
     properties["mirror_glance"] = json!({"type": "string", "enum": ["forward", "left", "right"]});
@@ -175,6 +177,24 @@ fn scenario_properties() -> Value {
         "type": "string",
         "enum": ["chill", "realistic"],
         "description": "override Settings driving_physics (chill default, realistic strict sim)"
+    });
+    properties["force_tour_offer"] = json!({
+        "type": "boolean",
+        "description": "force a planned two-load tour onto the next dispatch board built"
+    });
+    properties["planned_tour"] = json!({
+        "type": "string",
+        "enum": ["inactive", "first_leg_active", "second_leg_waiting", "second_leg_active"],
+        "description": "stage the planned two-load tour state"
+    });
+    properties["destination_goal"] = json!({
+        "type": "string",
+        "description": "stage the personal destination request: \"none\", a city name or key (\"Phoenix\" or \"phoenix_az_us\"), \"working_toward:<city>\", or \"arrived:<city>\""
+    });
+    properties["personal_travel"] = json!({
+        "type": "string",
+        "enum": ["inactive", "road_trip_active", "road_trip_on_hours", "rest_required_before_dispatch"],
+        "description": "stage the owner-operator personal road trip state"
     });
     properties
 }
@@ -375,7 +395,7 @@ fn tools_list() -> Value {
              open), on a load with a co-driver co_driver_shift (bunk, driving, \
              ending_rested, ending_last_lot, ending_hours_short or shoulder: where \
              their shift stands) and co_driver_left (the driving time or duty \
-             window their own logbook has left, in minutes, or hours off) and off_wheel_restart_rest_left (the off-duty minutes the restart still needs on the logbook off the wheel), off_wheel_rules (us, alaska, canada_south_60 or canada_north_60: the rules that logbook is under) and, once the co-driver has handed back, co_driver_handback (why: gate, hours up, ...), and jake_zone (what the driver has heard about the no \
+             window their own logbook has left, in minutes, or hours off) and off_wheel_restart_rest_left (the off-duty minutes the restart still needs on the logbook off the wheel), off_wheel_rules (us, alaska, canada_south_60 or canada_north_60: the rules that logbook is under) and, once the co-driver has handed back, co_driver_handback (why: gate, hours up, ...), parked_rest (held while the truck has sat parked with the engine off since a rest, so a handover keeps the off-duty count; otherwise broken), and jake_zone (what the driver has heard about the no \
              engine brake zone ahead or under the truck: untold, heads_up, \
              inside_untold or inside_told), touch_mode (menu, field, wheel or \
              practice: how a gesture is read on this screen), road_offer (what a \
@@ -403,8 +423,8 @@ fn tools_list() -> Value {
              board_mode (assigned or browse), board_offer (the row dispatch \
              assigned or recommends, or none), board_reason (assigned, none, \
              training, best_pay_for_hours, best_net_for_hours, \
-             most_deadline_room, load_back or plain), board_gate (clear, or \
-             hours_heard or chains_heard with the row whose warning was heard) \
+             most_deadline_room, load_back, toward_home, toward_destination or plain), board_gate \
+             (clear, or hours_heard or chains_heard with the row whose warning was heard) \
              and board_away (yes when the truck stands outside its carrier's \
              home states, in its base country); there it presses \
              no keys, since they are menu keys. A SPEECH line follows it \
@@ -418,10 +438,18 @@ fn tools_list() -> Value {
              A CARRYOVER line \
              gives the carry-over state of a career copied from 1.9 (native, settled \
              or carrier_choice_due), the carrier key, home_city (blank when none is \
-             saved) and home_terminal_city. An HOURS line gives cycle_left (cycle \
+             saved) and home_terminal_city. An HOURS line gives the hours state that \
+             every readout words (hours=not_enforced, paused, can_drive with limit, left \
+             minutes and owed, or out_of_hours with limit, owed and grace), counted_under \
+             (unknown, relaxed or realistic: the rules the clock has counted under), \
+             cycle_left (cycle \
              minutes left, or unenforced), restart_offer (none, fresh or finish: the \
-             restart row on offer) and restart_rest_left (off-duty minutes the cycle \
-             restart still needs) and hos_rules (the rules the driver's logbook is under). Under a \
+             restart row on offer), restart_rest_left (off-duty minutes the cycle \
+             restart still needs), hos_rules (the rules the driver's logbook is under), \
+             safe_parking_grace (inactive or active), planned_tour (inactive, \
+             first_leg_active, second_leg_waiting or second_leg_active), destination_goal \
+             (none, working_toward:<city>, or arrived:<city>), and personal_travel \
+             (inactive, road_trip_active, or rest_required_before_dispatch). Under a \
              load or reposition that rides a ferry, a FERRY LOAD line gives the passage \
              (booked, waiting, aboard, landed), the port codes, the sailing's check-in, \
              departure and docking in career hours, the fare and whether it is a \
@@ -491,7 +519,11 @@ fn tools_list() -> Value {
              first), border (a customs booth at a land crossing; pass origin and \
              destination, e.g. bellingham_wa_us and surrey_bc_ca), state-line (a state \
              or province line, in the order driven), grooved (concrete with grooves \
-             across the lane, longest first), grating (an open steel grate deck the tires hum on). \
+             across the lane, longest first), grating (an open steel grate deck the tires hum on), wide (four or more \
+             lanes your side for two miles or more, widest first), lane-drop (where the \
+             road loses lanes your side, the biggest drop first), climbing-lane (a two-way \
+             road with an extra lane on one side, yours or the oncoming one, longest \
+             first). \
              Same seed, same road. pick chooses among multiple matches (1-based). \
              unit plants a staffed enforcement unit unit_ahead_mi up the road (default \
              3) so an encounter can be staged on purpose; the road's own seeded posts \
@@ -515,6 +547,7 @@ fn tools_list() -> Value {
                 "unit": {"type": "string", "description": "plant a staffed enforcement unit ahead of the start: one of median_crossover, roving_patrol, work_zone_post, scale_apron_post, fixed_scale, urban_unit, cmv_unit, chain_control"},
                 "unit_ahead_mi": {"type": "number", "description": "how far up the road the planted unit sits, default 3"},
                 "cargo_type": {"type": "string", "description": "catalog cargo key the truck carries, e.g. hazardous or fuel_bulk; default: what the departure facility ships"},
+                "receiver": {"type": "string", "description": "with departure: the receiving facility by name (Sioux Falls Cross-Dock); only departures whose load it takes are listed. Default: the first facility in the destination that takes the load"},
                 "cargo_tons": {"type": "number", "description": "tons aboard, default 20"},
                 "hazmat": {"type": "string", "description": "hazardous material key, e.g. paint, chlorine_cylinders, consumer_fireworks, blasting_explosives, gasoline; sets cargo_type to match when it is not given"},
                 "hour": {"type": "number", "description": "career clock at the start, Eastern hours from day 0 (a Wednesday), default 9"},
@@ -579,7 +612,7 @@ fn tools_list() -> Value {
              drive from here on keeps that surface the whole way, over what the \
              pavement layer reads), tire_song (quiet or hum: every drive \
              from here on holds that song the whole way), abs (inactive or modulating), \
-             drive_traction (grip or spinning), trailer_sway (steady, swaying or off_tracking), \
+             drive_traction (grip or spinning), climb (able or cannot_climb), trailer_sway (steady, swaying or off_tracking), \
              mirror_glance (forward, left or right), and name (the career created when none is \
              loaded; default Playtest). Nothing is refused for being unreasonable: this is the \
              audited sandbox. Listen afterwards for the terminal.",
@@ -1120,8 +1153,12 @@ pub fn build_command(name: &str, args: &Map<String, Value>) -> Result<Command, S
                 Some(mi) if mi < 0.0 => return Err("lead_mi must not be negative".to_string()),
                 lead => lead,
             };
+            let receiver = args
+                .get("receiver")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let (hit, mut opts, found, picked) =
-                discover(&feature, origin, destination, seed, pick, unit)?;
+                discover(&feature, origin, destination, seed, pick, unit, receiver)?;
             if let Some(key) = cargo {
                 opts.cargo_type = key.clone();
                 opts.departure_cargo = Some(key);
@@ -1219,6 +1256,7 @@ pub(super) fn discover(
     seed: i64,
     pick: usize,
     unit: Option<(String, f64)>,
+    receiver: Option<String>,
 ) -> Result<
     (
         crate::playtest::road::Hit,
@@ -1245,6 +1283,7 @@ pub(super) fn discover(
         trip_seed: Some(seed),
         pick,
         unit,
+        departure_receiver: receiver,
         sandbox: false, // the whole server already runs sandboxed
         ..Default::default()
     };
@@ -1517,7 +1556,7 @@ mod tests {
     #[test]
     fn scale_discovery_only_stages_scales_open_in_the_built_drive() {
         let (hit, _opts, found, picked) =
-            discover("scale", None, None, 83, usize::MAX, None).unwrap();
+            discover("scale", None, None, 83, usize::MAX, None, None).unwrap();
 
         assert!(found > 0);
         assert_eq!(picked, found);

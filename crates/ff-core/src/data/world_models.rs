@@ -19,18 +19,23 @@ use super::world_constants::{
 
 mod crossing;
 mod interchange;
+mod lane_gaps;
 mod leg;
+mod roadside_stop_words;
 mod street;
 pub use crossing::{
     CrossingLoad, EscortRule, HazardClass, HazmatHours, HazmatRule, RoadCrossing, WindDecision,
     WindRule,
 };
 pub use interchange::{
-    destinations_without_via, format_route_ref, join_destinations, name_provincial_routes,
-    route_token, Interchange,
+    can_be_destination_exit, destinations_without_via, format_route_ref, join_destinations,
+    name_provincial_routes, provincial_route, route_token, Interchange,
 };
+pub use lane_gaps::{LanePiece, SHORT_LANE_GAP_MI};
 pub use leg::{BillboardBan, CorridorBuilder, CorridorDetail, DetailSource, Leg, Route, NO_LEG_ID};
-pub use street::{Driveway, ExitChain, LocalGeometrySegment, StreetControl, StreetLimit};
+pub use street::{
+    Driveway, ExitChain, LimitChange, LocalGeometrySegment, StreetControl, StreetLimit,
+};
 
 /// The errors the Python data layer raised: `ValueError` for data that
 /// fails validation, `KeyError` for an unknown city/facility/service, and
@@ -415,6 +420,12 @@ pub struct FacilityApproach {
     pub driveway: Option<Driveway>,
     /// One chain per ramp terminal a delivery can arrive at, whole.
     pub exit_chains: Vec<ExitChain>,
+    /// The chain driven out of the site, routed outbound so it keeps to
+    /// one-way streets: `terminal_node` is the node `segments` starts from,
+    /// and `driveway` marks where the yard ENDS (a departure starts in it).
+    /// `None` in data baked before it existed; a departure then drives
+    /// `segments` reversed.
+    pub departure: Option<ExitChain>,
 }
 
 /// A roadside stop (truck stop, rest area, weigh station, ...) along a leg.
@@ -591,6 +602,7 @@ pub const LANE_WORD: &[(i64, &str)] = &[
     (6, "six"),
     (7, "seven"),
     (8, "eight"),
+    (9, "nine"),
 ];
 
 pub fn lane_word(n: i64) -> String {
@@ -617,6 +629,10 @@ pub struct LaneSegment {
     pub lanes_forward: i64,
     pub lanes_backward: i64,
     pub oneway: bool,
+    /// `lanes_forward` / `lanes_backward` run with the LEG, a to b, rather
+    /// than with the OSM way (`"lanes_sides": "leg"`, stored by the lanes
+    /// bake since PR 982). Only then can a direction be read from them.
+    pub sides_follow_leg: bool,
     pub source: String,
 }
 
@@ -654,6 +670,32 @@ impl LaneSegment {
             // Undivided two-way: split the total, floor at one lane your side.
             None => (self.lanes.div_euclid(2)).max(1),
         }
+    }
+
+    /// Lanes for a truck driving the leg `forward` (a to b) or back.
+    ///
+    /// Where the bake stored the split in the leg's own direction and the
+    /// two sides add up to the whole road, the truck gets its own side's
+    /// count: the climbing lane on its side of a two-lane road is a lane it
+    /// has (owner approved, 2026-12-09). Everywhere else this is
+    /// [`Self::your_side`], the smaller side, because a split that does not
+    /// add up (a centre turn lane, a missing side) or one stored against the
+    /// way cannot say which side is the truck's, and guessing handed a truck
+    /// the oncoming passing lane once (2026-10-13).
+    pub fn your_side_toward(&self, forward: bool) -> i64 {
+        if !self.oneway
+            && self.sides_follow_leg
+            && self.lanes_forward > 0
+            && self.lanes_backward > 0
+            && self.lanes_forward + self.lanes_backward == self.lanes
+        {
+            return if forward {
+                self.lanes_forward
+            } else {
+                self.lanes_backward
+            };
+        }
+        self.your_side()
     }
 }
 
@@ -695,6 +737,33 @@ pub struct HpmsTerrain {
     pub name: String,
     pub sections: i64,
     pub source: String,
+    /// The class of each stretch of the leg, in order, where the class was
+    /// derived from ground relief (Canadian legs). Empty where the leg has
+    /// only its one class, which then stands for every mile of it.
+    pub stretches: Vec<TerrainStretch>,
+}
+
+impl HpmsTerrain {
+    /// The class at `at_mi`: its stretch's, or the leg's where no stretch
+    /// covers the mile.
+    pub fn type_at(&self, at_mi: f64) -> i64 {
+        self.stretches
+            .iter()
+            .find(|s| s.start_mi <= at_mi && at_mi < s.end_mi)
+            .or_else(|| self.stretches.last().filter(|s| at_mi >= s.end_mi))
+            .or_else(|| self.stretches.first().filter(|s| at_mi < s.start_mi))
+            .map_or(self.terrain_type, |s| s.terrain_type)
+    }
+}
+
+/// One run of a leg's road whose ground reads one terrain class, from
+/// `start_mi` to `end_mi` (bake direction). Same classes as
+/// [`HpmsTerrain::terrain_type`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TerrainStretch {
+    pub start_mi: f64,
+    pub end_mi: f64,
+    pub terrain_type: i64,
 }
 
 /// Traffic volume in effect from `at_mi` until the next sample.
@@ -742,6 +811,20 @@ impl Default for TrafficVolumeSample {
 /// stops' vocabulary. A billboard faces one way and its copy says "ahead" or
 /// "next exit", so a placed billboard is heard only forward unless the data
 /// says otherwise; everything else is heard both ways. Empty means both.
+///
+/// Water the road crosses is a `river` (the map draws it as a river) or a
+/// `water` record (a lake, reservoir, bay, sound, strait, harbour and the
+/// like). Both carry `water`, the kind of water ("river", "lake",
+/// "reservoir", "bay"...), and `to_mi`, where the road leaves the water:
+/// a long crossing is a span from `at_mi` to `to_mi`, and a point crossing
+/// has `to_mi == at_mi`. `silent` is empty for a crossing whose name is
+/// said, else why it is not (`unnamed`; `named_before`: a later
+/// crossing of water already named on the leg, or a second name for the
+/// same water; `enclosing`: a smaller named water on the same stretch says
+/// the name; `within`: a short water inside a longer named crossing, which
+/// says the name; `open_sea`: a gulf, sea or ocean, which is never named):
+/// such water still plays its sound. Every other landmark leaves the three
+/// at their defaults.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Landmark {
     pub name: String,
@@ -751,11 +834,29 @@ pub struct Landmark {
     pub spoken: String,
     pub off_mi: f64,
     pub directions: Vec<String>,
+    pub to_mi: f64,
+    pub water: String,
+    pub silent: String,
 }
 
 impl Landmark {
     pub fn applies_to_direction(&self, forward: bool) -> bool {
         self.directions.is_empty() || applies_to_direction(&self.directions, forward)
+    }
+
+    /// Whether this is water the road crosses (a river or other water).
+    pub fn is_water(&self) -> bool {
+        matches!(self.category.as_str(), "river" | "water")
+    }
+
+    /// The crossing's span in leg miles, low to high: `(at_mi, to_mi)`, or
+    /// the point twice when the record has no span.
+    pub fn water_span(&self) -> (f64, f64) {
+        if self.to_mi > self.at_mi {
+            (self.at_mi, self.to_mi)
+        } else {
+            (self.at_mi, self.at_mi)
+        }
     }
 }
 
@@ -1083,6 +1184,72 @@ mod tests {
         };
         assert_eq!(split.your_side(), 2);
         assert_eq!(lane_word(2), "two");
+        assert_eq!(lane_word(9), "nine");
         assert_eq!(lane_word(11), "11");
+    }
+
+    #[test]
+    fn lane_segment_gives_the_truck_its_own_side_only_where_the_split_is_sure() {
+        // A climbing lane one way on a two-lane road, stored with the leg.
+        let climbing = LaneSegment {
+            lanes: 3,
+            lanes_forward: 2,
+            lanes_backward: 1,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(climbing.your_side_toward(true), 2);
+        assert_eq!(climbing.your_side_toward(false), 1);
+        // The same split stored against the OSM way: no side is the truck's.
+        let way_sides = LaneSegment {
+            sides_follow_leg: false,
+            ..climbing.clone()
+        };
+        assert_eq!(way_sides.your_side_toward(true), 1);
+        assert_eq!(way_sides.your_side_toward(false), 1);
+        // A centre turn lane: two each way plus one shared, so the sides do
+        // not add up to the road, and the truck never gets more than two.
+        let centre_turn = LaneSegment {
+            lanes: 5,
+            lanes_forward: 2,
+            lanes_backward: 2,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(centre_turn.your_side_toward(true), 2);
+        assert_eq!(centre_turn.your_side_toward(false), 2);
+        let wide_turn = LaneSegment {
+            lanes: 5,
+            lanes_forward: 3,
+            lanes_backward: 1,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(wide_turn.your_side_toward(true), 1);
+        assert_eq!(wide_turn.your_side_toward(false), 1);
+        // No split at all: half the road, as before.
+        let no_split = LaneSegment {
+            lanes: 3,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(no_split.your_side_toward(true), 1);
+        assert_eq!(no_split.your_side_toward(false), 1);
+        // One side missing: the smaller side.
+        let one_side = LaneSegment {
+            lanes: 3,
+            lanes_forward: 2,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(one_side.your_side_toward(true), 1);
+        // A divided carriageway is its own count either way.
+        let divided = LaneSegment {
+            lanes: 4,
+            oneway: true,
+            sides_follow_leg: true,
+            ..Default::default()
+        };
+        assert_eq!(divided.your_side_toward(false), 4);
     }
 }

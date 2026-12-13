@@ -100,9 +100,7 @@ impl DrivingState {
         // after a resume, and cruise capping itself for a bend, a ramp, a
         // lower limit or a lead, are cruise doing its job on the drums -- a
         // target speed to arrive at, which is not an overspeed for a retarder
-        // to snub. Descent control's ceiling reaches auto mode through this
-        // same line, which is what the old `descent_control_active` branch
-        // said in the one case it covered.
+        // to snub.
         //
         // Descent control's number, though, is not a target to arrive at: it
         // IS the grade, held. With cruise set at 85 above a 7 percent grade
@@ -110,11 +108,16 @@ impl DrivingState {
         // held the truck at 68 on the drums alone (bench of the owner's run
         // into Denver, 2026-09-24). So it works to what descent control
         // holds -- the set speed under the posted cap and the hill's safe
-        // descent speed -- which is the set speed itself on open road.
+        // descent speed -- when descent control is active or a safe descent
+        // speed is already in effect for a hill ahead.
         if let Some(keeper) = self.keeper_mph {
             target = keeper;
-        } else if self.cruise_mph.is_some() {
-            target = self.descent_hold_mph();
+        } else if let Some(set_mph) = self.cruise_mph {
+            target = if self.descent_control_active || self.descent_safe_mph.is_some() {
+                self.descent_hold_mph()
+            } else {
+                set_mph
+            };
         }
         self.auto_jake_cooldown_s = (self.auto_jake_cooldown_s - dt).max(0.0);
         self.auto_jake_reverse_s = (self.auto_jake_reverse_s - dt).max(0.0);
@@ -153,8 +156,19 @@ impl DrivingState {
             // whole hill onto the drums.
             desired = 0;
             at_once = true;
+        } else if err < -AUTO_JAKE_UNDER_MPH && self.held_gear_short_of_number() {
+            // Well under the number in a gear that tops out short of it: a
+            // stage comes off whatever hill is in sight, because a stage on
+            // holds the gear and the truck can only reach its number in a
+            // taller one. Holding full stage there walked a loaded truck from
+            // 33 to 0 km/h where the Coquihalla eases from 7.3 to 5 percent,
+            // each downshift biting harder, until it sat in first gear with
+            // cruise set (map roadmap drive, 2026-12-10). In a gear that can
+            // reach the number, the stage is still held between two pitches.
+            desired = stage - 1;
         } else if self.descent_safe_mph.is_some()
-            && (self.retarder_warranted() || (err > AUTO_JAKE_OVER_MPH && self.on_downgrade()))
+            && ((self.retarder_warranted() && err >= -AUTO_JAKE_UNDER_MPH)
+                || (err > AUTO_JAKE_OVER_MPH && self.on_downgrade()))
         {
             // A hill steep enough to have a safe descent speed: full retard,
             // set once at the top the way a driver sets it, and the drums
@@ -218,6 +232,7 @@ impl DrivingState {
             // plainly audible with the constant-volume BASS engine loop.
             ctx.audio.engine_stop_with(false);
             self.shift_hold_rpm = None;
+            self.braking_downshift = false;
             self.manual_engage_clunk_pending = false;
         }
         // A shift briefly unloads the engine, but the old 0.08 clamp cut loop
@@ -271,7 +286,8 @@ impl DrivingState {
                 if self.trip.truck.engine_on {
                     // Engagement: the gear takes. Keep unloaded braking
                     // downshifts subtle so stopping from speed does not clatter.
-                    let braking = self.trip.truck.brake > 0.05
+                    let braking = self.braking_downshift
+                        || self.trip.truck.brake > 0.01
                         || (self.trip.truck.air_brakes_holding()
                             && self.trip.truck.velocity_mps.abs() > 0.1);
                     let vol = if braking {
@@ -289,7 +305,12 @@ impl DrivingState {
             duck = 1.0;
             self.shift_hold_rpm = None;
         }
-        ctx.audio.set_engine_duck(duck);
+        if !automatic || (!shifting && self.shift_recover_t >= 1.0) {
+            self.braking_downshift = false;
+        }
+        // The coast recording is already unloaded through a braking shift.
+        ctx.audio
+            .set_engine_duck(if self.braking_downshift { 1.0 } else { duck });
         // A manual shift is kachunk -- sigh -- kachunk too. The lever played
         // at the request; this is the gear taking, the moment the clutch is
         // back in and the lever time is up. Owed only while a gear is still

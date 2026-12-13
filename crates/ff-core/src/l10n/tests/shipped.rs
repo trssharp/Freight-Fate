@@ -55,9 +55,9 @@ fn shipped_chinese_translates_dispatch_pickup_and_driving_lines() {
     let tr = shipped_chinese();
     assert_eq!(
         tr.translate(
-            "Needs an extra rest on this shift's hours. Hours of service: 11 hours of driving left, 5.2 hours left in the duty window. Split rest started: 7 more hours in the sleeper finish it. Enter again to accept."
+            "Needs an extra rest on this shift's hours. 5 hours 10 minutes left in your work day. Then a 10-hour rest. Split rest started: 7 more hours in the sleeper finish it. Enter again to accept."
         ),
-        "按本次轮班的工时计算，需要额外休息。驾驶工时：剩余驾驶时间11小时，14小时当班时段剩余5.2小时。卧铺分段休息尚未配对：还需在卧铺休息7小时。再次按Enter接受。"
+        "按本次轮班的工时计算，需要额外休息。工作日还剩5小时10分钟。然后一次10小时休息。卧铺分段休息尚未配对：还需在卧铺休息7小时。再次按Enter接受。"
     );
     assert_eq!(
         tr.translate("Loaded and sealed for Valencia, California."),
@@ -76,31 +76,19 @@ fn shipped_chinese_translates_dispatch_pickup_and_driving_lines() {
 }
 
 #[test]
-fn shipped_spanish_says_every_eld_status_whole() {
+fn shipped_spanish_says_every_eld_summary_whole() {
     // The ELD app speaks the summary after "ELD: " and the Driver Hours
-    // row after "Hours: "; both wrappers drop the summary's last stop. A
-    // loose "{driven} driving" once took the stopped line and left
-    // "ELD status en duty not de conducción".
+    // row after "Hours: "; both wrappers drop the summary's last stop.
     let tr = shipped_spanish();
-    let hours = "Hours of service: 11 hours of driving left, 30-minute break due in 8 hours, \
-                 14 hours left in the duty window";
-    let spanish_hours = "Horas de servicio: quedan 11 horas de conducción, la pausa de 30 minutos \
-                         toca en 8 horas y quedan 14 horas de la ventana de 14 horas";
-    for (status, spoken) in [
-        ("driving", "conduciendo"),
-        ("on duty not driving", "en servicio sin conducir"),
-        ("off duty", "fuera de servicio"),
-        ("sleeper berth", "litera"),
-    ] {
+    let hours = "30-minute break due in 8 hours. 11 hours of driving left. Then a 10-hour rest";
+    let spanish = "Pausa de 30 minutos en 8 horas. Quedan 11 horas de conducción. Luego un \
+                   descanso de 10 horas";
+    for (wrapped, prefix, count) in [("ELD", "ELD", "1 de 4"), ("Hours", "Horas", "10 de 12")] {
+        let line = format!("{wrapped}: {hours}. {}.", count.replace("de", "of"));
         assert_eq!(
-            tr.translate(&format!("ELD: ELD status {status}. {hours}. 1 of 4.")),
-            format!("Estado del ELD: {spoken}. {spanish_hours}. 1 de 4."),
-            "{status}"
-        );
-        assert_eq!(
-            tr.translate(&format!("Hours: ELD status {status}. {hours}. 10 of 12.")),
-            format!("Horas: Estado del ELD: {spoken}. {spanish_hours}. 10 de 12."),
-            "{status}"
+            tr.translate(&line),
+            format!("{prefix}: {spanish}. {count}."),
+            "{line}"
         );
     }
 }
@@ -521,5 +509,104 @@ fn shipped_catalogs_keep_loose_frames_off_whole_lines() {
             !deer.contains("A deer"),
             "{code} left the hazard half English: {deer}"
         );
+    }
+}
+
+/// The plain hours readouts are whole lines a catalog can fill: the rest
+/// owed, the duration and each limit's sentence come out in Spanish with no
+/// English left in them (brief 6, 2026-12-10).
+#[test]
+fn shipped_spanish_says_the_hours_readouts_whole() {
+    let tr = shipped_spanish();
+    for line in [
+        "3 hours 20 minutes of driving left. Then a 10-hour rest.",
+        "Out of driving hours. Take a 10-hour rest.",
+        "Out of driving hours. Take an 8-hour rest.",
+        "Your work day is over. Take a 10-hour rest.",
+        "Weekly hours used up. Take a 34-hour restart at a terminal or a stop with parking.",
+        "Weekly hours: 16 hours left. A 34-hour restart resets them.",
+        "30-minute break due in 3 hours. 6 hours of driving left. Then a 10-hour rest.",
+        "30-minute break overdue. Take it at the next rest stop.",
+        "2 hours left in your work day. Then a 10-hour rest.",
+        "7 hours 40 minutes driven since your last rest.",
+        "Out of driving hours. Take a 10-hour rest. Driving on risks fines at inspections.",
+    ] {
+        let out = tr.translate(line);
+        let words: Vec<&str> = out.split(|c: char| !c.is_alphabetic()).collect();
+        for english in ["hours", "rest", "driving", "work", "Take", "left", "break"] {
+            assert!(!words.contains(&english), "{line} => {out}");
+        }
+    }
+}
+
+/// A shipped catalog, as a player gets it.
+fn shipped(code: &str, po: &str) -> Translator {
+    Translator::new(Catalog::from_po(code, po).expect("the shipped catalog parses"))
+}
+
+/// Where a parked truck stands is translated whole. The old frame opened
+/// on its hole ("{the_city} service area") and matched the sentence around
+/// it, so every language said "Parked in the Chicago" inside its word for
+/// service area. In the four languages whose word meant a motorway rest
+/// area, it now reads as the area around a city, as the site says it.
+#[test]
+fn shipped_parked_lines_translate_the_service_area_whole() {
+    let cases = [
+        (
+            "ja",
+            include_str!("../../../../../lang/ja.po"),
+            [
+                "駐車中。Chicago 周辺にいます。",
+                "トラックは駐車中。Chicago 周辺のBig Rig Lotにいます。",
+            ],
+        ),
+        (
+            "zh_CN",
+            include_str!("../../../../../lang/zh_CN.po"),
+            ["在Chicago一带", "在Chicago一带的Big Rig Lot"],
+        ),
+        (
+            "it",
+            include_str!("../../../../../lang/it.po"),
+            [
+                "nella zona di Chicago",
+                "presso Big Rig Lot nella zona di Chicago",
+            ],
+        ),
+        (
+            "pt_BR",
+            include_str!("../../../../../lang/pt_BR.po"),
+            [
+                "na região de Chicago",
+                "em Big Rig Lot, na região de Chicago",
+            ],
+        ),
+        (
+            "es",
+            include_str!("../../../../../lang/es.po"),
+            [
+                "en la zona de servicio de Chicago",
+                "en Big Rig Lot, en la zona de servicio de Chicago",
+            ],
+        ),
+        (
+            "pl",
+            include_str!("../../../../../lang/pl.po"),
+            [
+                "w obszarze usługowym Chicago",
+                "przy Big Rig Lot w obszarze usługowym Chicago",
+            ],
+        ),
+    ];
+    for (code, po, [in_area, at_place]) in cases {
+        let tr = shipped(code, po);
+        let parked = tr.translate("Parked in the Chicago service area.");
+        assert!(parked.contains(in_area), "{code}: {parked}");
+        let truck = tr.translate("Truck parked at Big Rig Lot in the Chicago service area.");
+        assert!(truck.contains(at_place), "{code}: {truck}");
+        for said in [&parked, &truck] {
+            assert!(!said.contains("Parked in"), "{code}: {said}");
+            assert!(!said.contains("service area"), "{code}: {said}");
+        }
     }
 }

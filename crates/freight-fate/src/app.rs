@@ -271,6 +271,10 @@ pub struct DrivingObservation {
     pub livestock: Option<LivestockObservation>,
     /// Whether the keeper is matching a slower vehicle ahead.
     pub keeper_following: bool,
+    /// The clock this frame, and the traffic hold's state
+    /// (`ff_core::sim::traffic_clock`).
+    pub time_scale: f64,
+    pub traffic_clock: &'static str,
     /// Engine speed, the gear (0 neutral, negative reverse), the pedal, and
     /// the smoothed load the engine sound mixes pull and coast by.
     pub engine: EngineReadout,
@@ -308,10 +312,16 @@ pub struct DrivingObservation {
     /// On a load with a co-driver: the off-duty minutes the restart still
     /// needs on the logbook off the wheel (the player's while they sleep).
     pub off_wheel_restart_rest_left: Option<f64>,
+    /// On a street chain: the next corner, what the keeper is easing for,
+    /// and the clock, as `agent_server::street_readout` words it.
+    pub street: Option<String>,
     /// On a load with a co-driver: the hours rules the logbook off the
     /// wheel is under, and why the co-driver last handed back.
     pub off_wheel_rules: Option<ff_core::sim::hos::HosRules>,
     pub co_driver_handback: Option<String>,
+    /// Whether the rest that ended at this stop can still be rejoined by
+    /// a parked handover (held or broken).
+    pub parked_rest: &'static str,
     /// The driver window's state machine.
     pub window: ff_core::sim::cab::Window,
     /// Windshield wiper position, blower fan/mode, glass band/issue, and clarity/frost/fog levels.
@@ -372,7 +382,7 @@ pub struct DrivingObservation {
     pub jake_stage: i32,
     /// The lane the truck is in, by its spoken name, and whether a stick or
     /// a tilt has asked for one lane and not come back yet.
-    pub lane: &'static str,
+    pub lane: String,
     pub lane_push: ff_core::sim::lane_push::LanePush,
     /// With a set of doubles hooked: the rear trailer's swing and its whip
     /// threshold, in g, and whether partial lane keeping is easing the
@@ -382,12 +392,17 @@ pub struct DrivingObservation {
     /// stability, and mirror-glance state machines.
     pub abs: ff_core::sim::vehicle::AbsState,
     pub drive_traction: ff_core::sim::vehicle::DriveTractionState,
+    pub climb: ff_core::sim::vehicle::ClimbState,
     pub trailer_sway: ff_core::sim::vehicle::TrailerSwayState,
     pub mirror_glance: ff_core::sim::mirror_glance::MirrorGlance,
     pub predictive_cruise: ff_core::sim::predictive_cruise::PredictiveCruiseState,
     pub assisted_lane_change: ff_core::sim::lane_change_assist::AssistedLaneChange,
     pub lane_keep_availability: ff_core::sim::lane_keep_status::LaneKeepAvailability,
     pub driving_physics: ff_core::settings::DrivingPhysicsMode,
+    /// Whether this trip holds passed towns (`sim::town_pass`), and whether
+    /// the truck is inside a held passed town now.
+    pub town_pass: ff_core::sim::town_pass::TownPass,
+    pub in_passed_town: bool,
 }
 
 /// What the engine is doing, for the agent server's readout.
@@ -397,6 +412,15 @@ pub struct EngineReadout {
     pub gear: i32,
     pub throttle: f64,
     pub sound_load: f64,
+    /// Road speed to a tenth, and the grade under the truck (rise over run).
+    pub speed_mph: f64,
+    pub grade: f64,
+    /// The road's grip as the tires meet it, and in newtons: the force the
+    /// drive wheels put down, the most they can, and what the truck fights.
+    pub grip: f64,
+    pub drive_force_n: f64,
+    pub traction_limit_n: f64,
+    pub resistance_n: f64,
 }
 
 /// The state of a cattle load, for the agent server's inspector.
@@ -466,21 +490,76 @@ impl PlayerInputFrame<'_> {
         }
     }
 
+    /// The slick stretch as `status` reports it (`SlickStretch::label`), or
+    /// "not_driving".
+    pub fn slick_road_state(&self) -> String {
+        self.app
+            .ctx
+            .states()
+            .iter()
+            .rev()
+            .find_map(|s| {
+                s.borrow()
+                    .as_any()
+                    .downcast_ref::<crate::states::driving::DrivingState>()
+                    .map(|d| d.slick_stretch.label().to_string())
+            })
+            .unwrap_or_else(|| "not_driving".to_string())
+    }
+
     /// The hours clock as `status` reports it: cycle minutes left (or
-    /// "unenforced"), the restart on offer and the off-duty minutes the
-    /// restart still needs, or "no_career".
+    /// "unenforced"), the restart on offer, the off-duty minutes the restart
+    /// still needs, active jurisdiction rules, safe-parking grace state, or
+    /// "no_career".
     pub fn hours_state(&self) -> String {
         let mode = &self.app.ctx.settings.hos_mode;
+        let on_arrival = self.app.ctx.states().iter().any(|s| {
+            s.borrow()
+                .as_any()
+                .is::<crate::states::driving_menu_states::ArrivalState>()
+        });
+        let active_job = if on_arrival {
+            None
+        } else {
+            self.app.ctx.states().iter().rev().find_map(|s| {
+                s.borrow()
+                    .as_any()
+                    .downcast_ref::<crate::states::driving::DrivingState>()
+                    .map(|d| d.job.clone())
+            })
+        };
         match self.app.ctx.profile.as_ref() {
-            Some(p) => format!(
-                "cycle_left {}; restart_offer {}; restart_rest_left {:.0} min; hos_rules {}",
-                p.hos
-                    .cycle_remaining_min(mode)
-                    .map_or("unenforced".to_string(), |left| format!("{left:.0} min")),
-                p.hos.restart_offer(mode).key(),
-                p.hos.restart_remaining_min(),
-                p.hos.rules.key()
-            ),
+            Some(p) => {
+                let tour = ff_core::models::jobs::tour::planned_tour_state(
+                    p,
+                    active_job.as_ref(),
+                    Some(self.app.ctx.world),
+                );
+                let paused = active_job
+                    .as_ref()
+                    .is_some_and(|job| job.personal_road_trip)
+                    && !p.hos.personal_travel.on_hours();
+                let state = if paused {
+                    ff_core::sim::hos::HoursState::Paused
+                } else {
+                    p.hos.hours_state(mode, true)
+                };
+                format!(
+                    "{}; counted_under {}; cycle_left {}; restart_offer {}; restart_rest_left {:.0} min; hos_rules {}; safe_parking_grace={}; planned_tour={}; destination_goal={}; personal_travel={}",
+                    state.status_text(),
+                    p.hos.counted_under.key(),
+                    p.hos
+                        .cycle_remaining_min(mode)
+                        .map_or("unenforced".to_string(), |left| format!("{left:.0} min")),
+                    p.hos.restart_offer(mode).key(),
+                    p.hos.restart_remaining_min(),
+                    p.hos.rules.key(),
+                    p.hos.safe_parking_grace.key(),
+                    tour.as_str(),
+                    p.hos.destination_goal.status_value(),
+                    p.hos.personal_travel.key(),
+                )
+            }
             None => "no_career".to_string(),
         }
     }
@@ -514,15 +593,26 @@ impl PlayerInputFrame<'_> {
                 let fare = fare_for(route, length).unwrap_or(0.0);
                 match sailing {
                     Some(s) => format!(
-                        "{} to {} departs_h {:.2} arrives_h {:.2} fare {fare:.0}",
-                        route.from, route.to, s.departs_h, s.arrives_h
+                        "{} to {} operator {} departs_h {:.2} arrives_h {:.2} fare {fare:.0}",
+                        route.from,
+                        route.to,
+                        data.operator_of(route).operator,
+                        s.departs_h,
+                        s.arrives_h
                     ),
-                    None => format!("{} to {} no sailing", route.from, route.to),
+                    None => format!(
+                        "{} to {} operator {} no sailing",
+                        route.from,
+                        route.to,
+                        data.operator_of(route).operator
+                    ),
                 }
             })
             .collect();
         let road = if data.ferry_only(world, &p.current_city) {
             "no road reaches this town"
+        } else if !world.on_mainland(&p.current_city) {
+            "a road reaches this town; off the mainland"
         } else {
             "a road reaches this town"
         };
@@ -546,6 +636,19 @@ impl PlayerInputFrame<'_> {
                 } else {
                     p.home_city.as_str()
                 },
+                p.home_terminal_city
+            ),
+            None => "no_career".to_string(),
+        }
+    }
+
+    pub fn carrier_home_time_state(&self) -> String {
+        match self.app.ctx.profile.as_ref() {
+            Some(p) => format!(
+                "{}; driver_city {}; truck_city {}; terminal_city {}",
+                p.carrier_home_time().key(),
+                p.driver_city(),
+                p.current_city,
                 p.home_terminal_city
             ),
             None => "no_career".to_string(),
@@ -599,6 +702,29 @@ impl PlayerInputFrame<'_> {
     /// (`ff_core::app_lifecycle`).
     pub fn app_lifecycle(&self) -> ff_core::app_lifecycle::AppLifecycle {
         self.app.app_lifecycle()
+    }
+
+    /// Which country's words the career and the road use, for `status`:
+    /// `; home_words canada_ontario; police_words us`. The police words
+    /// read where the truck is, and only on a drive.
+    pub fn country_words_state(&self) -> String {
+        let home = self
+            .app
+            .ctx
+            .profile
+            .as_ref()
+            .map_or("none", |p| p.home_words().as_str());
+        let police = self.app.state().and_then(|state| {
+            let state = state.borrow();
+            state
+                .as_any()
+                .downcast_ref::<crate::states::driving::DrivingState>()
+                .map(|drive| drive.trip.police_words().as_str())
+        });
+        match police {
+            Some(police) => format!("; home_words {home}; police_words {police}"),
+            None => format!("; home_words {home}"),
+        }
     }
 
     /// The dispatch board's state for `status`, when the board is on top:
@@ -944,11 +1070,17 @@ impl PlayerInputFrame<'_> {
             .app
             .ctx
             .world
-            .spoken_city(&profile.current_city, Some(true));
+            .spoken_city(profile.driver_city(), Some(true));
+        let location = if profile.carrier_home_time()
+            == ff_core::models::carrier_home_time::CarrierHomeTime::Working
+        {
+            format!("at {} terminal", ff_core::speech_text::the_city(&where_now))
+        } else {
+            format!("at home in {where_now}")
+        };
         let mut text = format!(
-            "Scenario staged: {} at {} terminal, level {}, {} deliveries, {} dollars, {}.",
+            "Scenario staged: {} {location}, level {}, {} deliveries, {} dollars, {}.",
             profile.name,
-            ff_core::speech_text::the_city(&where_now),
             profile.career.level(),
             profile.career.deliveries,
             ff_core::pyfmt::fmt_grouped(profile.money(), 0),
@@ -1392,11 +1524,19 @@ impl App {
                 hours_aboard: load.hours_aboard(),
             }),
             keeper_following: drive.keeper_follow.following(),
+            time_scale: drive.trip.effective_time_scale(),
+            traffic_clock: drive.trip.traffic_clock.label(),
             engine: EngineReadout {
                 rpm: drive.trip.truck.rpm,
                 gear: drive.trip.truck.transmission.gear,
                 throttle: drive.trip.truck.throttle,
                 sound_load: drive.engine_audio_throttle,
+                speed_mph: drive.trip.truck.speed_mph(),
+                grade: drive.trip.truck.grade,
+                grip: drive.trip.truck.effective_grip(),
+                drive_force_n: drive.trip.truck.drive_force(),
+                traction_limit_n: drive.trip.truck.drive_traction_limit(),
+                resistance_n: drive.trip.truck.resistance_force(),
             },
             alertness: drive.alertness,
             nod: drive.nod,
@@ -1428,6 +1568,10 @@ impl App {
                 );
                 (team.shift, left)
             }),
+            #[cfg(feature = "agent-server")]
+            street: crate::agent_server::street_readout::street_readout(drive),
+            #[cfg(not(feature = "agent-server"))]
+            street: None,
             off_wheel_restart_rest_left: drive
                 .team
                 .as_ref()
@@ -1437,6 +1581,7 @@ impl App {
                 .team
                 .as_ref()
                 .and_then(|team| team.last_handback.clone()),
+            parked_rest: drive.parked_rest.key(),
             window: drive.cab.window(),
             wipers: drive.cab.wipers(),
             fan: drive.cab.fan,
@@ -1460,7 +1605,7 @@ impl App {
                 .river
                 .last_named
                 .and_then(|i| drive.trip.rivers.get(i))
-                .map(|r| r.name.clone()),
+                .map(|r| format!("{} ({})", r.name, r.kind)),
             bridge: (
                 drive.trip.bridge,
                 drive
@@ -1490,7 +1635,7 @@ impl App {
             brake: drive.trip.truck.brake,
             cruise_snubbing: drive.cruise_snubbing,
             jake_stage: drive.trip.truck.engine_brake_stage,
-            lane: drive.lane.lane_name(),
+            lane: ff_core::sim::lane::lane_of_count(drive.lane.lane, drive.lane.lane_count),
             lane_push: drive.lane_push,
             rear_trailer: drive.trip.truck.doubles_hooked().then(|| {
                 let truck = &drive.trip.truck;
@@ -1505,12 +1650,15 @@ impl App {
             }),
             abs: drive.trip.truck.abs_state,
             drive_traction: drive.trip.truck.drive_traction_state,
+            climb: drive.trip.truck.climb_state,
             trailer_sway: drive.trip.truck.trailer_sway_state,
             mirror_glance: drive.mirror_glance,
             predictive_cruise: drive.predictive_cruise,
             assisted_lane_change: drive.assisted_lane_change,
             lane_keep_availability: drive.lane_keep_availability,
             driving_physics: drive.trip.truck.physics_mode,
+            town_pass: drive.trip.town_pass,
+            in_passed_town: drive.trip.passed_town_at(drive.trip.position_mi).is_some(),
         })
     }
 
@@ -1881,6 +2029,13 @@ impl App {
     /// poll, disconnects, cloud notices, audio fades, the duck, the state
     /// update, presence, the achievement notice.
     pub fn tick(&mut self, dt: f64) {
+        // The clock remembers which hours rules it counts under, so a
+        // switch to the full rules starts the work day and weekly hours
+        // fresh instead of out of hours (director ruling, 2026-12-09).
+        let mode = self.ctx.settings.hos_mode.clone();
+        if let Some(profile) = self.ctx.profile.as_mut() {
+            profile.hos.observe_mode(&mode);
+        }
         // Auto-repeat (held D-pad left/right) and analog smoothing.
         // Synthetic repeats go straight to the state (bypassing the manager,
         // whose press state must not be reset) and only where the menu

@@ -211,7 +211,11 @@ fn calibrate_the_canadian_border_weight() {
             lo = mid;
         }
     }
-    let w = ((lo + hi) / 2.0 * 100.0).round() / 100.0;
+    // Three significant figures: two decimals were enough at 0.29, and two
+    // figures until 2026-12-10, when 0.17 fell 0.01 point under the band.
+    let mid = (lo + hi) / 2.0;
+    let step = 10f64.powi(mid.log10().floor() as i32 - 2);
+    let w = (mid / step).round() * step;
     let fleet = measure_fleet(world, w);
     report("CALIBRATE rounded", w, &fleet);
 }

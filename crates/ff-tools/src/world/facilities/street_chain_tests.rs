@@ -277,14 +277,15 @@ fn a_written_segment_carries_its_detail() {
     );
 }
 
-/// A posted 50 in Ontario is 50 km/h: read, and 30 mph.
+/// A posted 50 in Ontario is 50 km/h: read, and its exact 31.07 mph, never
+/// the 30 that a game in km/h speaks as 48.
 #[test]
 fn canadian_bare_maxspeed_is_kmh() {
     let chain = bake(&fixture("50"), Start::Terminal(100), "Ontario", true);
     let exit = detail(&chain.segments[0]);
     assert_eq!(
         (exit.limit_mph, exit.limit_source),
-        (30.0, LimitSource::Read)
+        (31.07, LimitSource::Read)
     );
     // The unposted street beside it takes the province's 50 km/h built-up
     // default, kept to the cent as the table holds it.
@@ -302,6 +303,7 @@ fn one_street(state: &str, town: bool, major: bool) -> StreetDetail {
             road: "IA 175".to_string(),
             miles: 0.15,
             mph: None,
+            roundabout: false,
         })
         .collect();
     let mut segments = collapse_segments(&edges, None, None);
@@ -333,7 +335,7 @@ fn outside_town_the_rural_statute_governs_not_the_district_one() {
     let in_town = one_street("Iowa", true, false);
     assert_eq!(
         (in_town.limit_mph, in_town.limit_basis),
-        (20.0, Some(LimitBasis::Town))
+        (20.0, Some(LimitBasis::TownBusinessAssumed))
     );
 }
 
@@ -388,6 +390,7 @@ fn mid_block(control: (ControlKind, Facing), drawn_forward: bool) -> Vec<Control
             road: "A".to_string(),
             miles,
             mph: None,
+            roundabout: false,
         })
         .collect();
     let mut segments = collapse_segments(&edges, None, None);
@@ -486,6 +489,24 @@ fn exit_terminals_follow_the_games_destination_exit_rule() {
     assert_eq!(nodes("a"), vec![12]);
     assert_eq!(found["a"][0].exit.direction, "backward");
     assert_eq!(found["a"][0].exit.exit_ref, "1");
+    // A signed exit with no number nearer the city gets a chain too, and
+    // the numbered exit keeps its own; a rest area's ramp never does.
+    let legs = pyjson::loads(
+        r#"[{"from": "a", "to": "b", "miles": 50.0, "highway": "I-1", "corridor": {"interchanges": [
+            {"at_mi": 45.0, "exit_ref": "45",
+             "ramp_terminal_forward": {"node": 451, "lat": 1.0, "lon": 2.0}},
+            {"at_mi": 47.0, "exit_ref": "", "via": "NJ 129 North", "destinations": ["Trenton"],
+             "ramp_far_end": "surface",
+             "ramp_terminal_forward": {"node": 471, "lat": 1.0, "lon": 2.0}},
+            {"at_mi": 48.0, "exit_ref": "", "destinations": ["Rest Area"],
+             "ramp_far_end": "surface",
+             "ramp_terminal_forward": {"node": 481, "lat": 1.0, "lon": 2.0}}
+        ]}}]"#,
+    )
+    .unwrap();
+    let unnumbered = exit_terminals(legs.as_array().unwrap());
+    let nodes_b: Vec<i64> = unnumbered["b"].iter().map(|t| t.node).collect();
+    assert_eq!(nodes_b, vec![451, 471]);
     // The budget from a terminal is the straight line times 1.25.
     let budget = exit_budget_mi(&found["a"][0], (1.0, 2.1));
     assert!((8.5..=8.8).contains(&budget), "{budget}");

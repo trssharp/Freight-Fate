@@ -149,7 +149,7 @@ fn beaver_creek_approach_and_clearance_charge_ten_on_duty_minutes() {
     harness.drive_frames(1);
     let approach = harness.transcript_text();
     assert!(
-        approach.contains("Beaver Creek Port of Entry in 2.0 miles, Canada Border Services Agency"),
+        approach.contains("Beaver Creek Port of Entry in 2 miles, Canada Border Services Agency"),
         "{approach}"
     );
 
@@ -346,7 +346,7 @@ fn northbound_blaine_trucks_stop_at_the_canadian_pacific_highway_port() {
     harness.drive_frames(1);
     let approach = harness.transcript_text();
     assert!(
-        approach.contains("Pacific Highway Port of Entry in 2.0 miles"),
+        approach.contains("Pacific Highway Port of Entry in 2 miles"),
         "{approach}"
     );
     assert!(
@@ -523,7 +523,13 @@ fn the_booth_reminder_holds_the_clock_to_real_time_until_the_booth() {
     harness.with_drive(|drive, ctx| {
         drive.trip.time_scale = 10.0;
         drive.trip.position_mi = booth.at_mi - 0.45;
-        drive.trip.truck.velocity_mps = mph_to_mps(55.0);
+        // Under the call speed of the bends at the Alcan booth, so only the
+        // booth pins the clock. The bends are real: the archived road turns
+        // about 37 degrees at the 141st meridian (62.6146, -140.9996) and
+        // about 50 more at the port (62.6205, -141.0072), both 50 mph signs.
+        // The curve screen dropped them while Haines Junction to Tok read
+        // level; the elevation model reads it mountainous.
+        drive.trip.truck.velocity_mps = mph_to_mps(45.0);
         drive.check_border_approach(ctx);
         assert_eq!(drive.trip.border_reminder_hold_mi, Some(booth.at_mi));
         assert_eq!(drive.trip.real_time_override(), Some("border booth"));
@@ -533,7 +539,7 @@ fn the_booth_reminder_holds_the_clock_to_real_time_until_the_booth() {
         // so the ordinary low-speed pacing runs.
         drive.trip.truck.velocity_mps = mph_to_mps(10.0);
         assert_eq!(drive.trip.real_time_override(), None);
-        drive.trip.truck.velocity_mps = mph_to_mps(55.0);
+        drive.trip.truck.velocity_mps = mph_to_mps(45.0);
     });
     let transcript = harness.transcript_text();
     assert!(
@@ -659,4 +665,35 @@ fn every_clearance_line_reads_as_written() {
     for (papers, referred, line) in table {
         assert_eq!(clearance_line(papers, referred, "Canada"), line);
     }
+}
+
+#[test]
+fn a_limit_ahead_past_the_border_is_named_without_its_number() {
+    // Northbound at Blaine, "24 miles per hour for the 19 limit ahead" named
+    // Canada's 30 in miles. One unit per sentence, and a sign's number is
+    // never converted (director, 2026-12-11).
+    let mut harness = border_drive("tok_ak_us", "whitehorse_yt_ca");
+    // The line itself, not the booth: Beaver Creek's booth stands some
+    // twenty miles inside the Yukon.
+    let line = harness.read_drive(|drive| {
+        (0..)
+            .map(|tenth| f64::from(tenth) / 10.0)
+            .find(|mi| drive.trip.country_at(*mi) == "CA")
+            .expect("the route enters Canada")
+    });
+    let (near, past) = harness.with_drive(|drive, ctx| {
+        drive.trip.position_mi = 0.5;
+        drive.acc_limit_ahead_mi = Some(1.0);
+        let near = drive.limit_ahead_text(ctx, 25.0);
+        drive.acc_limit_ahead_mi = Some(line + 1.0);
+        let past = drive.limit_ahead_text(ctx, 25.0);
+        (near, past)
+    });
+    assert_eq!(near, "for the 25 limit ahead");
+    assert_eq!(past, "for the lower limit ahead");
+
+    // Units the player fixed never change at the line, so the number stays.
+    harness.app.ctx.settings.units = "imperial".to_string();
+    let fixed = harness.with_drive(|drive, ctx| drive.limit_ahead_text(ctx, 25.0));
+    assert_eq!(fixed, "for the 25 limit ahead");
 }

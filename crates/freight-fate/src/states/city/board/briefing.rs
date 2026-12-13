@@ -3,7 +3,7 @@
 //! countdown at the wheel (player report, 2026-10-17).
 
 use ff_core::data::world_models::Route;
-use ff_core::models::jobs::{plan_hos, Job};
+use ff_core::models::jobs::{plan_hos, plan_hos_for_mode, Job};
 use ff_core::pyfmt::fmt_f;
 use ff_core::sim::hos::{limits, night_driving_line};
 use ff_core::sim::timezones::to_local;
@@ -13,7 +13,108 @@ use crate::states::city::{city_local_zone, profile};
 use crate::states::city_pickup::{PICKUP_CHECK_IN_MIN, PICKUP_LOADING_MIN};
 use crate::states::driving_core::ASSUMED_RANGE_MPG;
 
-use super::pickup_drive_hours;
+use super::{fit, pickup_drive_hours};
+
+/// Concise homeward lane note when away from home on a load that delivers at
+/// home or materially closes the distance toward home.
+pub(super) fn home_lane_note(ctx: &GameContext, job: &Job) -> Option<&'static str> {
+    if job.bobtail {
+        return None;
+    }
+    let p = profile(ctx);
+    let home_key = fit::home_target_city(ctx.world, p)?;
+    let here_key = ctx.world.resolve_city_key(&p.current_city);
+    if here_key == home_key {
+        return None;
+    }
+    let dest_key = ctx.world.resolve_city_key(job.receiver_city());
+    if dest_key == home_key {
+        return Some("This load works you toward home.");
+    }
+    let (Some(home_c), Some(here_c), Some(dest_c)) = (
+        ctx.world.cities.get(&home_key),
+        ctx.world.cities.get(&here_key),
+        ctx.world.cities.get(&dest_key),
+    ) else {
+        return None;
+    };
+    let d_here = ff_core::data::world::air_miles(here_c.lat, here_c.lon, home_c.lat, home_c.lon);
+    let d_dest = ff_core::data::world::air_miles(dest_c.lat, dest_c.lon, home_c.lat, home_c.lon);
+    if d_here - d_dest >= 40.0 {
+        Some("This load works you toward home.")
+    } else {
+        None
+    }
+}
+
+/// Concise destination-request lane note on a board offer when a load
+/// delivers directly to the requested city, or closes at least 40 air miles
+/// and [`DESTINATION_GOAL_NOTE_MIN_PROGRESS`] of the distance toward it. The
+/// share keeps a short hop into the mountains from Denver (Silverthorne, 40
+/// air miles nearer Phoenix out of 590) from reading as progress (PR 953 drive).
+///
+/// [`DESTINATION_GOAL_NOTE_MIN_PROGRESS`]: ff_core::models::dispatch_fit::DESTINATION_GOAL_NOTE_MIN_PROGRESS
+pub(super) fn destination_goal_lane_note(ctx: &GameContext, job: &Job) -> Option<String> {
+    if job.bobtail {
+        return None;
+    }
+    let p = profile(ctx);
+    let goal_raw = p.hos.destination_goal.working_toward_city()?;
+    let goal_key = ctx.world.resolve_city_key(goal_raw);
+    let here_key = ctx.world.resolve_city_key(&p.current_city);
+    if here_key == goal_key {
+        return None;
+    }
+    let goal_city = ctx.world.cities.get(&goal_key)?;
+    let goal_name = goal_city.name.as_str();
+    let dest_key = ctx.world.resolve_city_key(job.receiver_city());
+    if dest_key == goal_key {
+        return Some(format!("This load takes you to {goal_name}."));
+    }
+    let (Some(here_c), Some(dest_c)) = (
+        ctx.world.cities.get(&here_key),
+        ctx.world.cities.get(&dest_key),
+    ) else {
+        return None;
+    };
+    let d_here =
+        ff_core::data::world::air_miles(here_c.lat, here_c.lon, goal_city.lat, goal_city.lon);
+    let d_dest =
+        ff_core::data::world::air_miles(dest_c.lat, dest_c.lon, goal_city.lat, goal_city.lon);
+    let closer = d_here - d_dest;
+    (closer >= 40.0
+        && closer / d_here >= ff_core::models::dispatch_fit::DESTINATION_GOAL_NOTE_MIN_PROGRESS)
+        .then(|| format!("This load works you toward {goal_name}."))
+}
+
+/// Spoken cycle-restart warning under Realistic HOS when `plan.restarts > 0` or
+/// `job.deadline_covers_restart`. Never emitted under Relaxed HOS.
+pub(super) fn restart_warning_line(
+    ctx: &GameContext,
+    job: &Job,
+    plan_restarts: u32,
+    plan_restart_h: f64,
+) -> Option<String> {
+    if job.team || ctx.settings.hos_mode != "realistic" {
+        return None;
+    }
+    if plan_restarts == 0 && !job.deadline_covers_restart {
+        return None;
+    }
+    let canada_route = super::first_drive_route(ctx.world, job)
+        .as_ref()
+        .is_none_or(ff_core::models::jobs::cross_border::route_stays_in_canada);
+    let canadian = plan_restart_h >= 35.5
+        || (plan_restarts == 0 && profile(ctx).hos.rules.is_canadian() && canada_route);
+    Some(
+        if canadian {
+            "Requires a 36-hour restart along the way."
+        } else {
+            "Requires a 34-hour restart along the way."
+        }
+        .to_string(),
+    )
+}
 
 /// "Trip hours: about 14 driving hours, with a 10-hour sleep." then the
 /// driver's own driving time left.
@@ -33,11 +134,12 @@ pub(super) fn hours_lines(ctx: &GameContext, job: &Job) -> Vec<String> {
     clock.on_duty(PICKUP_CHECK_IN_MIN + PICKUP_LOADING_MIN);
     // A load booked on a ferry: the drive to the port, the part on the clock.
     let route = super::first_drive_route(ctx.world, job);
-    let plan = plan_hos(
+    let plan = plan_hos_for_mode(
         super::first_drive_mi(job),
         route.as_ref(),
         Some(ctx.world),
         Some(&clock),
+        mode,
     );
     let night = night_line(ctx, pickup_h + plan.drive_h);
     if limits(mode).is_none() {
@@ -46,28 +148,43 @@ pub(super) fn hours_lines(ctx: &GameContext, job: &Job) -> Vec<String> {
     // Whole lines, so a translation matches each one as it is spoken.
     let hours = fmt_f(pickup_h + plan.drive_h, 1);
     let sleeps = plan.sleeps;
+    // A route that stays in Canada plans the 8-hour Canadian night.
+    let eight = plan.eight_hour_nights();
     let trip = match (sleeps, plan.breaks) {
         // A team load's deadline has the drivers changing over where a solo
         // driver would sleep: naming the sleeps planned a run the deadline
         // cannot fit (player report, 2026-10-20).
+        (1.., _) if job.team && eight => format!(
+            "Trip hours: about {hours} driving hours, with the co-driver taking turns instead of \
+             8-hour sleeps."
+        ),
         (1.., _) if job.team => format!(
             "Trip hours: about {hours} driving hours, with the co-driver taking turns instead of \
              10-hour sleeps."
         ),
         (0, 0) => format!("Trip hours: about {hours} driving hours."),
         (0, _) => format!("Trip hours: about {hours} driving hours, with a 30-minute break."),
+        (1, _) if eight => {
+            format!("Trip hours: about {hours} driving hours, with an 8-hour sleep.")
+        }
         (1, _) => format!("Trip hours: about {hours} driving hours, with a 10-hour sleep."),
+        _ if eight => {
+            format!("Trip hours: about {hours} driving hours, with {sleeps} 8-hour sleeps.")
+        }
         _ => format!("Trip hours: about {hours} driving hours, with {sleeps} 10-hour sleeps."),
     };
     let mut lines = match job.ferry.as_ref().filter(|_| job.ferry_ahead()) {
         // A ferry load says its two drives apart (Brief D, ruling 2): the
         // trip line planned only the drive to the port, and read 0.0 from
         // a town where the shipper stands by the terminal.
-        Some(ferry) => ferry_hours_lines(ctx, job, ferry, &hours, sleeps, plan.breaks),
+        Some(ferry) => ferry_hours_lines(ctx, job, ferry, &hours, &plan),
         None => vec![trip],
     };
+    if let Some(restart) = restart_warning_line(ctx, job, plan.restarts, plan.restart_hours) {
+        lines.push(restart);
+    }
     lines.extend(night);
-    lines.push(p.hos.drive_time_summary(mode, false));
+    lines.push(p.hos.drive_time_summary(mode, true, false));
     // Where the co-driver is offered, before the rows turn up there: the
     // dock's own test, on the clock the loaded truck leaves with. A team
     // load says so in its deadline already.
@@ -90,11 +207,26 @@ fn ferry_hours_lines(
     job: &Job,
     ferry: &ff_core::models::jobs::ferry_lane::FerryLoad,
     hours: &str,
-    sleeps: i64,
-    breaks: i64,
+    plan: &ff_core::models::jobs::HosPlan,
 ) -> Vec<String> {
+    let (sleeps, breaks) = (plan.sleeps, plan.breaks);
     let mut lines = Vec::new();
-    if hours != "0.0" {
+    // The ferry ports are in Washington and British Columbia; a drive to
+    // Prince Rupert that stays in Canada plans the 8-hour night.
+    if hours != "0.0" && plan.eight_hour_nights() {
+        lines.push(match (sleeps, breaks) {
+            (1.., _) if job.team => format!(
+                "To the ferry: about {hours} driving hours, with the co-driver taking turns \
+                 instead of 8-hour sleeps."
+            ),
+            (0, 0) => format!("To the ferry: about {hours} driving hours."),
+            (0, _) => format!("To the ferry: about {hours} driving hours, with a 30-minute break."),
+            (1, _) => format!("To the ferry: about {hours} driving hours, with an 8-hour sleep."),
+            _ => {
+                format!("To the ferry: about {hours} driving hours, with {sleeps} 8-hour sleeps.")
+            }
+        });
+    } else if hours != "0.0" {
         lines.push(match (sleeps, breaks) {
             (1.., _) if job.team => format!(
                 "To the ferry: about {hours} driving hours, with the co-driver taking turns \
@@ -174,16 +306,23 @@ pub(crate) fn departure_briefing(ctx: &GameContext, route: &Route, team: bool) -
     // Only what changes the plan: hours already out, the stop this run
     // needs, a tank short of the trip. Full hours and fuel are on H and F
     // (owner, 2026-11-04: "we only need the essential information").
-    let shift_over = limits(mode).is_some() && p.hos.shift_over_kind(mode).is_some();
+    let shift_over = matches!(
+        p.hos.hours_state(mode, true),
+        ff_core::sim::hos::HoursState::OutOfHours { limit, .. }
+            if limit != ff_core::sim::hos::HoursLimit::Break
+    );
     if shift_over {
-        parts.push(p.hos.drive_time_summary(mode, true));
+        parts.push(p.hos.drive_time_summary(mode, true, true));
     }
     if limits(mode).is_some() && !team && !shift_over {
         let plan = plan_hos(route.miles(), Some(route), Some(ctx.world), Some(&p.hos));
+        let eight = plan.eight_hour_nights();
         needs = match (plan.sleeps, plan.breaks) {
             (0, 0) => None,
             (0, _) => Some("This run needs a 30-minute break.".to_string()),
+            (1, _) if eight => Some("This run needs an 8-hour sleep.".to_string()),
             (1, _) => Some("This run needs a 10-hour sleep.".to_string()),
+            (sleeps, _) if eight => Some(format!("This run needs {sleeps} 8-hour sleeps.")),
             (sleeps, _) => Some(format!("This run needs {sleeps} 10-hour sleeps.")),
         };
     }

@@ -183,6 +183,14 @@ impl DrivingState {
             // pickup completion, see city_pickup.py); the catalog entry and
             // id stay so the cloud validator's allow-list never sees a
             // removed id.
+        } else if self.trip.truck.air_ready() && !self.trip.truck.parking_brake {
+            // Ready with the brake off: the truck is already being driven, so
+            // there is no release left to announce. A trip that began with
+            // the brake off and the air still building never latched this,
+            // and the first stop with the brake set, the delivery gate, said
+            // "Air ready." hours after the air was built (facility streets
+            // playtest, 2026-12-09).
+            self.air_ready_said = true;
         } else if self.trip.truck.air_low_warning() {
             // Re-arm the ready cue only after a genuine depletion (low-air), not
             // the routine 100-125 psi compressor cycling: the parking-release
@@ -301,6 +309,15 @@ impl DrivingState {
 
     pub fn update_overrev(&mut self, ctx: &mut GameContext, dt: f64) {
         if !self.trip.truck.over_revving() {
+            // A shift's torque break is not a way off the limiter: the
+            // driveline is open for a quarter second and the next gear
+            // couples the engine straight back. Ending the event there made
+            // each upshift out of an over-revved gear a fresh one, and the
+            // line was said once a gear, six times in fifteen seconds
+            // (harness bench, 2026-12-09).
+            if self.trip.truck.engine_on && self.trip.truck.transmission.shift_timer > 0.0 {
+                return;
+            }
             self.overrev_s = 0.0;
             self.overrev_warn_due = OVERREV_GRACE_S;
             // Off the limiter. The next time the engine goes there is a fresh

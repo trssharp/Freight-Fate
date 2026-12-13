@@ -100,9 +100,14 @@ fn no_single_leg_trip_ends_more_than_eight_miles_short() {
                 }
                 DestinationArrival::InTown { .. } => {
                     in_town += 1;
+                    // Under a mile only past a customs booth or bridge toll
+                    // in the last mile (Fort Erie, Edmundston, Madawaska).
+                    let country = |key: &str| world().cities[key].country.clone();
+                    let booth_in_last_mile = country(from) != country(to);
                     assert!(
                         (short - DESTINATION_LOCAL_APPROACH_MI).abs() < 1e-9
-                            || trip.total_miles() < DESTINATION_LOCAL_APPROACH_MI,
+                            || trip.total_miles() < DESTINATION_LOCAL_APPROACH_MI
+                            || (booth_in_last_mile && short < DESTINATION_LOCAL_APPROACH_MI),
                         "{from} to {to}: in town {short:.1} mi short"
                     );
                 }
@@ -113,6 +118,34 @@ fn no_single_leg_trip_ends_more_than_eight_miles_short() {
         exits > 1000 && in_town > 100,
         "{exits} exits, {in_town} in town"
     );
+}
+
+/// A delivery never leaves the road before the last customs booth: Fort
+/// Erie sits 0.8 miles past the Peace Bridge booth, and a trip that left a
+/// mile out reached the dock without clearing customs (agent drive,
+/// 2026-12-09).
+#[test]
+fn no_delivery_leaves_the_road_before_its_customs_booth() {
+    let mut checked = 0;
+    for leg in &world().legs {
+        if leg.a == leg.b {
+            continue;
+        }
+        let trip = trip_over(&leg.a, &leg.b, Arc::clone(leg));
+        let Some(booth) = trip.border_booths.iter().map(|b| b.at_mi).reduce(f64::max) else {
+            continue;
+        };
+        checked += 1;
+        let arrival = destination_arrival(world(), &trip, true);
+        assert!(
+            arrival.at_mi() > booth,
+            "{} to {}: leaves the road at {:.2} mi, booth at {booth:.2} ({arrival:?})",
+            leg.a,
+            leg.b,
+            arrival.at_mi()
+        );
+    }
+    assert!(checked > 50, "{checked} trips over a booth");
 }
 
 /// Once the truck is past the named exit, the plan is the next exit inside
@@ -132,4 +165,49 @@ fn a_passed_exit_hands_the_arrival_on() {
     );
     // As planned, the passed exit still answers.
     assert_eq!(destination_arrival(world(), &trip, true).at_mi(), at_mi);
+}
+
+/// Fort Frances to International Falls is 3 miles over the Rainy River, and
+/// the United States booth stands 0.8 miles from the end. One mile short of
+/// the end is still in Canada, before the bridge: the trip used to turn off
+/// there and reach the freight market without crossing (2026-12-09). The
+/// arrival now comes past the booth. Northbound the Canadian booth is early
+/// in the leg, so the usual mile stands.
+#[test]
+fn a_twin_city_trip_turns_off_past_the_last_customs_booth() {
+    for (from, to) in [
+        ("fort_frances_on_ca", "international_falls_mn_us"),
+        ("international_falls_mn_us", "fort_frances_on_ca"),
+    ] {
+        let trip = single_leg_trip(from, to);
+        let total = trip.total_miles();
+        let leg = &trip.route.legs[0];
+        let forward = leg.a == from;
+        let last_booth = leg
+            .checkpoints()
+            .iter()
+            .filter(|cp| cp.checkpoint_type == "border")
+            .map(|cp| {
+                if forward {
+                    cp.at_mi
+                } else {
+                    leg.miles - cp.at_mi
+                }
+            })
+            .fold(0.0, f64::max);
+        let arrival = destination_arrival(world(), &trip, true);
+        assert!(
+            matches!(arrival, DestinationArrival::InTown { .. }),
+            "{from} to {to}: {arrival:?}"
+        );
+        assert!(
+            arrival.at_mi() > last_booth,
+            "{from} to {to}: turns off at {} before the booth at {last_booth}",
+            arrival.at_mi()
+        );
+        assert!(arrival.at_mi() < total, "{from} to {to}: {arrival:?}");
+        if last_booth + 0.1 <= total - DESTINATION_LOCAL_APPROACH_MI {
+            assert_eq!(arrival.at_mi(), total - DESTINATION_LOCAL_APPROACH_MI);
+        }
+    }
 }

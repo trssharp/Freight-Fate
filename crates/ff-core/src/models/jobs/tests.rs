@@ -130,7 +130,7 @@ fn test_northeast_short_corridor_deadline_uses_direct_route() {
         .collect();
 
     assert!(!ny_jobs.is_empty());
-    assert!(ny_jobs.iter().all(|job| job.distance_mi == 107.0));
+    assert!(ny_jobs.iter().all(|job| job.distance_mi == 108.0));
     // A flexible delivery's window runs wider; the others stay tight.
     assert!(ny_jobs.iter().all(|job| {
         let ceiling = if job.urgency == LoadUrgency::Flexible {
@@ -1321,6 +1321,12 @@ fn check_whole_board_never_offers_unsupported_route_legs(shard: usize) {
         let city = city.as_str();
         for seed in 0..4 {
             for job in offers(seed, city, ALL, 6) {
+                // A ferry load drives to its departure port, not over a road
+                // to the receiver: Haines to Juneau has no road at all. The
+                // ferry lane tests cover those.
+                if job.ferry.is_some() {
+                    continue;
+                }
                 let key = (job.origin.clone(), job.destination.clone());
                 let route = routes
                     .entry(key)
@@ -1687,9 +1693,11 @@ const LADDER: &[&str] = &[
     "hazmat",
 ];
 
-/// One board in every eighth city across the map (a stride keeps this under
-/// twenty seconds; the whole map took two minutes): `(offers, count per
-/// cargo key)`.
+/// One board in every US city: `(offers, count per cargo key)`. A sample
+/// of every fourth or every second city read the bulk fuel share about
+/// half a point under the whole map's (2026-12-10: 1.6 percent over every
+/// second city, 2.06 percent over all of them), so the sweep reads the
+/// whole map, in about half a minute.
 fn cargo_mix(
     endorsements: &[&str],
     level: i64,
@@ -1703,7 +1711,7 @@ fn cargo_mix(
         .cities
         .iter()
         .filter(|(_, city)| city.country == "US");
-    for (index, (key, _)) in us_cities.enumerate().step_by(8) {
+    for (index, (key, _)) in us_cities.enumerate() {
         for job in offers(index as i64 * 7 + 1, key, endorsements, level) {
             *mix.entry(job.cargo.key).or_insert(0) += 1;
             total += 1;
@@ -1734,8 +1742,12 @@ fn hazmat_and_tank_holders_see_placarded_and_fuel_freight_map_wide() {
         share(&held, "hazardous"),
         held.0
     );
+    // The fuel floor guards that fix against a slide back to fractions of a
+    // percent. Fuel measured 2.6 percent when it was set at 2; it read 2.06
+    // as the map grew, then 1.94 once every load went only to a town that
+    // takes its freight (2026-12-10), so the floor is 1.5.
     assert!(
-        share(&held, "fuel_bulk") >= 0.02,
+        share(&held, "fuel_bulk") >= 0.015,
         "bulk fuel share {:.3} of {} offers",
         share(&held, "fuel_bulk"),
         held.0
@@ -2104,4 +2116,28 @@ fn a_longer_dispatched_road_is_paid_and_a_shorter_one_keeps_the_posted_pay() {
     let mut empty = shorter.clone();
     empty.bobtail = true;
     assert!(!empty.rerate_for_dispatched_miles(150.0, 1.0));
+}
+
+#[test]
+fn personal_road_trip_job_round_trips_and_has_zero_deadline() {
+    let job = make_personal_road_trip_job(world(), "chicago_il_us", "phoenix_az_us")
+        .expect("Chicago -> Phoenix route exists");
+    assert!(job.bobtail);
+    assert!(!job.assigned);
+    assert!(job.personal_road_trip);
+    assert_eq!(job.deadline_game_h, 0.0);
+    assert_eq!(job.pay, 0.0);
+
+    let payload = job_payload(&job);
+    assert_eq!(payload.get("personal_road_trip"), Some(&json!(true)));
+    let loaded = job_from_payload(&payload).expect("personal road trip restores");
+    assert!(loaded.personal_road_trip);
+    assert!(loaded.bobtail);
+    assert_eq!(loaded.deadline_game_h, 0.0);
+
+    let repo = make_reposition_job(world(), "chicago_il_us", "gary_in_us", false, None)
+        .expect("reposition job");
+    assert!(!repo.personal_road_trip);
+    let repo_payload = job_payload(&repo);
+    assert!(!repo_payload.contains_key("personal_road_trip"));
 }

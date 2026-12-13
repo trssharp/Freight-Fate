@@ -16,6 +16,7 @@ use ff_core::data::world::get_world;
 use ff_core::models::jobs::make_reposition_job;
 use ff_core::models::profile::Profile;
 use ff_core::models::trucks::truck_model_or_panic;
+use ff_core::sim::limit_ease::real_seconds_mi;
 use ff_core::sim::trip::LIMIT_WARNING_MAX_LEAD_MI;
 use ff_core::sim::trip_models::{
     NavigationCue, RoadStop, TrafficPressure, TripEvent, TripEventData, TripEventKind, Zone,
@@ -1067,6 +1068,39 @@ fn test_bridge_and_river_calls_do_not_wait_in_the_scenery_queue() {
 }
 
 #[test]
+fn test_a_crossing_name_is_said_inside_an_exit_approach() {
+    // Fort Frances to International Falls, 2026-12-09: the town's approach
+    // starts before the bridge, and the name was dropped with the scenery.
+    let mut app = TestApp::new();
+    let mut d = a_real_drive(&mut app);
+    app.ctx.settings.chatter_rivers = true;
+    d.ramp_mi = Some(0.3);
+    app.clear_speech();
+
+    for (category, text) in [
+        ("bridge", "Crossing the Test Bridge."),
+        ("river", "Crossing the Test River."),
+        ("billboard", "Big Buck's."),
+    ] {
+        d.handle_trip_event(
+            &mut app.ctx,
+            &an_event(
+                TripEventKind::Landmark,
+                text,
+                TripEventData {
+                    category: Some(category.to_string()),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    let spoken = app.event_lines().join(" ");
+    assert!(spoken.contains("Test Bridge."), "{spoken}");
+    assert!(spoken.contains("Test River."), "{spoken}");
+    assert!(!spoken.contains("Big Buck's"), "{spoken}");
+}
+
+#[test]
 fn test_a_planned_stop_never_rides_the_ambient_channel() {
     // Tester Darren, 2026-08-11: the stop the player PLANNED is the drive,
     // not a notice.
@@ -1503,10 +1537,14 @@ fn test_the_limit_lookahead_grows_with_the_speed_to_shed() {
     let long = d.acc_limit_lookahead_mi(70.0, 25.0);
     assert!(long > short);
     assert!(long <= d.acc_limit_lookahead_max_mi());
-    // Nothing to shed: the floor.
+    // Nothing to shed: the margin's seconds at the speed already held.
     assert_eq!(
         d.acc_limit_lookahead_mi(30.0, 45.0),
-        ACC_LIMIT_LOOKAHEAD_MIN_MI
+        ACC_LIMIT_LOOKAHEAD_MIN_MI.max(real_seconds_mi(
+            ACC_LIMIT_MARGIN_REAL_S,
+            30.0,
+            d.acc_limit_clock()
+        ))
     );
 }
 
@@ -1530,10 +1568,14 @@ fn test_the_limit_lookahead_opens_up_with_time_compression() {
     assert!(compressed <= d.acc_limit_lookahead_max_mi());
     // The scan never reaches past the spoken warning's own ceiling.
     assert_eq!(d.acc_limit_lookahead_max_mi(), LIMIT_WARNING_MAX_LEAD_MI);
-    // Nothing to shed: still the floor.
+    // Nothing to shed: still only the margin.
     assert_eq!(
         d.acc_limit_lookahead_mi(30.0, 45.0),
-        ACC_LIMIT_LOOKAHEAD_MIN_MI
+        ACC_LIMIT_LOOKAHEAD_MIN_MI.max(real_seconds_mi(
+            ACC_LIMIT_MARGIN_REAL_S,
+            30.0,
+            d.acc_limit_clock()
+        ))
     );
 }
 
@@ -1543,8 +1585,8 @@ fn test_descent_control_holds_the_set_speed_under_the_safe_ceiling() {
     let mut d = a_real_drive(&mut app);
     d.cruise_mph = Some(65.0);
     assert_eq!(d.descent_hold_mph(), 65.0);
-    d.cruise_descent_mph = Some(DESCENT_SAFE_MAX_MPH);
-    assert_eq!(d.descent_hold_mph(), DESCENT_SAFE_MAX_MPH);
+    d.cruise_descent_mph = Some(55.0);
+    assert_eq!(d.descent_hold_mph(), 55.0);
 }
 
 #[test]

@@ -22,10 +22,10 @@ use crate::data::pavement::{Deck, Pavement, Structure, StructureKind, Surface, S
 use crate::data::world_local_data::CityServiceEntry;
 use crate::data::world_models::{
     BillboardBan, City, CorridorDetail, Driveway, ElevationSample, ExitChain, FacilityApproach,
-    FacilityEndpoint, GradeSegment, HpmsTerrain, Interchange, Landmark, LaneSegment, LocalApproach,
-    LocalGeometry, LocalGeometrySegment, Location, RoadCrossing, RouteCheckpoint, RoutePoint,
-    RouteRestriction, SpeedLimitSample, StateCrossing, StateMileage, Stop, StreetControl,
-    StreetLimit, TollEvent, TrafficVolumeSample, TunnelData,
+    FacilityEndpoint, GradeSegment, HpmsTerrain, Interchange, Landmark, LaneSegment, LimitChange,
+    LocalApproach, LocalGeometry, LocalGeometrySegment, Location, RoadCrossing, RouteCheckpoint,
+    RoutePoint, RouteRestriction, SpeedLimitSample, StateCrossing, StateMileage, Stop,
+    StreetControl, StreetLimit, TerrainStretch, TollEvent, TrafficVolumeSample, TunnelData,
 };
 
 /// A mirror struct with the same field names and types as its model, and the
@@ -99,6 +99,7 @@ mirror!(BakedInterchange => Interchange {
     ramp_length_ft_forward: Option<f64>, ramp_length_ft_backward: Option<f64>,
     ramp_length_source: String, ramp_terminal_node_forward: Option<i64>,
     ramp_terminal_node_backward: Option<i64>, ramp_terminal_source: String,
+    state: String,
 });
 
 mirror!(BakedSpeedLimitSample => SpeedLimitSample {
@@ -109,13 +110,47 @@ mirror!(BakedTrafficVolumeSample => TrafficVolumeSample {
     at_mi: f64, aadt: f64, lanes: i64, source: String,
 });
 
-mirror!(BakedHpmsTerrain => HpmsTerrain {
-    terrain_type: i64, name: String, sections: i64, source: String,
+mirror!(BakedTerrainStretch => TerrainStretch {
+    start_mi: f64, end_mi: f64, terrain_type: i64,
 });
+
+/// Written out by hand: it holds its stretches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BakedHpmsTerrain {
+    pub terrain_type: i64,
+    pub name: String,
+    pub sections: i64,
+    pub source: String,
+    pub stretches: Vec<BakedTerrainStretch>,
+}
+
+impl From<&HpmsTerrain> for BakedHpmsTerrain {
+    fn from(value: &HpmsTerrain) -> Self {
+        BakedHpmsTerrain {
+            terrain_type: value.terrain_type,
+            name: value.name.clone(),
+            sections: value.sections,
+            source: value.source.clone(),
+            stretches: to_mirror(&value.stretches),
+        }
+    }
+}
+
+impl From<BakedHpmsTerrain> for HpmsTerrain {
+    fn from(value: BakedHpmsTerrain) -> Self {
+        HpmsTerrain {
+            terrain_type: value.terrain_type,
+            name: value.name,
+            sections: value.sections,
+            source: value.source,
+            stretches: from_mirror(value.stretches),
+        }
+    }
+}
 
 mirror!(BakedLandmark => Landmark {
     name: String, at_mi: f64, category: String, kind: String, spoken: String,
-    off_mi: f64, directions: Vec<String>,
+    off_mi: f64, directions: Vec<String>, to_mi: f64, water: String, silent: String,
 });
 
 mirror!(BakedRouteRestriction => RouteRestriction {
@@ -130,7 +165,7 @@ mirror!(BakedBillboardBan => BillboardBan {
 
 mirror!(BakedLaneSegment => LaneSegment {
     start_mi: f64, end_mi: f64, lanes: i64, lanes_forward: i64,
-    lanes_backward: i64, oneway: bool, source: String,
+    lanes_backward: i64, oneway: bool, sides_follow_leg: bool, source: String,
 });
 
 /// A pavement run, its enums stored by name so the wire form reads the same
@@ -601,11 +636,14 @@ mirror!(BakedStreetLimit => StreetLimit { mph: f64, source: String, basis: Strin
 
 mirror!(BakedStreetControl => StreetControl { at_mi: f64, kind: String });
 
+mirror!(BakedLimitChange => LimitChange { at_mi: f64, mph: f64, source: String, basis: String });
+
 mirror!(BakedDriveway => Driveway {
     at_mi: f64, lat: f64, lon: f64, kind: String, source: String,
 });
 
-/// Holds a `BakedStreetLimit` and `BakedStreetControl`s, so it is spelled out.
+/// Holds a `BakedStreetLimit`, `BakedLimitChange`s and `BakedStreetControl`s,
+/// so it is spelled out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BakedLocalGeometrySegment {
     pub road: String,
@@ -614,6 +652,7 @@ pub struct BakedLocalGeometrySegment {
     pub speed_mph: f64,
     pub turn_deg: f64,
     pub limit: Option<BakedStreetLimit>,
+    pub limit_changes: Vec<BakedLimitChange>,
     pub controls: Vec<BakedStreetControl>,
 }
 
@@ -626,6 +665,7 @@ impl From<&LocalGeometrySegment> for BakedLocalGeometrySegment {
             speed_mph: value.speed_mph,
             turn_deg: value.turn_deg,
             limit: value.limit.as_ref().map(BakedStreetLimit::from),
+            limit_changes: to_mirror(&value.limit_changes),
             controls: to_mirror(&value.controls),
         }
     }
@@ -640,6 +680,7 @@ impl From<BakedLocalGeometrySegment> for LocalGeometrySegment {
             speed_mph: value.speed_mph,
             turn_deg: value.turn_deg,
             limit: value.limit.map(StreetLimit::from),
+            limit_changes: from_mirror(value.limit_changes),
             controls: from_mirror(value.controls),
         }
     }
@@ -763,6 +804,7 @@ pub struct BakedFacilityApproach {
     pub source_note: String,
     pub driveway: Option<BakedDriveway>,
     pub exit_chains: Vec<BakedExitChain>,
+    pub departure: Option<BakedExitChain>,
 }
 
 impl From<&FacilityApproach> for BakedFacilityApproach {
@@ -793,6 +835,7 @@ impl From<&FacilityApproach> for BakedFacilityApproach {
             source_note: value.source_note.clone(),
             driveway: value.driveway.as_ref().map(BakedDriveway::from),
             exit_chains: to_mirror(&value.exit_chains),
+            departure: value.departure.as_ref().map(BakedExitChain::from),
         }
     }
 }
@@ -825,6 +868,7 @@ impl From<BakedFacilityApproach> for FacilityApproach {
             source_note: value.source_note,
             driveway: value.driveway.map(Driveway::from),
             exit_chains: from_mirror(value.exit_chains),
+            departure: value.departure.map(ExitChain::from),
         }
     }
 }

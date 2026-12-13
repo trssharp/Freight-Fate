@@ -188,6 +188,7 @@ pub struct GameContext {
     /// and mirror-glance state machines when starting a playtest drive.
     pub playtest_abs: Option<ff_core::sim::vehicle::AbsState>,
     pub playtest_drive_traction: Option<ff_core::sim::vehicle::DriveTractionState>,
+    pub playtest_climb: Option<ff_core::sim::vehicle::ClimbState>,
     pub playtest_trailer_sway: Option<ff_core::sim::vehicle::TrailerSwayState>,
     pub playtest_mirror_glance: Option<ff_core::sim::mirror_glance::MirrorGlance>,
     pub playtest_predictive_cruise: Option<ff_core::sim::predictive_cruise::PredictiveCruiseState>,
@@ -211,9 +212,18 @@ pub struct GameContext {
     /// advances it by one, so a career that comes back to the board is not
     /// offered the identical set again.
     pub dispatch_board_seed: Option<i64>,
+    /// Seed for every drive dispatch launches without one of its own;
+    /// `None` in the shipped game, where each drive rolls its wind gusts,
+    /// lane wander and traffic from OS entropy. A test that plays a whole
+    /// delivery through the menus sets it so the drive is the same on every
+    /// run (the by-sight pass test passed or failed on the roll, 2026-12-08).
+    pub drive_seed: Option<i64>,
     /// The agent server's `board_load_to`: a city or a facility the next
     /// dispatch board adds a load to, the way the destination lever does.
     pub playtest_board_load_to: Option<String>,
+    /// The agent server's `force_tour_offer`: force a planned two-load tour
+    /// onto the next dispatch board built.
+    pub playtest_force_tour_offer: bool,
     /// Driving-school sandbox: the profile is a throwaway copy and must
     /// never reach disk; the real save is restored when school ends.
     pub school_sandbox: bool,
@@ -359,6 +369,7 @@ impl GameContext {
             playtest_weather: None,
             playtest_abs: None,
             playtest_drive_traction: None,
+            playtest_climb: None,
             playtest_trailer_sway: None,
             playtest_mirror_glance: None,
             playtest_predictive_cruise: None,
@@ -367,7 +378,9 @@ impl GameContext {
             playtest_co_driver_hos: None,
             crash_offer_pending: crate::problem_reports::take_crash_offer(),
             dispatch_board_seed: None,
+            drive_seed: None,
             playtest_board_load_to: None,
+            playtest_force_tour_offer: false,
             school_sandbox: false,
             school_real_profile: None,
             event_pacer: EventSpeechPacer::new(super::FF_PACER),

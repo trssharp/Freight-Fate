@@ -1,6 +1,7 @@
 //! The frame loop itself (`DrivingUpdateMixin.update`), the safety-call
 //! re-speak, and the retarder transcript trace.
 
+use ff_core::sim::slick_stretch::SlickEvent;
 use ff_core::sim::touch_clutch::TouchClutchEvent;
 use ff_core::speech_pacing::SpeechCategory;
 
@@ -142,7 +143,7 @@ impl DrivingState {
         self.update_pace_change(ctx, dt);
         let tuning = tuning_for_time_scale(self.trip.time_scale);
         self.trip.hazard_scale =
-            hos::hazard_scale(&ctx.settings.hos_mode) * tuning.hazard_frequency;
+            hos::road_hazard_scale(&ctx.settings.road_hazards) * tuning.hazard_frequency;
         self.trip.traffic_manager.hazard_scale = self.trip.hazard_scale;
         self.trip.truck.physics_mode = ctx.settings.physics_mode();
         self.sync_radio_settings(ctx);
@@ -164,6 +165,7 @@ impl DrivingState {
         }
         self.sync_weather_source(ctx);
         self.sync_weather_alerts(ctx);
+        self.release_weather_alerts(ctx);
         let ramp = dt * 2.2;
         self.brake_lockout_cue_timer = (self.brake_lockout_cue_timer - dt).max(0.0);
         // Controller triggers/clutch are analog held positions blended in below;
@@ -225,7 +227,7 @@ impl DrivingState {
             ctx.reset_event_condition("air_brake_lockout");
         }
         if key_up && !backing && !self.trip.truck.transmission.in_reverse() {
-            if self.trip.truck.engine_brake() {
+            if self.trip.truck.engine_brake() || self.auto_jake {
                 self.trip.truck.set_engine_brake(false);
                 // And the AMT manager with it, or "Jake off" is a lie: auto
                 // mode is allowed to sit at stage zero now, so an armed
@@ -253,7 +255,7 @@ impl DrivingState {
             t.throttle = 0.0f64.max(t.throttle - ramp * 2.0);
         }
         if pad_throttle > 0.05 && !backing && !self.trip.truck.transmission.in_reverse() {
-            if self.trip.truck.engine_brake() {
+            if self.trip.truck.engine_brake() || self.auto_jake {
                 self.trip.truck.set_engine_brake(false);
                 self.auto_jake = false; // see the keyboard branch above
                                         // ROUTE, not the ambient default: same as the keyboard branch
@@ -525,6 +527,12 @@ impl DrivingState {
         self.update_exit_preparation(ctx, dt);
         self.resume_speed_control_if_ready(ctx, braking);
         self.apply_chain_speed_cap(ctx);
+        // Every frame, cruise or not: a stretch's grip miles count whoever
+        // is driving them.
+        self.slick_stretch = self.slick_stretch.next(SlickEvent::Road {
+            grip: self.trip.truck.grip,
+            moved_mi: self.trip.last_moved_mi,
+        });
         self.update_cruise(ctx, dt, braking, hand_accelerating, clutch_disengaged);
         self.update_keeper(ctx, dt, braking, hand_accelerating, clutch_disengaged);
         // The keeper's held snub, for the same reason and by the same rule:
@@ -568,7 +576,11 @@ impl DrivingState {
                 && !truck.air_brakes_holding();
             let braking_downshift = old_gear > 0
                 && new_gear < old_gear
-                && (truck.brake > 0.05 || truck.air_brakes_holding());
+                && (truck.brake > 0.01
+                    || truck.emergency_brake
+                    || truck.air_brakes_holding()
+                    || truck.velocity_mps <= 0.5);
+            self.braking_downshift = braking_downshift;
             if !powered_upshift && !braking_downshift {
                 ctx.audio.play_bank_with(
                     "vehicle/shift_auto",
@@ -584,6 +596,16 @@ impl DrivingState {
         let was_air_ready = self.trip.truck.air_ready();
         let was_low_air = self.trip.truck.air_low_warning();
         let was_spring_brake = self.trip.truck.spring_brakes_active();
+        // No assist puts down more than the drive wheels hold. Cruise and the
+        // keeper already capped themselves; the arrival creep, the exit hold
+        // and the terminal close-up wrote fixed pedals, and on ice the arrival
+        // creep's 0.8 spun the wheels the length of Tacoma's exit 135 lane
+        // (icy ramp drives, 2026-12-11). The driver's own foot is theirs.
+        if !self.driver_throttle_down {
+            let cap = self.trip.truck.assist_throttle_cap();
+            let t = &mut self.trip.truck;
+            t.throttle = t.throttle.min(cap);
+        }
         self.trip.truck.update(dt);
         self.answer_touch_neutral(ctx);
         self.update_air_brake_announcements(
@@ -691,6 +713,7 @@ impl DrivingState {
         let frame_start_hour = self.absolute_game_hour(ctx, None);
         let trip_already_finished = self.trip.finished;
         self.trip.windshield_clarity = self.cab.windshield_clarity();
+        self.update_traffic_clock(ctx, dt);
         let mut events = self.trip.update(dt);
         let frame_end_hour = self.absolute_game_hour(ctx, None);
         let frame_elapsed_min = self.trip.last_frame_game_min;
@@ -839,13 +862,17 @@ impl DrivingState {
             } else if self.stop_chain.is_some() {
                 // At a road stop's lot, off its own streets.
                 self.handle_stop_chain_end(ctx);
-            } else if self.phase == DRIVE_PHASE_PICKUP {
+            } else if self.phase == DRIVE_PHASE_PICKUP && !self.arrives_by_town_exit() {
+                // A pickup that drove its route to the gate.
                 self.update_pickup_gate(ctx, dt);
             } else if self.ramp_mi.is_some() {
                 // The ramp watch owns the arrival, so a trip that finishes
                 // under the truck here is not the gate (Python `return`).
             } else if !self.destination_exit_taken && !self.off_the_highway_from_the_start(ctx) {
                 self.handle_missed_destination_exit(ctx);
+            } else if self.phase == DRIVE_PHASE_PICKUP {
+                // Off the town's exit and through the shipper's streets.
+                self.update_pickup_gate(ctx, dt);
             } else {
                 self.update_arrival_gate(ctx, dt);
             }

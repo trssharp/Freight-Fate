@@ -20,6 +20,7 @@ use ff_core::radio::{
     default_radio_catalog, load_personal_playlists, RadioState, RadioStation, PLAYLISTS_DIR_NAME,
 };
 use ff_core::radio_rotation::initial_airtime_s;
+use ff_core::sim::facility_arrival::{ArrivalWay, DriveKind};
 use ff_core::sim::lane_guidance::{HAIRPIN_ADVISORY_MPH, STRIP_LEAD_MI};
 use ff_core::sim::livestock::{CattleKind, LivestockLoad, LIVESTOCK_CARGO_KEY};
 use ff_core::sim::real_traffic::RealTrafficProvider;
@@ -75,6 +76,27 @@ impl DrivingState {
         if ctx.settings.time_scale == 1.0 && start_hour.is_none() {
             profile_mut_of(ctx).sync_calendar_to(real_clock_game_hours(None));
             ctx.save_profile();
+        }
+        if ctx.profile.is_some() {
+            if start_hour.is_none() {
+                hos_mut_of(ctx).apply_destination_goal_event(
+                    ff_core::models::destination_goal::DestinationGoalEvent::Departed,
+                );
+            }
+            if job.personal_road_trip {
+                hos_mut_of(ctx).apply_personal_travel_event(
+                    ff_core::sim::hos::PersonalTravelEvent::StartRoadTrip,
+                );
+            } else {
+                hos_mut_of(ctx).apply_personal_travel_event(
+                    ff_core::sim::hos::PersonalTravelEvent::CommercialDispatchStarted,
+                );
+            }
+            if !job.bobtail || job.assigned {
+                hos_mut_of(ctx).apply_safe_parking_event(
+                    ff_core::sim::hos::SafeParkingEvent::CommercialDispatchStarted,
+                );
+            }
         }
         // `_enforcement_init` opened with this; the synthesized signature has
         // to exist before the first enforcement cue can play.
@@ -154,14 +176,25 @@ impl DrivingState {
         let start_brake_wear = profile_of(ctx).brake_wear_pct();
         let start_engine_wear = profile_of(ctx).engine_wear_pct();
 
-        let (region, climate) = ctx
+        let (region, climate, zone) = ctx
             .world
             .city(&job.origin)
-            .map(|city| (city.region.clone(), city.climate().to_string()))
-            .unwrap_or_default();
-        let mut weather = WeatherSystem::with_climate(
+            .map(|city| {
+                (
+                    city.region.clone(),
+                    city.climate().to_string(),
+                    ff_core::sim::timezones::city_zone(city),
+                )
+            })
+            .unwrap_or((
+                String::new(),
+                String::new(),
+                ff_core::sim::timezones::EASTERN,
+            ));
+        let mut weather = WeatherSystem::with_climate_in_zone(
             &region,
             &climate,
+            zone,
             Some(trip_seed),
             live_weather_provider(ctx),
             Some(profile_of(ctx).calendar_game_hours()),
@@ -181,7 +214,7 @@ impl DrivingState {
                 profile_of(ctx).game_hours.rem_euclid(24.0)
             }
         });
-        let hazard_scale = hos::hazard_scale(&ctx.settings.hos_mode)
+        let hazard_scale = hos::road_hazard_scale(&ctx.settings.road_hazards)
             * tuning_for_time_scale(ctx.settings.time_scale).hazard_frequency;
         // The arrival zones size the approach from the facility's own record
         // rather than a flat last-three-miles, so the run holds corridor speed
@@ -241,7 +274,9 @@ impl DrivingState {
                 bobtail: job.bobtail,
                 destination_label,
                 destination_approach_mi,
+                arrival_facility: Some((approach_city.to_string(), approach_location.to_string())),
                 local_state,
+                hold_passed_towns: true,
                 ..Default::default()
             },
         );
@@ -284,7 +319,14 @@ impl DrivingState {
             trip.start_hour = reference_hour;
             trip.traffic_manager.start_hour = reference_hour;
         }
-        if phase == DRIVE_PHASE_DELIVERY {
+        let drive_kind = match phase {
+            DRIVE_PHASE_PICKUP => DriveKind::Pickup,
+            DRIVE_PHASE_DELIVERY => DriveKind::Delivery,
+            _ => DriveKind::School,
+        };
+        let arrival_way =
+            ArrivalWay::for_drive(drive_kind, trip.facility_approach_start_leg().is_some());
+        if arrival_way.by_town_exit() {
             // The destination exit, ramp terminal, and street chain own the
             // arrival speeds now. The trip's legacy last-miles arrival zones
             // were already silenced as freeway chatter, but they stayed
@@ -443,6 +485,7 @@ impl DrivingState {
             alerts_next_poll_mi: 0.0,
             alerts_pending: None,
             alerts_said: std::collections::HashSet::new(),
+            alerts_waiting: Vec::new(),
             live_weather_controls_calendar: ctx.settings.live_weather_controls_calendar,
             traffic_source_real: ctx.settings.real_traffic,
             parking_source_real: ctx.settings.real_parking,
@@ -500,6 +543,7 @@ impl DrivingState {
             alertness: Alertness::Rested,
             fatigue_cue_gm: 0.0,
             nod: NodState::default(),
+            parked_rest: Default::default(),
             runaway: Default::default(),
             nod_staged: false,
             rest_call: RestCall::Available,
@@ -533,6 +577,7 @@ impl DrivingState {
             jake_slip_active: false,
             abs_active: false,
             wheelspin_active: false,
+            cannot_climb_said: false,
             driver_brake_down: false,
             driver_throttle_down: false,
             trailer_sway_state: ff_core::sim::vehicle::TrailerSwayState::Steady,
@@ -709,6 +754,7 @@ impl DrivingState {
             stop_chain_end_said: false,
             stop_streets_on: crate::states::driving_events::chains::STOP_STREETS_IN_PLAY,
             facility_streets_on: ctx.settings.facility_streets,
+            arrival_way,
             highway_trip: None,
             departure_chain: false,
             departure_checked: false,
@@ -761,6 +807,8 @@ impl DrivingState {
             acc_weather_gap_said: false,
             acc_limit_capped: false,
             acc_limit_cap_said: None,
+            acc_limit_stair_mph: None,
+            acc_limit_ahead_mi: None,
             acc_weather_cap_said: None,
             construction_slowdown: None,
             construction_taper_stage: None,
@@ -769,6 +817,7 @@ impl DrivingState {
             traffic_slowing_quiet_s: 0.0,
             descent_control_active: false,
             descent_limit_state: String::new(),
+            slick_stretch: Default::default(),
             descent_beaten_s: 0.0,
             descent_capture_active: false,
             assist_exit_slowing_said: false,
@@ -787,6 +836,7 @@ impl DrivingState {
             keeper_zone_limit: None,
             keeper_ease_said: None,
             keeper_ease_target: None,
+            keeper_profile_corner_mi: None,
             keeper_held_mph: None,
             keeper_held_reason: String::new(),
             keeper_snub: 0.0,
@@ -854,6 +904,7 @@ impl DrivingState {
             passing: None,
             pass_clear_mi: None,
             pass_returning: false,
+            exit_drop_in: false,
             keeping_lane_change: false,
             pass_return_ease_mph: None,
             keep_right_excused_s: 0.0,
@@ -922,6 +973,7 @@ impl DrivingState {
             auto_jake_last_step: 0,
             shift_recover_t: 1.0,
             shift_hold_rpm: None,
+            braking_downshift: false,
             manual_engage_clunk_pending: false,
             engine_audio_throttle: 0.0,
             turbo: ff_core::sim::turbo::TurboState::default(),

@@ -61,6 +61,10 @@ const SKIP_PATH_PARTS: &[&str] = &[
     "jaws_script", "/build.rs", "/l10n",
     // Place names, song titles and radio clip names stay as they are.
     "/legacy_aliases.rs", "/real_traffic", "/music/", "/radio_content.rs", "/world_parsing",
+    // Route words: pieces of a road's name ("Oregon 99"), said as the sign says them.
+    "/data/route_words",
+    // Sign words compared against a ramp's destinations, never spoken.
+    "/world_models/roadside_stop_words",
     // Plumbing: integrity checks, the network clients, the settings file.
     "profile_integrity_invariants", "profile_invariants", "cloud_save_integrity",
     "/cloud_saves/api", "/settings/migrate", "/settings/paths", "/net.rs", "/net/",
@@ -80,6 +84,9 @@ const SKIP_PATH_PARTS: &[&str] = &[
     "/data/climate",
     // The default-limit table: province names and statute citations, never spoken.
     "/data/province_limits",
+    // Water kind words matched in map names; the crossing line is
+    // translated by its "Crossing the " or "Crossing " lead-in.
+    "/data/water_names",
     // The carry-over state machine: save keys, never spoken.
     "/models/carryover.rs",
     // The profile's test modules: fixture names and keys.

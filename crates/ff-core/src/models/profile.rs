@@ -156,6 +156,7 @@ pub const PROFILE_FIELDS: &[&str] = &[
     "home_terminal_city",
     "parked_facility",
     "home_city",
+    "carrier_home_time",
     "created_line",
     "migration_notice_pending",
     "integrity_modified",
@@ -469,6 +470,7 @@ pub struct Profile {
     /// on careers from before it was recorded. The driver's home, which the
     /// carrier terminal city never silently replaces.
     pub home_city: String,
+    pub(super) carrier_home_time: crate::models::carrier_home_time::CarrierHomeTime,
     // The release line this career was created on. New careers stamp the
     // current line; a save without the field is judged by its save version
     // instead (see is_pre_1_9_save), and pre-1.9 saves never get this far --
@@ -619,6 +621,7 @@ impl Default for Profile {
             home_terminal_city: DEFAULT_CITY.to_string(),
             parked_facility: String::new(),
             home_city: String::new(),
+            carrier_home_time: Default::default(),
             created_line: CREATED_LINE.to_string(),
             migration_notice_pending: false,
             integrity_modified: false,
@@ -728,6 +731,21 @@ impl Profile {
     /// the move-up line and the board agree on it.
     pub fn base_country(&self) -> &'static str {
         crate::models::jobs::cross_border::carrier_base(&self.carrier_key).code()
+    }
+
+    /// The licence, training and port words this career hears: its base
+    /// country, with the home terminal city's province (else the home
+    /// city's) picking Ontario's licence name. An own-authority driver has
+    /// no terminal, so the home city answers.
+    pub fn home_words(&self) -> crate::models::country_words::CountryWords {
+        let own_authority =
+            self.business_stage() == crate::models::business_stage::BusinessStage::OwnAuthority;
+        let city = if own_authority || self.home_terminal_city.trim().is_empty() {
+            &self.home_city
+        } else {
+            &self.home_terminal_city
+        };
+        crate::models::country_words::CountryWords::home(self.base_country(), city)
     }
 
     /// Re-derive `home_terminal_city` for the current hiring carrier: kept

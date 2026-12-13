@@ -140,7 +140,24 @@ pub const MAGIC: &[u8; 8] = b"FFDATA\0\0";
 /// structure its National Bridge Inventory deck, record and grating span.
 ///
 /// 19: a corridor carries its named bridges (`bridges`).
-pub const FORMAT_VERSION: u32 = 19;
+///
+/// 20: a landmark carries a water crossing's far shore, kind and why it is
+/// not spoken (`to_mi`, `water`, `silent`).
+///
+/// 21: an exit carries the code of the state or province it is in
+/// (`state`), so its route refs are said as words.
+///
+/// 22: a facility approach carries its outbound chain (`departure`).
+///
+/// 23: a lane segment says whether its directional counts run with the leg
+/// (`sides_follow_leg`).
+///
+/// 24: a corridor's terrain class carries the class of each stretch
+/// (`stretches`).
+///
+/// 25: a facility street carries each change of limit along it
+/// (`limit_changes`).
+pub const FORMAT_VERSION: u32 = 25;
 
 const HEADER_LEN: usize = 32;
 
@@ -170,6 +187,7 @@ pub const TEXT_FILES: &[&str] = &[
     "carriers.json",
     "border_yards.json",
     "ferries.json",
+    "freight_geography.json",
     "channel3000.json",
     "radio_catalog.json",
     "radio_imported.json",

@@ -62,7 +62,7 @@ impl DispatchCallState {
                 answer.push(' ');
                 answer.push_str(&repair_trailer_on_the_road(driving, ctx));
             }
-            if chainless_in_chain_law(driving, ctx) {
+            if chainless_in_chain_law(driving, ctx) || chainless_on_icy_grade(driving, ctx) {
                 answer.push(' ');
                 answer.push_str(&bring_chains_on_the_road(driving, ctx));
             }
@@ -344,7 +344,7 @@ fn request_summary(driving: &DrivingState, ctx: &GameContext, kind: &str) -> Str
             // decimal only while the decimal still matters.
             let miles = driving.trip.remaining_miles();
             let left = ctx.settings.distance_text(miles, miles < 10.0);
-            let verb = if !left.ends_with('s') {
+            let verb = if left.ends_with("mile") || left.ends_with("kilometer") {
                 "remains"
             } else {
                 "remain"
@@ -361,6 +361,8 @@ fn request_summary(driving: &DrivingState, ctx: &GameContext, kind: &str) -> Str
             }
             if chainless_in_chain_law(driving, ctx) {
                 summary.push_str(" No usable chains under an active chain law.");
+            } else if chainless_on_icy_grade(driving, ctx) {
+                summary.push_str(" No usable chains, stopped on a grade too icy to climb.");
             }
             summary
         }
@@ -430,14 +432,15 @@ fn hours_response(ctx: &GameContext) -> (&'static str, String, JsonObject) {
             JsonObject::new(),
         );
     };
-    let message = if limit.remaining_min <= 0.0 {
-        format!("You are out of legal time. Park safely now; {}.", limit.due)
-    } else {
-        format!(
-            "Your next limit is in about {}: {}.",
-            duration_text(limit.remaining_min),
-            limit.due
-        )
+    let message = match hos_of(ctx).hours_state(&ctx.settings.hos_mode, true) {
+        ff_core::sim::hos::HoursState::OutOfHours { limit, owed, .. } => {
+            format!("Park safely now. {}", limit.spent_sentence(owed))
+        }
+        ff_core::sim::hos::HoursState::CanDrive { next, after_break } => match after_break {
+            Some(after) => format!("{} {}", next.left_sentence(), after.left_sentence()),
+            None => next.left_sentence(),
+        },
+        _ => hos_of(ctx).summary(&ctx.settings.hos_mode),
     };
     (
         if limit.remaining_min <= 0.0 {
@@ -497,6 +500,12 @@ fn chainless_in_chain_law(driving: &DrivingState, ctx: &GameContext) -> bool {
         && driving.trip.chain_law_level() > 0
         && !driving.trip.rig_compliant_at(here)
         && !driving.usable_chains_aboard(ctx)
+}
+
+/// Stopped on a grade too icy to climb with no set that can go on: the climb
+/// line sends the driver to dispatch for one, so dispatch brings it.
+fn chainless_on_icy_grade(driving: &DrivingState, ctx: &GameContext) -> bool {
+    driving.trip.truck.cannot_climb() && !driving.usable_chains_aboard(ctx)
 }
 
 /// Dispatch sends the roadside mechanic to the trailer: the fault is fixed
@@ -562,6 +571,7 @@ fn truck_response(driving: &DrivingState, ctx: &GameContext) -> (&'static str, S
     let damage = driving.trip.truck.damage_pct;
     let trailer = visible_trailer_defect(driving, ctx);
     let chainless = chainless_in_chain_law(driving, ctx);
+    let icy_grade = chainless_on_icy_grade(driving, ctx);
     if damage > FIELD_REPAIR_DAMAGE_PCT {
         return (
             "repair_authorized",
@@ -576,6 +586,15 @@ fn truck_response(driving: &DrivingState, ctx: &GameContext) -> (&'static str, S
                 "I have the {defect}. I'm sending a mechanic out to fix it where you're parked."
             ),
             JsonObject::from_iter([("trailer_repair_authorized".to_string(), json!(true))]),
+        );
+    }
+    if icy_grade && !chainless {
+        return (
+            "repair_authorized",
+            "You have no chains that can go on, and the grade is too icy to climb. I'm sending \
+             road service out with a new set."
+                .to_string(),
+            JsonObject::from_iter([("chain_delivery_authorized".to_string(), json!(true))]),
         );
     }
     if chainless {

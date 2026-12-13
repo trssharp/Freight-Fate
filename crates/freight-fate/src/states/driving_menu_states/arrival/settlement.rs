@@ -1,4 +1,5 @@
 use super::*;
+use ff_core::models::carrier_home_time::{CarrierHomeTime, HomeTimeEvent};
 
 impl ArrivalState {
     /// Empty reposition run: relocate to the destination city.
@@ -16,14 +17,38 @@ impl ArrivalState {
         hours: f64,
         trip_damage: f64,
     ) {
-        self.menu.title = "Repositioned".to_string();
+        self.menu.title = if d.job.personal_road_trip {
+            "Personal road trip complete".to_string()
+        } else {
+            "Repositioned".to_string()
+        };
         let job = d.job.clone();
         let destination_timezone = d.trip.destination_timezone();
         let fuel_fraction = d.trip.truck.fuel_fraction();
-        {
+        let dest_key = ctx.world.resolve_city_key(&job.destination);
+        let world = ctx.world;
+        let (arrived_goal, goal_city_name) = {
             let p = profile_mut_of(ctx);
             p.current_city = job.destination.clone();
             p.parked_facility = arrival_parked_facility(&job);
+            if p.carrier_home_time() == CarrierHomeTime::AtHomeTruckAtHome
+                && dest_key == world.resolve_city_key(&p.home_terminal_city)
+            {
+                p.apply_carrier_home_time(world, HomeTimeEvent::ReturnToWork);
+            }
+            let prev_goal = p.hos.destination_goal.clone();
+            p.hos.apply_destination_goal_event(
+                ff_core::models::destination_goal::DestinationGoalEvent::ArrivedInCity {
+                    city: dest_key.clone(),
+                },
+            );
+            let arrived_goal = prev_goal.working_toward_city().is_some()
+                && p.hos.destination_goal.arrived_city() == Some(dest_key.as_str());
+            if job.personal_road_trip {
+                p.hos.apply_personal_travel_event(
+                    ff_core::sim::hos::PersonalTravelEvent::ArrivedFromRoadTrip,
+                );
+            }
             let driver_charges = p.fines_owed;
             if driver_charges != 0.0 {
                 p.spend(driver_charges);
@@ -33,7 +58,14 @@ impl ArrivalState {
                     fmt_grouped(driver_charges, 0)
                 ));
             }
-        }
+            let goal_city_name = ctx
+                .world
+                .cities
+                .get(&dest_key)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| job.spoken_destination().to_string());
+            (arrived_goal, goal_city_name)
+        };
         profile_mut_of(ctx).store_truck_condition(&d.trip.truck);
         let mut announcements: Vec<String> = Vec::new();
         let pay_clause = if job.assigned {
@@ -59,6 +91,12 @@ impl ArrivalState {
                     previous_level,
                     p.career.level(),
                     uses_company_career_ranks_for(p),
+                );
+                ff_core::models::career_ladder::drop_unoffered_unlocks(
+                    &mut announcements,
+                    previous_level,
+                    p.career.level(),
+                    p.base_country(),
                 );
             }
             let promotion = self.handle_fleet_promotion(ctx, previous_level, &mut announcements);
@@ -96,8 +134,17 @@ impl ArrivalState {
             announcements.extend(cleared);
         }
         ctx.save_profile();
-        self.summary_parts.insert(
-            0,
+        let summary_head = if job.personal_road_trip {
+            format!(
+                "Reached {} in {} hours. It is {}. Parked {}. Take a sleep or time off here \
+                 before opening the dispatch board. Fuel {} percent.",
+                job.spoken_destination(),
+                fmt_f(hours, 1),
+                clock_text(to_local(game_hours, destination_timezone)),
+                self.terminal.service_area_phrase(ctx.world),
+                fmt_f(fuel_fraction * 100.0, 0)
+            )
+        } else {
             format!(
                 "Drove without a trailer to {} in {} hours. It is {}. {pay_clause}Parked {}. \
                  {} dispatch board available. Fuel {} percent.",
@@ -107,8 +154,14 @@ impl ArrivalState {
                 self.terminal.service_area_phrase(ctx.world),
                 job.spoken_destination(),
                 fmt_f(fuel_fraction * 100.0, 0)
-            ),
-        );
+            )
+        };
+        self.summary_parts.insert(0, summary_head);
+        if arrived_goal {
+            self.summary_parts.push(format!(
+                "Reached your destination request: {goal_city_name}."
+            ));
+        }
         if trip_damage > 1.0 {
             self.summary_parts.push(format!(
                 "The empty run added {} percent truck damage.",
@@ -514,13 +567,30 @@ impl ArrivalState {
         }
         // What is left of the old balance rides on with whatever this load
         // could not cover.
-        {
+        let dest_key = ctx.world.resolve_city_key(&job.destination);
+        let arrived_goal = {
             let p = profile_mut_of(ctx);
             p.fines_owed = round_py_n(p.fines_owed + (carried_balance - collected).max(0.0), 2);
             p.earn(net_pay);
             p.current_city = job.destination.clone();
             p.parked_facility = arrival_parked_facility(&job);
-        }
+            let prev_goal = p.hos.destination_goal.clone();
+            p.hos.apply_destination_goal_event(
+                ff_core::models::destination_goal::DestinationGoalEvent::ArrivedInCity {
+                    city: dest_key.clone(),
+                },
+            );
+            prev_goal.working_toward_city().is_some()
+                && p.hos.destination_goal.arrived_city() == Some(dest_key.as_str())
+        };
+        let goal_reached_line = arrived_goal.then(|| {
+            let goal_city_name = ctx
+                .world
+                .cities
+                .get(&dest_key)
+                .map_or(job.spoken_destination(), |c| c.name.as_str());
+            format!("Reached your destination request: {goal_city_name}.")
+        });
         let lane = lane_key(ctx.world, &job);
         profile_mut_of(ctx).remember_lane(&lane);
         // Tire, brake, and engine wear now come off the truck itself -- the
@@ -553,6 +623,12 @@ impl ArrivalState {
                 previous_level,
                 p.career.level(),
                 uses_company_career_ranks_for(p),
+            );
+            ff_core::models::career_ladder::drop_unoffered_unlocks(
+                &mut announcements,
+                previous_level,
+                p.career.level(),
+                p.base_country(),
             );
         }
         let promotion = self.handle_fleet_promotion(ctx, previous_level, &mut announcements);
@@ -625,6 +701,34 @@ impl ArrivalState {
                 lines
             };
             announcements.extend(cleared);
+        }
+        // The tour moves on its transition table: a first leg settling
+        // leaves the second waiting here, and any other load moves nothing.
+        let tour_after = {
+            use ff_core::models::jobs::tour::{
+                planned_tour_state, PlannedTourEvent, PlannedTourState,
+            };
+            let before = planned_tour_state(profile_of(ctx), Some(&d.job), Some(ctx.world));
+            (before.next(PlannedTourEvent::FirstLegSettled) == PlannedTourState::SecondLegWaiting)
+                .then_some(d.job.tour_next_leg.as_deref())
+                .flatten()
+        };
+        if let Some(next_job) = tour_after {
+            let world = ctx.world;
+            let here = world.resolve_city_key(&profile_of(ctx).current_city);
+            if world.resolve_city_key(&next_job.origin) == here {
+                let mut next_job = next_job.clone();
+                ff_core::models::jobs::normalize_job_cities(&mut next_job, world);
+                let p = ctx
+                    .profile
+                    .as_mut()
+                    .expect("an active career at settlement");
+                crate::states::city::held_load::stage_tour_continuation(p, world, &next_job);
+                announcements.push(format!(
+                    "Second leg of your tour to {} is waiting on the dispatch board.",
+                    next_job.spoken_destination(),
+                ));
+            }
         }
         ctx.mark_meaningful_play(MeaningfulPlayReason::DeliveryCompleted);
         ctx.save_profile();
@@ -1019,6 +1123,9 @@ impl ArrivalState {
         }
         lines.extend(condition_lines);
         lines.extend(career_lines);
+        if let Some(line) = goal_reached_line {
+            lines.push(line);
+        }
         self.summary_lines = lines;
         self.announcements = announcements;
         if refused {

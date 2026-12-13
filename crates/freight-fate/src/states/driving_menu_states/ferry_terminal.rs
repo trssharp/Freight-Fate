@@ -12,7 +12,7 @@ use ff_core::models::jobs::ferry_lane::CheckIn;
 use ff_core::models::jobs::Job;
 use ff_core::pyfmt::{fmt_grouped, round_py_n};
 use ff_core::sim::ferry::{
-    apply_load_passage, span_text, FarePayer, FerryEvent, FerryPassage, Sailing,
+    apply_load_passage, span_text, FarePayer, FerryEvent, FerryPassage, PassageDuty, Sailing,
 };
 
 use crate::app::GameContext;
@@ -155,11 +155,24 @@ impl FerryTerminalState {
             } else {
                 String::new()
             };
-            items.push(
-                MenuItem::new("Board the ferry", |s: &mut Self, ctx| s.board(ctx)).help(format!(
-                    "Sails {sails}. You arrive {arrives}. {} off duty.{fare}",
+            let help = match crate::states::city::ferry::duty_of(ctx, &sailing) {
+                PassageDuty::OffDuty if ff_core::sim::hos::says_on_duty(&ctx.settings.hos_mode) => {
+                    format!(
+                        "Sails {sails}. You arrive {arrives}. {} off duty.{fare}",
+                        span_text(span)
+                    )
+                }
+                PassageDuty::OffDuty => format!(
+                    "Sails {sails}. You arrive {arrives}. {} of rest.{fare}",
                     span_text(span)
-                )),
+                ),
+                PassageDuty::SleeperBerth => format!(
+                    "Sails {sails}. You arrive {arrives}. {} in the sleeper berth.{fare}",
+                    span_text(span)
+                ),
+            };
+            items.push(
+                MenuItem::new("Board the ferry", |s: &mut Self, ctx| s.board(ctx)).help(help),
             );
         }
         items.push(

@@ -1,6 +1,7 @@
 //! Highway exits and the route-shield helpers their spoken phrases use (the
 //! `Interchange` half of `world_models.py`).
 
+use super::roadside_stop_words::signs_a_roadside_stop;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -53,6 +54,10 @@ pub struct Interchange {
     pub ramp_terminal_node_forward: Option<i64>,
     pub ramp_terminal_node_backward: Option<i64>,
     pub ramp_terminal_source: String,
+    /// The code of the state or province the exit is in ("OR", "NB"), set
+    /// at load; its route refs are said as words for it
+    /// ([`crate::data::route_words`]). Empty keeps them as read.
+    pub state: String,
 }
 
 impl Interchange {
@@ -129,18 +134,32 @@ impl Interchange {
         };
         let mut parts = vec![head];
         if let Some(via) = via {
-            let via = format_route_ref(via);
+            let via = format_route_ref(&self.said(via));
             if !via.is_empty() {
                 parts.push(format!("for {via}"));
             }
         }
-        let dest = join_destinations(&destinations_without_via(via.unwrap_or(""), destinations));
+        let dest: Vec<String> = destinations_without_via(via.unwrap_or(""), destinations)
+            .iter()
+            .map(|d| self.said(d))
+            .collect();
+        let dest = join_destinations(&dest);
         if !dest.is_empty() {
             parts.push(format!("toward {dest}"));
         } else if !self.name.is_empty() && self.exit_ref.is_empty() {
             parts.push(format!("for {}", self.name));
         }
         parts.join(" ")
+    }
+
+    /// A sign's route refs said as words for the exit's state; as read when
+    /// no state was set.
+    fn said(&self, value: &str) -> String {
+        if self.state.is_empty() {
+            value.to_string()
+        } else {
+            crate::data::route_words::spoken_via(&self.state, value)
+        }
     }
 
     pub fn exit_label(&self) -> String {
@@ -150,8 +169,45 @@ impl Interchange {
             format!("exit {}", self.exit_ref)
         }
     }
+
+    /// Whether a delivery may leave the highway here (see
+    /// [`can_be_destination_exit`]).
+    pub fn can_be_destination_exit(&self) -> bool {
+        can_be_destination_exit(
+            &self.exit_ref,
+            &self.via,
+            &self.destinations,
+            &self.ramp_far_end,
+        )
+    }
 }
 
+/// Whether an exit can be where a delivery leaves the highway. A numbered
+/// exit always can. An exit with no number can when its sign names a road
+/// or a place to call it by, its ramp ends on a surface street, and the
+/// sign is not for a rest area, a weigh station or another stop a delivery
+/// never takes. Toms River to Trenton leaves NJ 29 at the unnumbered exit
+/// for NJ 129 North, signed Trenton; while only numbered exits counted, the
+/// call named I-295's exit 1A-B, 3.4 miles out, and the truck drove past
+/// its real exit (2026-12-11). The facility street bake keeps to the same
+/// rule, so the chain it bakes starts where the drive leaves the highway.
+pub fn can_be_destination_exit(
+    exit_ref: &str,
+    via: &str,
+    destinations: &[String],
+    ramp_far_end: &str,
+) -> bool {
+    if !exit_ref.trim().is_empty() {
+        return true;
+    }
+    if via.trim().is_empty() && destinations.iter().all(|d| d.trim().is_empty()) {
+        return false;
+    }
+    if ramp_far_end == "motorway" {
+        return false;
+    }
+    !destinations.iter().any(|d| signs_a_roadside_stop(d))
+}
 fn near_from(phrase: &str) -> String {
     let mut chars = phrase.chars();
     let head: String = chars
@@ -209,8 +265,12 @@ pub fn format_route_ref(value: &str) -> String {
 
 /// The province code ("NB") for a code or an English name ("New
 /// Brunswick"), from the provincial diesel table, which lists every
-/// province and territory the map reaches.
+/// province and territory the map reaches, and Newfoundland and Labrador,
+/// whose roads are being added.
 fn province_code(province: &str) -> Option<&'static str> {
+    if matches!(province, "NL" | "Newfoundland and Labrador") {
+        return Some("NL");
+    }
     crate::models::economy::CANADA_DIESEL_CENTS_PER_L
         .iter()
         .find(|(code, name, _)| *code == province || *name == province)
@@ -237,7 +297,8 @@ const QUEBEC_AUTOROUTES: &[u32] = &[
 /// rule cannot name for certain.
 ///
 /// - Quebec: Route for 100 to 399, A- for a number on [`QUEBEC_AUTOROUTES`].
-/// - New Brunswick and Prince Edward Island: Route.
+/// - New Brunswick, Prince Edward Island, and Newfoundland and Labrador:
+///   Route.
 /// - Nova Scotia: Highway for 100 to 199, Trunk below 100, Route from 200.
 /// - Ontario: Highway for the 400-series, 400 to 427, or behind its own
 ///   "ON" code. Other bare numbers are mostly county and regional roads the
@@ -266,7 +327,7 @@ pub fn provincial_route(province: &str, via: &str) -> Option<String> {
     let word = match code {
         "QC" if (100..400).contains(&number) => "Route ",
         "QC" if QUEBEC_AUTOROUTES.contains(&number) => "A-",
-        "NB" | "PE" => "Route ",
+        "NB" | "PE" | "NL" => "Route ",
         "NS" => match number {
             100..=199 => "Highway ",
             0..=99 => "Trunk ",
@@ -446,6 +507,9 @@ mod tests {
             ("Alberta", "2A South", "Highway 2A South"),
             ("Saskatchewan", "11A North", "Highway 11A North"),
             ("Yukon", "2", "Highway 2"),
+            // Newfoundland and Labrador signs every number as a Route.
+            ("Newfoundland and Labrador", "1", "Route 1"),
+            ("NL", "430", "Route 430"),
             // A lettered number keeps its letter; two letters are not a route.
             ("Prince Edward Island", "1A", "Route 1A"),
             ("Nova Scotia", "7A", "Trunk 7A"),

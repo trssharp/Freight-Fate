@@ -64,8 +64,8 @@ impl<'w> JobBoard<'w> {
             .unwrap_or((self.calendar_hours.unwrap_or(0.0), FerryClock::CAREER))
     }
 
-    /// The best way with one crossing from `origin` to every United States
-    /// city it reaches, from the shared cache: for each destination, the
+    /// The best way with one crossing from `origin` to every city it
+    /// reaches, from the shared cache: for each destination, the
     /// lane with the fewest driven miles, the shortest crossing breaking a
     /// tie. A lane is offered only where it drives fewer miles than the road
     /// between the two, or no road joins them.
@@ -91,16 +91,17 @@ impl<'w> JobBoard<'w> {
 
     fn compute_ferry_lanes(&self, data: &FerryData, origin: &str) -> HashMap<String, FerryLane> {
         let mut best: HashMap<String, (FerryLane, u32)> = HashMap::new();
-        let us = |key: &str| {
-            self.world
-                .cities
-                .get(key)
-                .is_some_and(|c| c.country == "US")
+        let country = |key: &str| -> Option<&'static str> {
+            match self.world.cities.get(key).map(|c| c.country.as_str()) {
+                Some("US") => Some("US"),
+                Some("CA") => Some("CA"),
+                _ => None,
+            }
         };
-        if !us(origin) {
+        let Some(origin_country) = country(origin) else {
             return HashMap::new();
-        }
-        let loaded = data.load_limits.loaded_length_ft.value;
+        };
+        let loaded = data.loaded_length_ft();
         let origin_set = self.candidate_set(origin);
         let road_mi = |destination: &str| {
             origin_set
@@ -120,6 +121,11 @@ impl<'w> JobBoard<'w> {
             if arrive.city == origin {
                 continue;
             }
+            let border_loads = data.operator_of(route).border_loads;
+            // A port in the other country takes the lane out of the
+            // origin's country, whatever the roads do.
+            let port_leaves = country(&depart.city) != Some(origin_country)
+                || country(&arrive.city) != Some(origin_country);
             let (to_port_mi, through_to) = if depart.city == origin {
                 (0.0, false)
             } else {
@@ -136,7 +142,15 @@ impl<'w> JobBoard<'w> {
                     .map(|c| (c.0.clone(), c.1, arrive_set.through.contains(&c.0))),
             );
             for (destination, from_port_mi, through_from) in far_side {
-                if destination == origin || destination == depart.city || !us(&destination) {
+                if destination == origin || destination == depart.city {
+                    continue;
+                }
+                let Some(destination_country) = country(&destination) else {
+                    continue;
+                };
+                // Without border loads both ends and both ports are in one
+                // country: the Alaska Marine Highway joins US towns only.
+                if !border_loads && (destination_country != origin_country || port_leaves) {
                     continue;
                 }
                 let lane = FerryLane {
@@ -146,7 +160,9 @@ impl<'w> JobBoard<'w> {
                     arrive_city: arrive.city.clone(),
                     to_port_mi,
                     from_port_mi,
-                    through: through_to || through_from,
+                    origin_country,
+                    destination_country,
+                    through: through_to || through_from || port_leaves,
                 };
                 // The ferry is the way the freight goes only where it saves
                 // road: a lane that drives past the destination to sail back
@@ -179,6 +195,7 @@ impl<'w> JobBoard<'w> {
     ) -> Option<FerryLane> {
         let lanes = self.ferry_lanes(origin);
         let lane = lanes.get(destination)?;
+        let freight_mi = lane.freight_mi(self.world);
         let home = self.run_out_has_load_home(level, carrier_key, origin, destination, held);
         let road = self
             .candidate_set(origin)
@@ -186,13 +203,16 @@ impl<'w> JobBoard<'w> {
             .iter()
             .find(|c| c.0 == destination)
             .map(|c| LaneOption {
-                permitted: home && self.carrier_may_haul(carrier_key, origin, destination),
+                permitted: home
+                    && self.carrier_may_haul(carrier_key, origin, destination)
+                    && self.meets_run_minimum(carrier_key, origin, destination, c.1),
                 miles: c.1,
             });
         let ferry = Some(ferry_option(
-            home && lane.permitted(self.authority_for(carrier_key)),
+            home && lane.permitted(self.authority_for(carrier_key))
+                && self.meets_run_minimum(carrier_key, origin, destination, freight_mi),
             lane.driven_mi(),
-            lane.freight_mi(self.world),
+            freight_mi,
             self.lane_band_max_mi(carrier_key, origin, destination),
         ));
         let cap = self.lane_cap_mi(level, carrier_key, origin, destination);
@@ -253,9 +273,14 @@ impl<'w> JobBoard<'w> {
         lane: &FerryLane,
         cargo: &CargoType,
     ) -> bool {
+        let Some(freight) =
+            ferries().and_then(|data| Some(data.route_freight(data.route(&lane.from, &lane.to)?)))
+        else {
+            return false;
+        };
         lane.lane_kind(self.authority_for(carrier_key))
             .is_some_and(|kind| {
-                cargo_type_rides_ferry(kind, self.ferry_sea(origin, destination), cargo)
+                cargo_type_rides_ferry(kind, self.ferry_sea(origin, destination), cargo, freight)
             })
     }
 
@@ -279,10 +304,7 @@ impl<'w> JobBoard<'w> {
         direct_freight: bool,
     ) -> Option<Job> {
         let data = ferries()?;
-        let route = data
-            .routes
-            .iter()
-            .find(|r| r.from == lane.from && r.to == lane.to)?;
+        let route = data.route(&lane.from, &lane.to)?;
         let material = super::super::hazmat::commodity_for(
             cargo.key,
             &format!(
@@ -297,6 +319,7 @@ impl<'w> JobBoard<'w> {
                 self.ferry_sea(origin, destination),
                 cargo,
                 material.is_some(),
+                data.route_freight(route),
             )
         {
             return None;
@@ -321,9 +344,7 @@ impl<'w> JobBoard<'w> {
         if set.units != 1 {
             return None;
         }
-        set.legal_gvw_kg = set
-            .legal_gvw_kg
-            .min(data.load_limits.max_gross_lb.value * KG_PER_LB);
+        set.legal_gvw_kg = set.legal_gvw_kg.min(data.max_gross_lb(route) * KG_PER_LB);
         let restriction = self.calendar_hours.and_then(|hours| {
             [to_port.as_ref(), from_port.as_ref()]
                 .into_iter()
@@ -362,10 +383,12 @@ impl<'w> JobBoard<'w> {
         } else {
             LoadUrgency::drawn(&seed)
         };
-        let fare = fare_for(route, data.load_limits.loaded_length_ft.value)?;
+        let fare = fare_for(route, data.loaded_length_ft())?;
+        let lane_rate = self.lane_rate_for(origin, destination, market);
         let pay = round_py_n(
             base_pay.max(minimum_pay_for_level(miles, level))
                 * mult
+                * lane_rate
                 * direct_mult
                 * urgency.pay_mult()
                 + fare,
@@ -421,6 +444,7 @@ impl<'w> JobBoard<'w> {
             round_py_n(deadline, 1),
         );
         job.market_mult = mult;
+        job.lane_rate_mult = lane_rate;
         job.origin_type = origin_facility.facility_type.clone();
         job.destination_location = destination_facility.name.clone();
         job.destination_type = destination_facility.facility_type.clone();

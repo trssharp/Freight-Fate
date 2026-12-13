@@ -195,7 +195,7 @@ impl Trip {
                 if street_leg && self.route.legs[i - 1].a != self.route.legs[i - 1].b {
                     // Off the corridor onto the chain: its "Start on" is
                     // where a chain driven on its own begins, not a corner.
-                    let text = format!("Continue onto {}", leg.highway);
+                    let text = format!("Continue onto {}", leg.spoken_highway());
                     cues.push(
                         NavigationCue::new(
                             &format!("local:join:{i}"),
@@ -208,7 +208,7 @@ impl Trip {
                     );
                 } else if i == 0 {
                     let raw = if leg.local_cue.is_empty() {
-                        format!("Start on {}.", leg.highway)
+                        format!("Start on {}.", leg.spoken_highway())
                     } else {
                         leg.local_cue.clone()
                     };
@@ -230,7 +230,7 @@ impl Trip {
                     );
                 } else if self.route.legs[i - 1].highway != leg.highway {
                     let raw = if leg.local_cue.is_empty() {
-                        format!("Turn onto {}.", leg.highway)
+                        format!("Turn onto {}.", leg.spoken_highway())
                     } else {
                         leg.local_cue.clone()
                     };
@@ -249,7 +249,9 @@ impl Trip {
                 continue;
             }
             let heading = leg_heading(self.world, &leg.highway, &self.route.cities[i], toward_key);
-            let shield = format!("{} {heading}", leg.highway).trim().to_string();
+            let shield = format!("{} {heading}", leg.spoken_highway())
+                .trim()
+                .to_string();
             let segment_miles = leg.miles;
             if i == 0 {
                 cues.push(NavigationCue::new(
@@ -266,14 +268,17 @@ impl Trip {
             let maneuver = i > 0 && self.route.legs[i - 1].highway != leg.highway;
             let long = segment_miles >= 40.0;
             if i > 0 && long && !maneuver {
+                // Past a town the route only passes, where the truck rejoins
+                // the open Interstate, so the city's own line goes first.
+                let at_mi = self.continue_cue_mi(i);
                 cues.push(NavigationCue::new(
                     &format!("continue:{i}"),
                     "continue",
-                    start + 0.1,
+                    at_mi,
                     &format!(
                         "Continue on {} for {} toward {toward}.",
-                        leg.highway,
-                        self.distance_text(segment_miles)
+                        leg.spoken_highway(),
+                        self.distance_text(start + segment_miles - at_mi)
                     ),
                     "",
                 ));
@@ -349,9 +354,9 @@ impl Trip {
                     format!(", {}", checkpoint.state)
                 };
                 let highway = if checkpoint.highway.is_empty() {
-                    &leg.highway
+                    leg.spoken_highway()
                 } else {
-                    &checkpoint.highway
+                    crate::data::route_words::spoken_road(&leg.a, &leg.b, &checkpoint.highway)
                 };
                 cues.push(NavigationCue::new(
                     &format!("checkpoint:{i}:{}:{place}", py_str_float(checkpoint.at_mi)),
@@ -520,6 +525,17 @@ impl Trip {
             .unwrap_or_default()
     }
 
+    /// The police words of the country the truck is in at a trip milepost:
+    /// a trooper in the US, the police in Canada.
+    pub fn police_words_at(&self, at: f64) -> crate::models::country_words::CountryWords {
+        crate::models::country_words::CountryWords::road(&self.country_at(at))
+    }
+
+    /// [`Trip::police_words_at`] where the truck is now.
+    pub fn police_words(&self) -> crate::models::country_words::CountryWords {
+        self.police_words_at(self.position_mi)
+    }
+
     /// The two-letter country of a state or province by name or code, as
     /// the crossing calls name them; empty when no city on the map is there.
     pub fn country_of_state(&self, state: &str) -> String {
@@ -570,9 +586,9 @@ impl Trip {
                 {
                     continue;
                 }
-                // A river's name comes with its water (`Trip::check_rivers`),
+                // Water's name comes with its sound (`Trip::check_rivers`),
                 // never thinned like scenery.
-                if landmark.category == "river" {
+                if landmark.is_water() {
                     continue;
                 }
                 let mut callout = RoadsideCallout::new(
@@ -688,6 +704,10 @@ impl Trip {
     /// name is inside the town's zone which ends just ahead. Probes the
     /// baked corridor limit only.
     pub fn village_explains_drop(&self, at_mi: f64) -> bool {
+        // A held passed town is a town that explains a limit (`town_pass`).
+        if self.names_held_town(at_mi) {
+            return true;
+        }
         let here = self.corridor_limit_at(at_mi);
         let mut mi = at_mi + LIMIT_SCAN_STRIDE_MI;
         let end = (at_mi + VILLAGE_PAIR_WINDOW_MI).min(self.total_miles());
@@ -1159,8 +1179,13 @@ impl Trip {
         );
     }
 
-    /// Announce when the lane count in the travel direction changes, once
-    /// per boundary. Divided-only changes stay quiet.
+    /// Announce when the road goes down to one lane your side or opens up
+    /// from one, once per boundary (owner approved, 2026-12-09). Every other
+    /// change of count is silent: the road readout still says the count on
+    /// request, and a truck whose own lane ends hears the driving state's
+    /// "The road narrows to ..." line, which names the lane it is in now.
+    /// So a drop to one lane under a truck that was not in the right lane is
+    /// left to that line too, and said once. Divided-only changes stay quiet.
     pub fn check_lane_changes(&mut self) {
         if self.lane_runs.is_none() {
             let runs = self.build_lane_runs();
@@ -1188,7 +1213,7 @@ impl Trip {
             self.announced_lane_changes.insert(key);
             let prev_side = runs[idx - 1].lanes;
             let new_side = runs[idx].lanes;
-            if new_side == prev_side {
+            if !Self::lane_change_is_spoken(prev_side, new_side, self.traffic_manager.player_lane) {
                 continue;
             }
             if behind <= 1.0 {

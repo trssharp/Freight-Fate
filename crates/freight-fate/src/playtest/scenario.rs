@@ -16,6 +16,7 @@ use ff_core::data::world::World;
 use ff_core::models::business_stage::BusinessStage;
 use ff_core::models::career::LEVEL_XP;
 use ff_core::models::career_ladder::MAX_CAREER_LEVEL;
+use ff_core::models::carrier_home_time::{CarrierHomeTime, HomeTimeEvent};
 use ff_core::models::credentials::credential_keys;
 use ff_core::models::profile::Profile;
 use ff_core::models::trucks::truck_model;
@@ -106,6 +107,7 @@ pub struct Scenario {
     pub carrier: Option<String>,
     /// The driver's home city; `Some("")` blanks it, as on a 1.9 save.
     pub home_city: Option<String>,
+    pub carrier_home_time: Option<CarrierHomeTime>,
     /// The city a 1.9 save records the first delivery loading in;
     /// `Some("")` clears the record.
     pub first_delivery_city: Option<String>,
@@ -173,6 +175,8 @@ pub struct Scenario {
     /// Off-duty minutes already rested in a row toward the cycle restart,
     /// set after `hos_cycle_min`.
     pub hos_restart_off_min: Option<f64>,
+    /// Safe-parking grace after receiver unloading ("inactive" or "active").
+    pub safe_parking_grace: Option<ff_core::sim::hos::SafeParkingGrace>,
     /// The co-driver's own logbook counters, the way the `hos_` ones stage
     /// the player's: put on the load in progress if it has a co-driver, and
     /// on the next co-driver paired otherwise.
@@ -184,6 +188,16 @@ pub struct Scenario {
     /// A load the next dispatch board adds as its last row: a city, or a
     /// facility by name ("SCI Cross Dock") for a load delivered there.
     pub board_load_to: Option<String>,
+    /// Force a planned two-load tour onto the next dispatch board built.
+    pub force_tour_offer: Option<bool>,
+    /// Stage the planned two-load tour state (`inactive`, `first_leg_active`,
+    /// `second_leg_waiting`, `second_leg_active`).
+    pub planned_tour: Option<ff_core::models::jobs::tour::PlannedTourState>,
+    /// Stage the personal destination request: `"none"`, a city name/key,
+    /// `"working_toward:<city>"`, or `"arrived:<city>"`.
+    pub destination_goal: Option<String>,
+    /// Stage the owner-operator personal road trip state.
+    pub personal_travel: Option<ff_core::sim::hos::PersonalTravelState>,
     /// The city the truck delivered from to get here: the lane memory reads
     /// as one delivery from there to the parked city, which is what shapes
     /// the next board (the straight return damped, lanes recent both ways).
@@ -216,6 +230,8 @@ pub struct Scenario {
     /// states staged onto each new drive.
     pub abs: Option<ff_core::sim::vehicle::AbsState>,
     pub drive_traction: Option<ff_core::sim::vehicle::DriveTractionState>,
+    /// Whether the stopped truck can climb its grade (`ClimbState`).
+    pub climb: Option<ff_core::sim::vehicle::ClimbState>,
     pub trailer_sway: Option<ff_core::sim::vehicle::TrailerSwayState>,
     pub mirror_glance: Option<ff_core::sim::mirror_glance::MirrorGlance>,
     pub predictive_cruise: Option<ff_core::sim::predictive_cruise::PredictiveCruiseState>,
@@ -458,6 +474,13 @@ impl Scenario {
                     "drive_traction must be grip or spinning, not {other}"
                 ))
             }
+        };
+        let climb = match text(args, "climb")?.as_deref() {
+            None => None,
+            Some(label) => Some(
+                ff_core::sim::vehicle::ClimbState::from_label(label)
+                    .ok_or_else(|| format!("climb must be able or cannot_climb, not {label}"))?,
+            ),
         };
         let trailer_sway = match text(args, "trailer_sway")?.as_deref() {
             None => None,
@@ -712,6 +735,12 @@ impl Scenario {
             border_authority,
             carrier,
             home_city: text_or_blank(args, "home_city")?,
+            carrier_home_time: text_or_blank(args, "carrier_home_time")?
+                .map(|key| {
+                    CarrierHomeTime::from_key(&key)
+                        .ok_or_else(|| format!("unknown carrier_home_time {key}"))
+                })
+                .transpose()?,
             first_delivery_city: text_or_blank(args, "first_delivery_city")?,
             copied_from_1_9: args
                 .get("copied_from_1_9")
@@ -774,6 +803,18 @@ impl Scenario {
             hos_since_break_min: number(args, "hos_since_break_min")?,
             hos_cycle_min: number(args, "hos_cycle_min")?,
             hos_restart_off_min: number(args, "hos_restart_off_min")?,
+            safe_parking_grace: match text(args, "safe_parking_grace")?.as_deref() {
+                None => None,
+                Some(word) => match word.to_lowercase().as_str() {
+                    "inactive" => Some(ff_core::sim::hos::SafeParkingGrace::Inactive),
+                    "active" => Some(ff_core::sim::hos::SafeParkingGrace::Active),
+                    other => {
+                        return Err(format!(
+                            "safe_parking_grace must be inactive or active, not {other}"
+                        ))
+                    }
+                },
+            },
             co_driver_hos: CoDriverHos {
                 driving_min: number(args, "co_driver_driving_min")?,
                 duty_min: number(args, "co_driver_duty_min")?,
@@ -787,6 +828,78 @@ impl Scenario {
             market_seed: integer(args, "market_seed")?,
             board_seed: integer(args, "board_seed")?,
             board_load_to: text(args, "board_load_to")?,
+            force_tour_offer: args.get("force_tour_offer").and_then(Value::as_bool),
+            planned_tour: match text(args, "planned_tour")?.as_deref() {
+                None => None,
+                Some(word) => match word.to_lowercase().as_str() {
+                    "inactive" => Some(ff_core::models::jobs::tour::PlannedTourState::Inactive),
+                    "first_leg_active" => {
+                        Some(ff_core::models::jobs::tour::PlannedTourState::FirstLegActive)
+                    }
+                    "second_leg_waiting" => {
+                        Some(ff_core::models::jobs::tour::PlannedTourState::SecondLegWaiting)
+                    }
+                    "second_leg_active" => {
+                        Some(ff_core::models::jobs::tour::PlannedTourState::SecondLegActive)
+                    }
+                    other => {
+                        return Err(format!(
+                            "planned_tour must be inactive, first_leg_active, \
+                             second_leg_waiting or second_leg_active, not {other}"
+                        ))
+                    }
+                },
+            },
+            destination_goal: match args.get("destination_goal") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let raw = s.trim();
+                    let lower = raw.to_ascii_lowercase();
+                    if raw.is_empty() || lower == "none" {
+                        Some("none".to_string())
+                    } else if let Some(rest) = lower
+                        .strip_prefix("working_toward:")
+                        .map(|_| &raw["working_toward:".len()..])
+                    {
+                        if rest.trim().is_empty() {
+                            return Err("destination_goal working_toward requires a city".to_string());
+                        }
+                        Some(format!("working_toward:{}", rest.trim()))
+                    } else if let Some(rest) = lower
+                        .strip_prefix("arrived:")
+                        .map(|_| &raw["arrived:".len()..])
+                    {
+                        if rest.trim().is_empty() {
+                            return Err("destination_goal arrived requires a city".to_string());
+                        }
+                        Some(format!("arrived:{}", rest.trim()))
+                    } else {
+                        Some(raw.to_string())
+                    }
+                }
+                Some(_) => return Err("destination_goal must be text".to_string()),
+            },
+            personal_travel: match text(args, "personal_travel")?.as_deref() {
+                None => None,
+                Some(word) => match word.to_ascii_lowercase().as_str() {
+                    "inactive" => Some(ff_core::sim::hos::PersonalTravelState::Inactive),
+                    "road_trip_active" => {
+                        Some(ff_core::sim::hos::PersonalTravelState::RoadTripActive)
+                    }
+                    "road_trip_on_hours" => {
+                        Some(ff_core::sim::hos::PersonalTravelState::RoadTripOnHours)
+                    }
+                    "rest_required_before_dispatch" => {
+                        Some(ff_core::sim::hos::PersonalTravelState::RestRequiredBeforeDispatch)
+                    }
+                    other => {
+                        return Err(format!(
+                            "personal_travel must be inactive, road_trip_active, road_trip_on_hours \
+                             or rest_required_before_dispatch, not {other}"
+                        ))
+                    }
+                },
+            },
             came_from: text(args, "came_from")?,
             settings,
             window_down,
@@ -803,6 +916,7 @@ impl Scenario {
             weather,
             abs,
             drive_traction,
+            climb,
             trailer_sway,
             mirror_glance,
             predictive_cruise,
@@ -902,6 +1016,13 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
     }
     {
         let p = ctx.profile.as_mut().expect("ensured above");
+        if scenario.city.is_some()
+            || scenario.home_city.is_some()
+            || scenario.business.is_some()
+            || scenario.carrier_home_time.is_some()
+        {
+            p.apply_carrier_home_time(world, HomeTimeEvent::ReturnToWork);
+        }
         if let Some(level) = scenario.level {
             let level = level.clamp(1, MAX_CAREER_LEVEL) as usize;
             p.career.xp = LEVEL_XP[level - 1];
@@ -963,20 +1084,6 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
                 format!("Tractors owned: {}.", trucks.join(", "))
             });
         }
-        if let Some(key) = &scenario.carrier {
-            // A start option's key takes the name that start gives.
-            let name = ff_core::models::carriers::carrier(key)
-                .map(|c| c.name.clone())
-                .or_else(|| {
-                    ff_core::models::start_options::all_start_options()
-                        .into_iter()
-                        .find(|option| option.key == *key)
-                        .map(|option| option.carrier_name.to_string())
-                })
-                .unwrap_or_default();
-            p.change_carrier(key, &name);
-            notes.push(format!("Carrier {name}."));
-        }
         for (city, field) in [
             (&scenario.home_city, "home city"),
             (&scenario.first_delivery_city, "first delivery city"),
@@ -1007,6 +1114,19 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
                     .insert("home_city".to_string(), Value::from(key));
             }
         }
+        if let Some(key) = &scenario.carrier {
+            let name = ff_core::models::carriers::carrier(key)
+                .map(|c| c.name.clone())
+                .or_else(|| {
+                    ff_core::models::start_options::all_start_options()
+                        .into_iter()
+                        .find(|option| option.key == *key)
+                        .map(|option| option.carrier_name.to_string())
+                })
+                .unwrap_or_default();
+            p.change_carrier(key, &name);
+            notes.push(format!("Carrier {name}."));
+        }
         if scenario.copied_from_1_9 {
             p.carryover = ff_core::models::carryover::Carryover::Native;
             p.carry_over_from_1_9();
@@ -1019,6 +1139,22 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
         if let Some(state) = scenario.carryover {
             p.carryover = state;
             notes.push(format!("Carry-over {}.", state.key()));
+        }
+        if let Some(state) = scenario.carrier_home_time {
+            let event = match state {
+                CarrierHomeTime::Working => None,
+                CarrierHomeTime::AtHomeTruckAtTerminal => {
+                    Some(HomeTimeEvent::ParkAtTerminalAndGoHome)
+                }
+                CarrierHomeTime::AtHomeTruckAtHome => Some(HomeTimeEvent::ParkAtHomeAndGoHome),
+            };
+            if event.is_some_and(|event| !p.apply_carrier_home_time(world, event)) {
+                return Err(format!(
+                    "cannot stage carrier_home_time {} with this carrier, home and truck city",
+                    state.key()
+                ));
+            }
+            notes.push(format!("Carrier home time {}.", state.key()));
         }
         if let Some(endorsements) = &scenario.endorsements {
             p.career.purchased_endorsements = endorsements.clone();
@@ -1187,6 +1323,10 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
         if let Some(minutes) = scenario.hos_restart_off_min {
             p.hos.restart_off_min = minutes;
             notes.push(format!("HOS restart: {minutes:.0} minutes off in a row."));
+        }
+        if let Some(grace) = scenario.safe_parking_grace {
+            p.hos.safe_parking_grace = grace;
+            notes.push(format!("Safe-parking grace {}.", grace.key()));
         }
         if let Some(city) = &scenario.came_from {
             let from = resolve_city_forgiving(world, city);
@@ -1357,6 +1497,10 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
             traction.label()
         ));
     }
+    if let Some(climb) = scenario.climb {
+        ctx.playtest_climb = Some(climb);
+        notes.push(format!("Drives start with climb {}.", climb.label()));
+    }
     if let Some(sway) = scenario.trailer_sway {
         ctx.playtest_trailer_sway = Some(sway);
         notes.push(format!("Drives start with trailer sway {}.", sway.label()));
@@ -1408,6 +1552,171 @@ pub fn apply(ctx: &mut GameContext, scenario: &Scenario) -> Result<Vec<String>, 
         }
         ctx.playtest_board_load_to = Some(to.clone());
         notes.push(format!("Dispatch boards add a load to {to}."));
+    }
+    if let Some(force) = scenario.force_tour_offer {
+        ctx.playtest_force_tour_offer = force;
+        if force {
+            if let Some(p) = ctx.profile.as_mut() {
+                p.dispatch_board_cache = None;
+            }
+            notes.push("Next dispatch board forces a planned two-load tour.".to_string());
+        } else {
+            notes.push("Dispatch board forced tour off.".to_string());
+        }
+    }
+    if let Some(state) = scenario.planned_tour {
+        use ff_core::models::jobs::tour::PlannedTourState;
+        use ff_core::models::jobs::{job_from_payload, job_payload, JobBoard, OfferOptions};
+        let mut msg = format!("Planned tour state {}.", state.as_str());
+        if let Some(p) = ctx.profile.as_mut() {
+            match state {
+                PlannedTourState::Inactive => {
+                    crate::states::city::held_load::clear_tour_continuation(p);
+                    if let Some(trip) = p.active_trip.as_mut().and_then(Value::as_object_mut) {
+                        if let Some(job_obj) = trip.get_mut("job").and_then(Value::as_object_mut) {
+                            job_obj.remove("tour_next_leg");
+                            job_obj.remove("tour_next");
+                            job_obj.remove("tour_leg_number");
+                        }
+                    }
+                }
+                PlannedTourState::SecondLegWaiting => {
+                    let here = world.resolve_city_key(&p.current_city);
+                    let endorsements: Vec<&str> = p.career.endorsements().into_iter().collect();
+                    let next_job = JobBoard::seeded(world, 7)
+                        .offers(
+                            &here,
+                            &endorsements,
+                            OfferOptions {
+                                count: 5,
+                                level: p.career.level(),
+                                market: Some(&p.market),
+                                carrier_key: Some(&p.carrier_key),
+                                direct_freight: p.business_status
+                                    == ff_core::models::business::INDEPENDENT_AUTHORITY,
+                                lane_authority: Some(p.lane_authority()),
+                                ..OfferOptions::default()
+                            },
+                        )
+                        .into_iter()
+                        .next();
+                    if let Some(mut leg2) = next_job {
+                        ff_core::models::jobs::normalize_job_cities(&mut leg2, world);
+                        p.dispatch_board_cache = None;
+                        crate::states::city::held_load::stage_tour_continuation(p, world, &leg2);
+                        msg = format!(
+                            "Planned tour second_leg_waiting: leg 2 to {} waiting on board.",
+                            leg2.spoken_destination()
+                        );
+                    }
+                }
+                PlannedTourState::FirstLegActive | PlannedTourState::SecondLegActive => {
+                    crate::states::city::held_load::clear_tour_continuation(p);
+                    let level = p.career.level();
+                    let market = p.market.clone();
+                    let carrier_key = p.carrier_key.clone();
+                    let lane_authority = p.lane_authority();
+                    let endorsements: Vec<String> = p
+                        .career
+                        .endorsements()
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect();
+                    let endorsement_refs: Vec<&str> =
+                        endorsements.iter().map(String::as_str).collect();
+                    if let Some(trip) = p.active_trip.as_mut().and_then(Value::as_object_mut) {
+                        let maybe_job = trip
+                            .get("job")
+                            .and_then(Value::as_object)
+                            .and_then(job_from_payload);
+                        if let Some(mut job) = maybe_job {
+                            ff_core::models::jobs::normalize_job_cities(&mut job, world);
+                            state.write_job(&mut job);
+                            if state == PlannedTourState::FirstLegActive
+                                && job.tour_next_leg.is_none()
+                            {
+                                let dest = world.resolve_city_key(&job.destination);
+                                let leg2 = JobBoard::seeded(world, 7)
+                                    .offers(
+                                        &dest,
+                                        &endorsement_refs,
+                                        OfferOptions {
+                                            count: 3,
+                                            level,
+                                            market: Some(&market),
+                                            carrier_key: Some(&carrier_key),
+                                            lane_authority: Some(lane_authority),
+                                            ..OfferOptions::default()
+                                        },
+                                    )
+                                    .into_iter()
+                                    .next()
+                                    .map(|mut next| {
+                                        ff_core::models::jobs::normalize_job_cities(
+                                            &mut next, world,
+                                        );
+                                        next
+                                    });
+                                job.tour_next_leg = leg2.map(Box::new);
+                            }
+                            trip.insert("job".into(), Value::Object(job_payload(&job)));
+                        }
+                    }
+                }
+            }
+        }
+        notes.push(msg);
+    }
+    if let Some(goal_raw) = &scenario.destination_goal {
+        use ff_core::models::destination_goal::{DestinationGoalEvent, DestinationGoalState};
+        let lower = goal_raw.to_ascii_lowercase();
+        let next_goal = if lower == "none" {
+            DestinationGoalState::None
+        } else if let Some(raw_city) = lower
+            .strip_prefix("working_toward:")
+            .map(|_| goal_raw["working_toward:".len()..].trim())
+        {
+            let resolved = resolve_city_forgiving(world, raw_city);
+            if !world.cities.contains_key(&resolved) {
+                return Err(format!("no city called {raw_city}"));
+            }
+            DestinationGoalState::WorkingToward { city: resolved }
+        } else if let Some(raw_city) = lower
+            .strip_prefix("arrived:")
+            .map(|_| goal_raw["arrived:".len()..].trim())
+        {
+            let resolved = resolve_city_forgiving(world, raw_city);
+            if !world.cities.contains_key(&resolved) {
+                return Err(format!("no city called {raw_city}"));
+            }
+            DestinationGoalState::Arrived { city: resolved }
+        } else {
+            let resolved = resolve_city_forgiving(world, goal_raw);
+            if !world.cities.contains_key(&resolved) {
+                return Err(format!("no city called {goal_raw}"));
+            }
+            let here = ctx
+                .profile
+                .as_ref()
+                .map(|p| world.resolve_city_key(&p.current_city))
+                .unwrap_or_default();
+            DestinationGoalState::None.next(DestinationGoalEvent::SetGoal {
+                city: resolved,
+                current_city: here,
+            })
+        };
+        let status = next_goal.status_value();
+        if let Some(p) = ctx.profile.as_mut() {
+            p.hos.destination_goal = next_goal;
+            p.dispatch_board_cache = None;
+        }
+        notes.push(format!("Destination request staged: {status}."));
+    }
+    if let Some(state) = scenario.personal_travel {
+        if let Some(p) = ctx.profile.as_mut() {
+            p.hos.personal_travel = state;
+        }
+        notes.push(format!("Personal travel state: {}.", state.key()));
     }
     if let Some(on) = scenario.tilt_steering {
         ctx.settings.touch_tilt_steering = on;
@@ -1614,6 +1923,51 @@ mod tests {
         assert_eq!(
             scenario.settings.get("real_traffic"),
             Some(&Value::Bool(true))
+        );
+        assert!(bad(r#"{"safe_parking_grace": "unknown"}"#).contains("safe_parking_grace"));
+        let grace_args: Map<String, Value> =
+            serde_json::from_str(r#"{"safe_parking_grace": "active"}"#).unwrap();
+        let grace = Scenario::from_json(&grace_args).unwrap();
+        assert_eq!(
+            grace.safe_parking_grace,
+            Some(ff_core::sim::hos::SafeParkingGrace::Active)
+        );
+        assert!(bad(r#"{"planned_tour": "bogus"}"#).contains("planned_tour"));
+        let tour_args: Map<String, Value> = serde_json::from_str(
+            r#"{"force_tour_offer": true, "planned_tour": "second_leg_waiting"}"#,
+        )
+        .unwrap();
+        let tour = Scenario::from_json(&tour_args).unwrap();
+        assert_eq!(tour.force_tour_offer, Some(true));
+        assert_eq!(
+            tour.planned_tour,
+            Some(ff_core::models::jobs::tour::PlannedTourState::SecondLegWaiting)
+        );
+
+        assert!(bad(r#"{"personal_travel": "bogus"}"#).contains("personal_travel"));
+        assert!(bad(r#"{"destination_goal": "working_toward:   "}"#).contains("destination_goal"));
+        assert!(bad(r#"{"destination_goal": "arrived:"}"#).contains("destination_goal"));
+        let travel_args: Map<String, Value> = serde_json::from_str(
+            r#"{"city": "Denver", "destination_goal": "working_toward:Phoenix", "personal_travel": "rest_required_before_dispatch"}"#,
+        )
+        .unwrap();
+        let travel = Scenario::from_json(&travel_args).unwrap();
+        assert_eq!(
+            travel.destination_goal.as_deref(),
+            Some("working_toward:Phoenix")
+        );
+        assert_eq!(
+            travel.personal_travel,
+            Some(ff_core::sim::hos::PersonalTravelState::RestRequiredBeforeDispatch)
+        );
+        let clear_args: Map<String, Value> =
+            serde_json::from_str(r#"{"destination_goal": "none", "personal_travel": "inactive"}"#)
+                .unwrap();
+        let clear = Scenario::from_json(&clear_args).unwrap();
+        assert_eq!(clear.destination_goal.as_deref(), Some("none"));
+        assert_eq!(
+            clear.personal_travel,
+            Some(ff_core::sim::hos::PersonalTravelState::Inactive)
         );
         assert!(Scenario::from_json(&Map::new()).unwrap().is_empty());
     }

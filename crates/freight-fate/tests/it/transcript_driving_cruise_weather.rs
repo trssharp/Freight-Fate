@@ -464,7 +464,13 @@ fn test_speed_keeper_is_under_the_turn_speed_before_the_corner() {
         "the keeper never reached the corner speed"
     );
     let first_under = under.iter().cloned().fold(f64::INFINITY, f64::min);
-    assert!(cue.at_mi - first_under >= 0.01);
+    // At least the settling tail: the approach profile meets the number
+    // KEEPER_SETTLE_REAL_S before the corner and holds it from there.
+    let under_s = (cue.at_mi - first_under) * 3600.0 / advise;
+    assert!(
+        under_s >= KEEPER_SETTLE_REAL_S - 0.25,
+        "under the corner's number only {under_s:.1} s before it"
+    );
     assert!(harness.read_drive(|d| d.truck().speed_mph()) <= advise);
     // And the corner is made without the loop-back, with the session intact.
     frame(&mut harness, DT);
@@ -846,8 +852,10 @@ fn test_speed_keeper_ignores_a_slower_vehicle_miles_up_the_road() {
         assert!(speed > 37.0, "{speed}");
     }
 
-    // Right behind it, the queue rule still applies all the way to a stop.
-    let stop_at_mi = harness.read_drive(|d| d.trip.position_mi) + 0.02;
+    // Right behind it, the queue rule still applies all the way to a stop,
+    // short of the vehicle. A fifth of a mile is inside the keeper's comfort
+    // snub; closer stops are pinned in `states_driving_stopped_lead`.
+    let stop_at_mi = harness.read_drive(|d| d.trip.position_mi) + 0.2;
     for _ in 0..(60 * 60) {
         harness.with_drive(move |d, _| {
             d.trip.set_npc_vehicles(vec![NPCVehicle::new(
@@ -862,6 +870,7 @@ fn test_speed_keeper_ignores_a_slower_vehicle_miles_up_the_road() {
     }
     let speed = harness.read_drive(|d| d.truck().speed_mph());
     assert!(speed < 1.0, "{speed}");
+    assert!(harness.read_drive(|d| d.trip.position_mi) < stop_at_mi);
 }
 
 #[test]
@@ -1093,6 +1102,41 @@ fn test_braking_downshift_skips_opening_clunk_and_engages_softly() {
     assert!(
         vols.iter().all(|v| (*v - expected).abs() < 1e-6),
         "expected braking downshift volume {expected}, got {vols:?}"
+    );
+}
+
+#[test]
+fn stopped_launch_gear_selection_keeps_idle_steady() {
+    let mut harness = bench_drive("Stop in gear", 200.0, 0.0);
+    let log = harness.app.record_audio();
+    harness.with_drive(|d, _| {
+        let truck = d.truck_mut();
+        truck.start_engine();
+        truck.transmission.gear = 6;
+        // Press while rolling. A fresh brake press at rest requests reverse.
+        truck.velocity_mps = 1.2;
+        truck.transmission.gear_hold_timer = 0.0;
+        truck.brake = 0.6;
+    });
+    hold(&mut harness, &[Key::Down]);
+    for _ in 0..90 {
+        frame(&mut harness, DT);
+    }
+    assert!(harness.read_drive(|d| {
+        d.truck().speed_mph() < 0.1 && (1..=3).contains(&d.truck().transmission.gear)
+    }));
+    let calls = log.borrow();
+    assert!(!calls.engine_duck.is_empty());
+    assert!(calls.engine_duck.iter().all(|&gain| gain == 1.0));
+    let cues: Vec<_> = calls
+        .played
+        .iter()
+        .filter(|(key, _, _)| key == "vehicle/gear_shift" || key.starts_with("vehicle/shift_auto"))
+        .map(|(_, volume, _)| *volume)
+        .collect();
+    assert_eq!(
+        cues,
+        [freight_fate::states::driving_updates::AUTO_BRAKE_DOWNSHIFT_VOLUME]
     );
 }
 

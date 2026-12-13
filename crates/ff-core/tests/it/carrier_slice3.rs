@@ -78,8 +78,10 @@ fn test_every_lower_48_city_is_hired_into() {
     // (Mountain and Northwest roads); 658 with Denton, Galveston, Freeport,
     // Point Comfort, Port Fourchon and Venice; 660 with Pascagoula,
     // Mississippi and Beaufort, South Carolina; 663 with Morehead City,
-    // Pinehurst and Reedville; 664 with Sikeston, Missouri (South Central).
-    assert_eq!(cities.len(), 664, "the lower-48 map city count moved");
+    // Pinehurst and Reedville; 664 with Sikeston, Missouri (South Central);
+    // 667 with Massena, Ogdensburg and Madawaska (border crossings); 668
+    // with International Falls, Minnesota (northern Ontario roads).
+    assert_eq!(cities.len(), 668, "the lower-48 map city count moved");
     let mut by_any = 0;
     let mut by_regional = 0;
     let mut missing_regional = Vec::new();
@@ -98,9 +100,9 @@ fn test_every_lower_48_city_is_hired_into() {
             missing_regional.push(city.clone());
         }
     }
-    assert_eq!(by_any, 664);
+    assert_eq!(by_any, 668);
     assert_eq!(
-        by_regional, 664,
+        by_regional, 668,
         "no regional hires in {missing_regional:?}"
     );
 }
@@ -314,6 +316,41 @@ fn test_tier_distance_bands() {
         assert!(!c.run_band_allows(c.run_band.max_mi + 1.0), "{}", c.key);
         assert_eq!(c.effective_distance_cap(10_000.0), c.run_band.max_mi);
     }
+}
+
+#[test]
+fn rookie_carrier_boards_respect_minimum_and_local_bias_is_not_training() {
+    use ff_core::models::jobs::{JobBoard, OfferOptions};
+    let world = world();
+    let endorsements: &[&str] = &[];
+    for carrier_key in ["northstar", "great_lakes_training", "des_plaines_cartage"] {
+        let carrier = carrier_catalog().get(carrier_key).unwrap();
+        for seed in 0..3 {
+            let offers = JobBoard::seeded(world, seed).offers(
+                &carrier.terminal_city_keys[0],
+                endorsements,
+                OfferOptions {
+                    level: 1,
+                    carrier_key: Some(carrier_key),
+                    ..OfferOptions::default()
+                },
+            );
+            assert!(!offers.is_empty(), "{carrier_key}");
+            assert!(
+                offers
+                    .iter()
+                    .all(|job| job.distance_mi >= carrier.run_band.min_mi),
+                "{carrier_key}"
+            );
+        }
+    }
+    let local = &carrier_catalog()["des_plaines_cartage"];
+    assert!(local.dispatch.local_short_haul_bias > 0.0);
+    assert_eq!(local.dispatch.short_haul_bias, 0.0);
+    assert_eq!(
+        local.dispatch.summary(),
+        "more local short-haul loads, more appointment slack"
+    );
 }
 
 /// Terminal cities are real map cities, and carrier-owned terminals need no

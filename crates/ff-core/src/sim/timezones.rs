@@ -37,6 +37,13 @@ pub const ATLANTIC: TimeZone = TimeZone {
     name: "Atlantic Time",
     offset_h: 1.0,
 };
+/// The island of Newfoundland and Labrador's southeast coast: half an hour
+/// ahead of Atlantic.
+pub const NEWFOUNDLAND: TimeZone = TimeZone {
+    key: "newfoundland",
+    name: "Newfoundland Time",
+    offset_h: 1.5,
+};
 pub const EASTERN: TimeZone = TimeZone {
     key: "eastern",
     name: "Eastern Time",
@@ -57,6 +64,14 @@ pub const PACIFIC: TimeZone = TimeZone {
     name: "Pacific Time",
     offset_h: -3.0,
 };
+/// British Columbia's Pacific Time: UTC-7 all year since March 8, 2026,
+/// which is the game's Mountain offset under the province's own name. US
+/// Pacific stays [`PACIFIC`].
+pub const BC_PACIFIC: TimeZone = TimeZone {
+    key: "pacific_bc",
+    name: "Pacific Time",
+    offset_h: -2.0,
+};
 pub const ALASKA: TimeZone = TimeZone {
     key: "alaska",
     name: "Alaska Time",
@@ -69,9 +84,17 @@ pub const HAWAII: TimeZone = TimeZone {
 };
 
 /// Every zone, in the order the Python `ZONES` dict listed them, then the
-/// Canadian zone the Python game never reached.
-pub const ZONES: [TimeZone; 7] = [
-    EASTERN, CENTRAL, MOUNTAIN, PACIFIC, ALASKA, HAWAII, ATLANTIC,
+/// Canadian zones the Python game never reached.
+pub const ZONES: [TimeZone; 9] = [
+    EASTERN,
+    CENTRAL,
+    MOUNTAIN,
+    PACIFIC,
+    ALASKA,
+    HAWAII,
+    ATLANTIC,
+    NEWFOUNDLAND,
+    BC_PACIFIC,
 ];
 
 /// `ZONES[key]`.
@@ -243,11 +266,23 @@ fn nevada(_lat: f64, lon: f64) -> TimeZone {
     }
 }
 
-/// British Columbia is Pacific except two corners on Mountain Standard Time:
-/// the East Kootenay (Golden, Cranbrook, Creston; the line crosses Highway 1
-/// at the east side of Glacier National Park and Highway 3 at Kootenay Pass)
-/// and the Peace and Northern Rockies country (Chetwynd, Dawson Creek, Fort
-/// St. John, Fort Nelson), which keep Mountain Standard Time all year.
+/// British Columbia keeps UTC-7 all year. The province moved to permanent
+/// daylight time: clocks sprang forward on March 8, 2026, and were not set
+/// back on November 1 (gov.bc.ca, "B.C.'s new time zone (Pacific time)",
+/// and news release 2026AG0013-000209, read 2026-12-11). The game keeps
+/// fixed standard time, the winter clock, and in winter every part of the
+/// province is now UTC-7, the game's Mountain offset. Only the name
+/// differs (director ruling, 2026-12-11):
+///
+/// - Mountain Time in the two corners that call it that. The East Kootenay
+///   (Golden, Cranbrook, Creston; the line crosses Highway 1 at the east
+///   side of Glacier National Park and Highway 3 at Kootenay Pass) keeps
+///   Alberta's clock. The Peace country and the Northern Rockies (Chetwynd,
+///   Dawson Creek, Fort St. John, Fort Nelson, and the Northern Rockies
+///   Regional Municipality) keep Mountain Standard Time all year. The
+///   municipality's western edge on the Alaska Highway is assumed at
+///   127.5 west, past Liard River and short of Lower Post.
+/// - Pacific Time everywhere else, at the same offset ([`BC_PACIFIC`]).
 fn british_columbia(lat: f64, lon: f64) -> TimeZone {
     if lat < 52.5 && lon >= -117.2 {
         return MOUNTAIN;
@@ -255,7 +290,10 @@ fn british_columbia(lat: f64, lon: f64) -> TimeZone {
     if lat >= 55.5 && lon >= -123.5 {
         return MOUNTAIN;
     }
-    PACIFIC
+    if lat >= 57.5 && lon >= -127.5 {
+        return MOUNTAIN;
+    }
+    BC_PACIFIC
 }
 
 /// Ontario is Eastern except the northwest, where Kenora, Dryden and Ignace
@@ -270,9 +308,24 @@ fn ontario(_lat: f64, lon: f64) -> TimeZone {
     }
 }
 
+/// Newfoundland and Labrador. The island keeps Newfoundland Time, and so
+/// does Labrador's southeast coast from L'Anse-au-Clair to Black Tickle.
+/// The rest of Labrador keeps Atlantic time (Labrador City, Churchill
+/// Falls, Happy Valley-Goose Bay, Cartwright). The Strait of Belle Isle
+/// runs near 51.7 north; Black Tickle is at 53.46 north, and the coast
+/// north of it from Cartwright (57.0 west) keeps Atlantic time.
+fn newfoundland_and_labrador(lat: f64, lon: f64) -> TimeZone {
+    if lat < 51.7 || (lat < 53.55 && lon > -57.3) {
+        NEWFOUNDLAND
+    } else {
+        ATLANTIC
+    }
+}
+
 fn split_state_zone(state: &str) -> Option<fn(f64, f64) -> TimeZone> {
     Some(match state {
         "British Columbia" | "BC" => british_columbia,
+        "Newfoundland and Labrador" | "NL" => newfoundland_and_labrador,
         "Ontario" | "ON" => ontario,
         "Florida" => florida,
         "Indiana" => indiana,
@@ -338,6 +391,33 @@ pub fn city_zone(city: &dyn HasLocation) -> TimeZone {
 /// and `clock_text` wraps for speech on its own.
 pub fn to_local(game_hours: f64, zone: TimeZone) -> f64 {
     game_hours + zone.offset_h
+}
+
+/// The line spoken where the truck's clock changes, given the new local
+/// hour. It names the new zone ("Crossing into Alaska Time. It is now 5:04
+/// AM."), except where both sides share a name and only the hour moves, as
+/// at Blaine between Washington's and British Columbia's Pacific Time: there
+/// it names the change (director ruling, 2026-12-11).
+pub fn clock_change_line(from: TimeZone, to: TimeZone, local_hour: f64) -> String {
+    let clock_text = clock_text(local_hour);
+    if from.name != to.name {
+        let name = to.name;
+        return format!("Crossing into {name}. It is now {clock_text}.");
+    }
+    let shift = to.offset_h - from.offset_h;
+    let hours = shift.abs();
+    let amount = if hours == 1.0 {
+        "one hour".to_string()
+    } else if hours.fract() == 0.0 {
+        format!("{hours:.0} hours")
+    } else {
+        format!("{hours} hours")
+    };
+    if shift > 0.0 {
+        format!("The clock moves ahead {amount}. It is now {clock_text}.")
+    } else {
+        format!("The clock moves back {amount}. It is now {clock_text}.")
+    }
 }
 
 /// Spoken local wall clock, optionally naming the zone: '2:15 PM Central Time'.
@@ -439,10 +519,41 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_line_names_the_change_where_the_name_stays() {
+        assert_eq!(
+            clock_change_line(PACIFIC, BC_PACIFIC, 7.0 + 5.0 / 60.0),
+            "The clock moves ahead one hour. It is now 7:05 AM."
+        );
+        assert_eq!(
+            clock_change_line(BC_PACIFIC, PACIFIC, 6.0 + 4.0 / 60.0),
+            "The clock moves back one hour. It is now 6:04 AM."
+        );
+        assert_eq!(
+            clock_change_line(MOUNTAIN, ALASKA, 5.0 + 4.0 / 60.0),
+            "Crossing into Alaska Time. It is now 5:04 AM."
+        );
+        let far = TimeZone {
+            key: "test",
+            name: "Pacific Time",
+            offset_h: -1.0,
+        };
+        assert_eq!(
+            clock_change_line(PACIFIC, far, 9.0),
+            "The clock moves ahead 2 hours. It is now 9 AM."
+        );
+    }
+
+    #[test]
     fn canadian_towns_keep_their_own_clocks() {
         let cases = [
-            ("Surrey", 49.18, -122.73, "British Columbia", PACIFIC),
-            ("Prince George", 53.87, -122.74, "British Columbia", PACIFIC),
+            ("Surrey", 49.18, -122.73, "British Columbia", BC_PACIFIC),
+            (
+                "Prince George",
+                53.87,
+                -122.74,
+                "British Columbia",
+                BC_PACIFIC,
+            ),
             ("Dawson Creek", 55.76, -120.23, "British Columbia", MOUNTAIN),
             (
                 "Fort St. John",
@@ -452,7 +563,7 @@ mod tests {
                 MOUNTAIN,
             ),
             ("Fort Nelson", 58.80, -122.70, "British Columbia", MOUNTAIN),
-            ("Lower Post", 59.93, -128.50, "British Columbia", PACIFIC),
+            ("Lower Post", 59.93, -128.50, "British Columbia", BC_PACIFIC),
             ("Watson Lake", 60.06, -128.71, "Yukon", MOUNTAIN),
             ("Whitehorse", 60.72, -135.05, "Yukon", MOUNTAIN),
             ("Calgary", 51.05, -114.07, "Alberta", MOUNTAIN),
@@ -467,12 +578,18 @@ mod tests {
     #[test]
     fn test_western_canada_zones() {
         for (place, lat, lon, state, expected) in [
-            ("Vancouver", 49.28, -123.12, "British Columbia", PACIFIC),
-            ("Revelstoke", 51.0, -118.2, "British Columbia", PACIFIC),
+            ("Vancouver", 49.28, -123.12, "British Columbia", BC_PACIFIC),
+            ("Revelstoke", 51.0, -118.2, "British Columbia", BC_PACIFIC),
             ("Golden", 51.3, -116.96, "British Columbia", MOUNTAIN),
             ("Cranbrook", 49.51, -115.77, "British Columbia", MOUNTAIN),
-            ("Castlegar", 49.32, -117.66, "British Columbia", PACIFIC),
-            ("Prince George", 53.92, -122.75, "British Columbia", PACIFIC),
+            ("Castlegar", 49.32, -117.66, "British Columbia", BC_PACIFIC),
+            (
+                "Prince George",
+                53.92,
+                -122.75,
+                "British Columbia",
+                BC_PACIFIC,
+            ),
             ("Dawson Creek", 55.76, -120.24, "British Columbia", MOUNTAIN),
             ("Windsor", 42.31, -83.04, "Ontario", EASTERN),
             ("Thunder Bay", 48.38, -89.25, "Ontario", EASTERN),
@@ -503,8 +620,24 @@ mod tests {
                 MOUNTAIN,
             ),
             ("Yellowknife", 62.45, -114.37, "NT", MOUNTAIN),
-            ("Prince Rupert", 54.32, -130.32, "British Columbia", PACIFIC),
-            ("Dease Lake", 58.44, -129.99, "British Columbia", PACIFIC),
+            (
+                "Prince Rupert",
+                54.32,
+                -130.32,
+                "British Columbia",
+                BC_PACIFIC,
+            ),
+            ("Dease Lake", 58.44, -129.99, "British Columbia", BC_PACIFIC),
+            ("Havre-Saint-Pierre", 50.24, -63.60, "Quebec", EASTERN),
+            ("Fermont", 52.79, -67.09, "Quebec", EASTERN),
+            (
+                "Labrador City",
+                52.94,
+                -66.91,
+                "Newfoundland and Labrador",
+                ATLANTIC,
+            ),
+            ("Happy Valley-Goose Bay", 53.30, -60.33, "NL", ATLANTIC),
         ] {
             assert_eq!(zone_for(lat, lon, state), expected, "{place}");
         }
@@ -516,6 +649,35 @@ mod tests {
         assert_eq!(zone_for(40.0, -95.0, ""), CENTRAL);
         assert_eq!(zone_for(40.0, -108.0, ""), MOUNTAIN);
         assert_eq!(zone_for(40.0, -120.0, ""), PACIFIC);
+    }
+
+    #[test]
+    fn newfoundland_and_labrador_splits_by_position() {
+        // St. John's, Port aux Basques, Corner Brook, L'Anse-au-Clair and
+        // Black Tickle keep Newfoundland Time.
+        for (lat, lon) in [
+            (47.56, -52.71),
+            (47.58, -59.14),
+            (48.95, -57.95),
+            (51.43, -57.06),
+            (53.46, -55.77),
+        ] {
+            assert_eq!(zone_for(lat, lon, "NL"), NEWFOUNDLAND, "{lat},{lon}");
+        }
+        // Labrador City, Churchill Falls, Happy Valley-Goose Bay and
+        // Cartwright keep Atlantic time.
+        for (lat, lon) in [
+            (52.94, -66.91),
+            (53.53, -64.0),
+            (53.30, -60.42),
+            (53.71, -57.02),
+        ] {
+            assert_eq!(zone_for(lat, lon, "NL"), ATLANTIC, "{lat},{lon}");
+        }
+        assert_eq!(zone_by_key("newfoundland"), Some(NEWFOUNDLAND));
+        // 9 AM Eastern is 10:30 AM in St. John's.
+        assert_eq!(to_local(9.0, NEWFOUNDLAND), 10.5);
+        assert!(local_clock_text(9.0, NEWFOUNDLAND, true).contains("10:30"));
     }
 
     #[test]

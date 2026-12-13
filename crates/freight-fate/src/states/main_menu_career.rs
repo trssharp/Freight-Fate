@@ -59,13 +59,7 @@ impl CareerStartState {
         let home_city = ctx.world.resolve_city_key(home_city);
         let options = start_options_for_home_city(ctx.world, &home_city);
         Self {
-            menu: MenuCore::new("Career start").with_intro_help(
-                "Only carriers that hire in your home city are listed. Each one says where your \
-                 truck starts: that carrier's nearest terminal. Company starts use assigned \
-                 carrier equipment. The carrier pays fuel, repairs, insurance, and trailer \
-                 support. The owner-operator start is higher risk: you own a brand-new truck and \
-                 pay business costs from day one. Enter selects, Escape goes back.",
-            ),
+            menu: MenuCore::new("Career start").with_intro_help("Enter selects, Escape goes back."),
             driver_name: driver_name.to_string(),
             home_city,
             options,
@@ -271,7 +265,7 @@ pub const ALASKA_PICKER_REGION: &str = "alaska";
 /// The region a home city is listed under in the picker: Alaska and each
 /// Canadian province group have rows of their own, worked out from the
 /// state or province; every other city its weather region.
-fn picker_region(city: &ff_core::data::world_models::City) -> String {
+pub(crate) fn picker_region(city: &ff_core::data::world_models::City) -> String {
     if city.state_code.eq_ignore_ascii_case("AK") {
         ALASKA_PICKER_REGION.to_string()
     } else if let Some(group) = city

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::pyfmt::{fmt_f, round_py_int};
 use crate::speech_pacing::{disposition_for, Disposition, SpeechCategory, DEFAULT_DRIVING_SPEECH};
-use crate::units::{to_distance, MILES_TO_KM};
+use crate::units::{spoken_feet_or_meters, to_distance, MILES_TO_KM};
 
 /// How score readouts balance the descriptive band and the numeric score.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +248,7 @@ pub const ACC_GAP_DEFAULT: &str = "normal";
 pub const LANE_CUE_LOUDNESS_MODES: [&str; 3] = ["subtle", "standard", "prominent"];
 pub const DESCENT_SPEED_CONTROL_MODES: [&str; 4] = ["off", "realistic", "balanced", "interactive"];
 pub const PEDAL_LATCH_MODES: [&str; 2] = ["on", "off"];
+pub const ROAD_HAZARD_MODES: [&str; 2] = ["normal", "rare"];
 pub const UPDATE_CHANNELS: [&str; 4] = ["", "stable", "beta", "alpha"];
 
 /// One preset field's value: the assist switches are bools, descent speed
@@ -491,16 +492,18 @@ settings_fields! {
     /// follows the wall-clock date. Turn this off to let the career calendar
     /// advance while live conditions continue to come from the NWS.
     live_weather_controls_calendar: bool = true => bool_strict,
-    /// hours of service: realistic/relaxed (debug_off is an internal dev
-    /// bypass)
-    hos_mode: String = "realistic" => str_checked,
+    /// hours of service: relaxed (default: 11h drive, 30m break, 10h/8h reset,
+    /// no 14h shift window or weekly cap) or realistic (full FMCSA/Canadian
+    /// window and cycle rules). `debug_off` is an internal dev bypass.
+    hos_mode: String = "relaxed" => str_checked,
     /// Whether score readouts speak both the band and number, only the
     /// number, or only the descriptive band.
     #[serde(default)]
     score_display: ScoreDisplay = ScoreDisplay::Both => score_display,
-    /// Optional early advice from the legal-reach planner. The mandatory
-    /// hours warnings and requested readouts do not depend on this switch.
-    hos_planning_hints: bool = false => bool_strict,
+    /// Early advice from the legal-reach planner (on by default). The
+    /// mandatory hours warnings and requested readouts do not depend on
+    /// this switch.
+    hos_planning_hints: bool = true => bool_strict,
     /// How much of the lane-holding work the truck does. "full" keeps the
     /// truck centred, takes your exits for you, and turns Left and Right
     /// into tap lane changes. "partial" drifts gently and gives you generous
@@ -693,7 +696,8 @@ settings_fields! {
     chatter_billboards: bool = true => bool_strict,
     /// Place names along the road. "sparse" speaks only the names that
     /// explain a speed limit change ("Entering Strawberry" right before the
-    /// 35); "all" adds the towns the route passes; "off" silences place
+    /// 35) or name a held passed town (`sim::town_pass`); "all" adds the
+    /// towns the route passes; "off" silences place
     /// names entirely. The full baked place layer is never read aloud at any
     /// tier -- it exists to answer on-demand orientation questions.
     place_callouts: String = "sparse" => str_checked,
@@ -887,6 +891,8 @@ settings_fields! {
     /// Engages heat and fan speed to clear and prevent frost and fog.
     /// On in All assists, off in Balanced and Realistic.
     auto_climate: bool = true => bool_strict,
+    /// Random road hazards frequency ("normal" default or "rare").
+    road_hazards: String = "normal" => str_checked,
 }
 
 impl Settings {
@@ -1051,6 +1057,13 @@ impl Settings {
 /// captures the player's unit as a `bool` and asks this.
 pub fn distance_text_for(miles: f64, imperial: bool, precise: bool) -> String {
     let value = to_distance(miles, imperial);
+    // A tenth is the least the precise form can say. Under it the tenths
+    // read "0.0 miles" with the thing still ahead ("Coming up: facility gate
+    // in 0.0 miles", alpha 14 sweep, 2026-12-11), so it says round feet or
+    // meters there, the words the gate warning and the stop bar use.
+    if precise && value < 0.1 {
+        return spoken_feet_or_meters(miles.max(0.0), imperial);
+    }
     let unit = if imperial { "mile" } else { "kilometer" };
     let text = if precise {
         fmt_f(value, 1)
@@ -1068,9 +1081,15 @@ pub fn distance_text_for(miles: f64, imperial: bool, precise: bool) -> String {
 /// [`Settings::short_distance_text`] with the unit setting passed rather than
 /// borrowed. See [`distance_text_for`].
 pub fn short_distance_text_for(miles: f64, imperial: bool) -> String {
+    // A whole distance is read whole, "2 miles", the way the other lines say
+    // it, never "2.0 miles".
+    let tenths = |miles: f64| {
+        let whole = fmt_f(to_distance(miles, imperial), 1).ends_with(".0");
+        distance_text_for(miles, imperial, !whole)
+    };
     if imperial {
         if miles > 1.125 {
-            return distance_text_for(miles, imperial, true);
+            return tenths(miles);
         }
         let quarters = round_py_int(miles * 4.0).max(1);
         return match quarters {
@@ -1078,12 +1097,12 @@ pub fn short_distance_text_for(miles: f64, imperial: bool) -> String {
             2 => "half a mile".to_string(),
             3 => "three quarters of a mile".to_string(),
             4 => "one mile".to_string(),
-            _ => distance_text_for(miles, imperial, true),
+            _ => tenths(miles),
         };
     }
     let km = miles * MILES_TO_KM;
     if km >= 0.95 {
-        return distance_text_for(miles, imperial, true);
+        return tenths(miles);
     }
     let meters = round_py_int(km * 10.0).max(1) * 100;
     format!("{meters} meters")

@@ -82,6 +82,7 @@ const RUST_BAKED_SOURCE_FILES: &[&str] = &[
     "facility_approaches.json",
     "facility_endpoints.json",
     "ferries.json",
+    "freight_geography.json",
     "local_approaches.json",
     "local_geometry.json",
     "radio_catalog.json",
@@ -302,7 +303,9 @@ fn stage_release_docs(root: &Path) -> Result<()> {
     if !changelog.exists() {
         return Err(format!("Changelog was not found: {}", changelog.display()));
     }
-    util::copy_file(&changelog, &root.join("CHANGELOG.md"))?;
+    let desktop_changelog =
+        crate::release_notes::strip_mobile_sections(&util::read_text(&changelog)?);
+    util::write_text(&root.join("CHANGELOG.md"), &desktop_changelog)?;
     let license = repo.join("LICENSE");
     if !license.exists() {
         return Err(format!("License was not found: {}", license.display()));

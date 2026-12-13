@@ -344,3 +344,104 @@ fn a_board_of_only_loads_back_recommends_as_usual() {
     locked.locked = true;
     assert_eq!(recommend(&[back(1000.0, 10.0), locked], EARN), None);
 }
+
+#[test]
+fn home_time_due_steers_toward_home_and_explains_why() {
+    let mut away = load(1000.0, 10.0);
+    away.home_time_due = true;
+    away.home_progress = -0.3;
+
+    let mut toward = load(920.0, 10.0);
+    toward.home_time_due = true;
+    toward.home_progress = 1.0;
+    toward.ends_at_home = true;
+    toward.recent_lane = true; // Heading straight home is never held behind as recent.
+
+    let board = [away, toward];
+    assert_eq!(
+        recommend(&board, EARN),
+        Some(Recommendation {
+            index: 1,
+            reason: FitReason::TowardHome,
+        })
+    );
+    assert_eq!(
+        assignment_order(&board, EARN, &HashSet::new(), None),
+        [1, 0]
+    );
+
+    // RepairStanding still prioritizes deadline room over home-time earnings boost.
+    let mut tight_home = board[1].clone();
+    tight_home.deadline_room_h = 0.5;
+    let mut roomy_away = board[0].clone();
+    roomy_away.deadline_room_h = 8.0;
+    assert_eq!(
+        recommend(&[roomy_away, tight_home], DispatchGoal::RepairStanding),
+        Some(Recommendation {
+            index: 0,
+            reason: FitReason::MostDeadlineRoom,
+        })
+    );
+}
+
+#[test]
+fn score_dispatch_offer_weights_dest_outbound_and_lane_rate() {
+    let mut weak_reload = load(1000.0, 10.0);
+    weak_reload.dest_outbound = 0.72;
+    weak_reload.lane_rate_mult = 0.88;
+
+    let mut strong_reload = load(1000.0, 10.0);
+    strong_reload.dest_outbound = 1.25;
+    strong_reload.lane_rate_mult = 1.12;
+
+    assert!(
+        score_dispatch_offer(&strong_reload, EARN) > score_dispatch_offer(&weak_reload, EARN),
+        "strong outbound reload market and corridor rate should outscore thin reload"
+    );
+}
+
+#[test]
+fn destination_goal_boosts_score_and_sets_toward_destination_reason() {
+    // Phoenix-bound load pays slightly less per trip hour before the boost
+    // (900/10 = 90/h vs 1000/10 = 100/h), yet 90 * 1.40 = 126/h wins with >5% lead.
+    let mut toward = load(900.0, 10.0);
+    toward.goal_active = true;
+    toward.goal_progress = 1.0;
+    toward.ends_at_goal = true;
+
+    let mut other = load(1000.0, 10.0);
+    other.goal_active = true;
+
+    let board = [other, toward];
+    assert_eq!(
+        recommend(&board, EARN),
+        Some(Recommendation {
+            index: 1,
+            reason: FitReason::TowardDestination,
+        })
+    );
+    assert_eq!(FitReason::TowardDestination.key(), "toward_destination");
+}
+
+#[test]
+fn destination_goal_exempts_recent_lane_in_recommend_and_assignment_order() {
+    let mut goal_load = load(1000.0, 10.0);
+    goal_load.recent_lane = true;
+    goal_load.goal_active = true;
+    goal_load.goal_progress = 0.5;
+
+    let mut non_goal = load(900.0, 10.0);
+    non_goal.goal_active = true;
+
+    let board = [non_goal, goal_load];
+    assert_eq!(
+        recommend(&board, EARN),
+        Some(Recommendation {
+            index: 1,
+            reason: FitReason::TowardDestination,
+        })
+    );
+    let declined = HashSet::new();
+    let order = assignment_order(&board, EARN, &declined, None);
+    assert_eq!(order[0], 1);
+}

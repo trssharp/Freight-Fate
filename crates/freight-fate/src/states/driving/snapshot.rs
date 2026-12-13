@@ -398,25 +398,21 @@ impl DrivingState {
                 .get("origin_location")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let approach = ctx
-                .world
-                .facility_approach_route_with(origin, location, facility_streets)
-                .ok();
             if s(data, "route_kind") == "deadhead_approach" {
                 // A relayed load: the corridor the save names, then the
-                // shipper's approach rebuilt fresh, joined as it was driven.
+                // shipper's streets rebuilt fresh when the drive takes them.
                 // The approach's own duplicated end city comes off first.
                 let mut cities = strings(data, "route_cities");
                 while cities.len() > 2 && cities.last() == cities.get(cities.len() - 2) {
                     cities.pop();
                 }
                 let corridor = rebuild(&cities)?;
-                match approach {
-                    Some(approach) => corridor.then(&approach),
-                    None => corridor,
-                }
+                ctx.world
+                    .pickup_deadhead_route(&corridor, origin, location, facility_streets)
             } else {
-                approach?
+                ctx.world
+                    .facility_approach_route_with(origin, location, facility_streets)
+                    .ok()?
             }
         } else {
             let cities = strings(data, "route_cities");
@@ -468,7 +464,7 @@ impl DrivingState {
         // model they were written under, so the floor is applied once to a
         // save that predates the marker and never again.
         let deadline_model = i(data, "deadline_model", 0);
-        if deadline_model < 1 {
+        if deadline_model < 1 && !job.personal_road_trip {
             job.deadline_game_h = fair_active_deadline(
                 &job,
                 &route,
@@ -482,6 +478,7 @@ impl DrivingState {
         // requires sleep and will overrun its saved deadline. This runs once;
         // the resume owner persists the new marker immediately.
         if deadline_model < ACTIVE_TRIP_DEADLINE_MODEL
+            && !job.personal_road_trip
             && phase == DRIVE_PHASE_DELIVERY
             && limits(&ctx.settings.hos_mode).is_some()
         {
@@ -497,6 +494,7 @@ impl DrivingState {
                             + DEADLINE_DISPATCH_MIN_SLACK_H;
                         job.deadline_game_h = round_py_n(job.deadline_game_h.max(floor), 1);
                         job.deadline_covers_rest = true;
+                        job.deadline_rest_canadian = legal.eight_hour_nights();
                     }
                 }
             }
@@ -521,6 +519,15 @@ impl DrivingState {
         }
         state.resumed = true;
         state.facility_streets_on = facility_streets;
+        // Saved on the highway after the origin's streets were driven: the
+        // town miles the on-ramp replaced read the highway limit again, as
+        // they did before the save. A save on those streets re-enters them
+        // below, and the on-ramp does this itself.
+        if !b(data, "departure_chain", false) && state.departure_chain_route(ctx).is_some() {
+            state.trip.join_highway_after_streets();
+            state.trip.announced_speed_limit =
+                Some(state.trip.corridor_limit_at(state.trip.position_mi));
+        }
         state.start_damage = f(data, "start_damage", state.start_damage);
         // A save from before the damage bands carries neither key: derive
         // the announced band from the damage it does carry, so a resumed

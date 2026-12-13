@@ -16,7 +16,9 @@
 
 use crate::data::world::World;
 use crate::data::world_models::HomeTerminal;
+use crate::models::business_constants::INDEPENDENT_AUTHORITY;
 use crate::models::carriers::{hiring_carrier, Carrier};
+use crate::sim::timezones::{city_zone, TimeZone, EASTERN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParkedKind {
@@ -67,16 +69,20 @@ impl ParkedAt {
     /// "at {name} in the {city} service area", or "in the {city} service
     /// area" when only the city is known, so a sentence reads "Parked {}."
     /// without inventing a place.
+    ///
+    /// Each is one whole line for the translators, opening on a word. A
+    /// frame that opens on its hole ("{the_city} service area") matched
+    /// the whole sentence around it, so every language said "Parked in
+    /// the Chicago" inside its word for service area.
     pub fn service_area_phrase(&self, world: &World) -> String {
-        let area = city_service_area(&world.spoken_city(&self.city_key, None));
+        let spoken = world.spoken_city(&self.city_key, None);
+        let city = service_area_city(&spoken);
         match self.kind {
-            ParkedKind::City => format!("in {area}"),
+            ParkedKind::City => format!("in the {city} service area"),
             // An impound lot is in the city, never a "service area".
             ParkedKind::Impound => format!("at an impound lot in {}", self.city_text(world)),
-            _ if names_its_city(&self.name, &world.spoken_city(&self.city_key, None)) => {
-                format!("at {}", self.name)
-            }
-            _ => format!("at {} in {area}", self.name),
+            _ if names_its_city(&self.name, &spoken) => format!("at {}", self.name),
+            _ => format!("at {} in the {city} service area", self.name),
         }
     }
 
@@ -101,11 +107,11 @@ fn names_its_city(name: &str, city: &str) -> bool {
     !town.is_empty() && name.contains(town)
 }
 
-/// "the {city} service area", dropping the article when the spoken city
-/// already starts with one: "The Dalles service area", never "the The
-/// Dalles service area".
-pub fn city_service_area(city: &str) -> String {
-    format!("{} service area", crate::speech_text::the_city(city))
+/// The city as "the {city} service area" names it: a name that carries its
+/// own article drops it, so it reads "the Dalles service area", never "the
+/// The Dalles service area".
+fn service_area_city(city: &str) -> &str {
+    city.strip_prefix("The ").unwrap_or(city)
 }
 
 /// `parked_facility` value for a truck towed to an impound lot after a
@@ -273,6 +279,117 @@ pub fn carrier_home_terminal(
         })
 }
 
+/// Where home time steers the truck: the home terminal for a driver with a
+/// carrier, else the home city. Dispatch's scoring, the board's "heads
+/// toward your home terminal" and the homeward note all ask this one
+/// question, so they never point at two different homes. `None` when
+/// neither resolves to a city on the map.
+pub fn home_time_target(
+    world: &World,
+    home_terminal_city: &str,
+    home_city: &str,
+    has_carrier: bool,
+) -> Option<String> {
+    let raw = if has_carrier && !home_terminal_city.trim().is_empty() {
+        home_terminal_city
+    } else if !home_city.trim().is_empty() {
+        home_city
+    } else {
+        return None;
+    };
+    let key = world.resolve_city_key(raw);
+    world.cities.contains_key(&key).then_some(key)
+}
+
+/// Whether the truck is in the driver's home city or home terminal city for
+/// a free home restart: true when `current_city` resolves to a non-empty
+/// `home_city` or a non-empty `home_terminal_city`.
+pub fn is_at_home_for_restart(
+    world: &World,
+    current_city: &str,
+    home_city: &str,
+    home_terminal_city: &str,
+) -> bool {
+    let here = world.resolve_city_key(current_city);
+    if here.is_empty() {
+        return false;
+    }
+    (!home_city.trim().is_empty() && here == world.resolve_city_key(home_city))
+        || (!home_terminal_city.trim().is_empty()
+            && here == world.resolve_city_key(home_terminal_city))
+}
+
+/// Whether the truck is at its home terminal for terminal shop perks: true
+/// when `current_city` matches `home_terminal_city`, or `home_city` under
+/// own authority when `home_terminal_city` is blank.
+pub fn is_at_home_terminal(
+    world: &World,
+    current_city: &str,
+    home_terminal_city: &str,
+    home_city: &str,
+    business_status: &str,
+) -> bool {
+    let here = world.resolve_city_key(current_city);
+    if here.is_empty() {
+        return false;
+    }
+    if !home_terminal_city.trim().is_empty() {
+        return here == world.resolve_city_key(home_terminal_city);
+    }
+    matches!(business_status, INDEPENDENT_AUTHORITY | "own_authority")
+        && !home_city.trim().is_empty()
+        && here == world.resolve_city_key(home_city)
+}
+
+/// ASSUMED: flat administrative fee for relocating an own-authority domicile
+/// and home base to the city where the truck is currently parked.
+pub const DOMICILE_RELOCATION_FEE: f64 = 1500.0;
+
+/// Whether an own-authority owner-operator can relocate their home base to
+/// `current_city`: requires own authority, a reachable world city in the same
+/// base country as the company's authority, and a city different from the
+/// current home city/terminal.
+pub fn can_relocate_home_base(
+    world: &World,
+    business_status: &str,
+    base_country: &str,
+    current_city: &str,
+    home_city: &str,
+    home_terminal_city: &str,
+) -> bool {
+    if !matches!(business_status, INDEPENDENT_AUTHORITY | "own_authority") {
+        return false;
+    }
+    let here = world.resolve_city_key(current_city);
+    let Some(city) = world.cities.get(&here) else {
+        return false;
+    };
+    if !city.country.eq_ignore_ascii_case(base_country.trim()) {
+        return false;
+    }
+    !is_at_home_for_restart(world, &here, home_city, home_terminal_city)
+}
+
+/// The ELD and logbook display time zone: `home_terminal_city` when
+/// non-empty and resolved in `world`, else `home_city`, else `fallback_city`,
+/// else [`EASTERN`].
+pub fn eld_time_zone(
+    world: &World,
+    home_terminal_city: &str,
+    home_city: &str,
+    fallback_city: &str,
+) -> TimeZone {
+    for candidate in [home_terminal_city, home_city, fallback_city] {
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        if let Ok(city) = world.city(candidate) {
+            return city_zone(city);
+        }
+    }
+    EASTERN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,11 +500,11 @@ mod tests {
 
     #[test]
     fn test_city_service_area_drops_the_article_for_the_dalles() {
-        assert_eq!(city_service_area("The Dalles"), "The Dalles service area");
-        assert_eq!(city_service_area("Chicago"), "the Chicago service area");
+        assert_eq!(service_area_city("The Dalles"), "Dalles");
+        assert_eq!(service_area_city("Chicago"), "Chicago");
         // Only a leading "The " word counts, not a city that merely starts
         // with the letters.
-        assert_eq!(city_service_area("Theodore"), "the Theodore service area");
+        assert_eq!(service_area_city("Theodore"), "Theodore");
         let world = get_world();
         let p = parked_at(
             world,
@@ -401,7 +518,7 @@ mod tests {
         );
         assert_eq!(p.city_key, "the_dalles_or_us");
         let phrase = p.service_area_phrase(world);
-        assert!(phrase.ends_with("in The Dalles service area"), "{phrase}");
+        assert!(phrase.ends_with("in the Dalles service area"), "{phrase}");
         assert!(!phrase.contains("the The"), "{phrase}");
     }
 
@@ -607,5 +724,210 @@ mod tests {
             "chicago_il_us"
         )
         .is_none());
+    }
+
+    #[test]
+    fn test_home_time_steers_to_the_terminal_for_a_carrier_driver() {
+        let world = crate::data::world::get_world();
+        assert_eq!(
+            home_time_target(world, "chicago_il_us", "minneapolis_mn_us", true).as_deref(),
+            Some("chicago_il_us")
+        );
+        assert_eq!(
+            home_time_target(world, "chicago_il_us", "minneapolis_mn_us", false).as_deref(),
+            Some("minneapolis_mn_us")
+        );
+        assert_eq!(
+            home_time_target(world, "", "minneapolis_mn_us", true).as_deref(),
+            Some("minneapolis_mn_us")
+        );
+        assert_eq!(home_time_target(world, "", "", true), None);
+    }
+
+    #[test]
+    fn test_is_at_home_for_restart_checks_home_city_and_home_terminal_city() {
+        let world = get_world();
+        assert!(is_at_home_for_restart(
+            world,
+            "Austin",
+            "austin_tx_us",
+            "chicago_il_us"
+        ));
+        assert!(is_at_home_for_restart(
+            world,
+            "chicago_il_us",
+            "Austin",
+            "Chicago"
+        ));
+        assert!(is_at_home_for_restart(
+            world,
+            "Chicago",
+            "",
+            "chicago_il_us"
+        ));
+        assert!(!is_at_home_for_restart(
+            world,
+            "Milwaukee",
+            "austin_tx_us",
+            "chicago_il_us"
+        ));
+        assert!(!is_at_home_for_restart(world, "Chicago", "", ""));
+        assert!(!is_at_home_for_restart(
+            world,
+            "",
+            "austin_tx_us",
+            "chicago_il_us"
+        ));
+    }
+
+    #[test]
+    fn test_is_at_home_terminal_respects_business_status_and_blank_terminal() {
+        let world = get_world();
+        assert!(is_at_home_terminal(
+            world,
+            "Chicago",
+            "chicago_il_us",
+            "austin_tx_us",
+            COMPANY_DRIVER,
+        ));
+        assert!(is_at_home_terminal(
+            world,
+            "chicago_il_us",
+            "Chicago",
+            "austin_tx_us",
+            crate::models::business_constants::LEASED_OWNER_OPERATOR,
+        ));
+        // Home city does not count as home terminal while a carrier terminal
+        // city is set or for company/leased drivers.
+        assert!(!is_at_home_terminal(
+            world,
+            "Austin",
+            "chicago_il_us",
+            "austin_tx_us",
+            COMPANY_DRIVER,
+        ));
+        assert!(!is_at_home_terminal(
+            world,
+            "Austin",
+            "",
+            "austin_tx_us",
+            COMPANY_DRIVER,
+        ));
+        // Own authority falls back to home_city when home_terminal_city is blank.
+        assert!(is_at_home_terminal(
+            world,
+            "Austin",
+            "",
+            "austin_tx_us",
+            INDEPENDENT_AUTHORITY,
+        ));
+        assert!(is_at_home_terminal(
+            world,
+            "Austin",
+            "",
+            "austin_tx_us",
+            "own_authority",
+        ));
+        assert!(!is_at_home_terminal(
+            world,
+            "Austin",
+            "chicago_il_us",
+            "austin_tx_us",
+            INDEPENDENT_AUTHORITY,
+        ));
+    }
+
+    #[test]
+    fn test_eld_time_zone_prefers_home_terminal_then_home_city_then_fallback() {
+        use crate::sim::timezones::{CENTRAL, MOUNTAIN, PACIFIC};
+        let world = get_world();
+        assert_eq!(
+            eld_time_zone(world, "Chicago", "denver_co_us", "los_angeles_ca_us"),
+            CENTRAL
+        );
+        assert_eq!(
+            eld_time_zone(world, "", "Denver", "los_angeles_ca_us"),
+            MOUNTAIN
+        );
+        assert_eq!(
+            eld_time_zone(world, "unknown_city", "", "Los Angeles"),
+            PACIFIC
+        );
+        assert_eq!(eld_time_zone(world, "", "unknown_city", ""), EASTERN);
+    }
+
+    #[test]
+    fn test_can_relocate_home_base_rules() {
+        let world = get_world();
+        // Own-authority parked in another US city can relocate from US base country.
+        assert!(can_relocate_home_base(
+            world,
+            INDEPENDENT_AUTHORITY,
+            "US",
+            "phoenix_az_us",
+            "chicago_il_us",
+            "chicago_il_us",
+        ));
+        // Accepts "own_authority" alias as well.
+        assert!(can_relocate_home_base(
+            world,
+            "own_authority",
+            "US",
+            "Phoenix",
+            "Chicago",
+            "",
+        ));
+        // Already at home city or home terminal -> false.
+        assert!(!can_relocate_home_base(
+            world,
+            INDEPENDENT_AUTHORITY,
+            "US",
+            "phoenix_az_us",
+            "phoenix_az_us",
+            "",
+        ));
+        assert!(!can_relocate_home_base(
+            world,
+            INDEPENDENT_AUTHORITY,
+            "US",
+            "phoenix_az_us",
+            "chicago_il_us",
+            "phoenix_az_us",
+        ));
+        // Company driver or leased-on owner-operator -> false.
+        assert!(!can_relocate_home_base(
+            world,
+            COMPANY_DRIVER,
+            "US",
+            "phoenix_az_us",
+            "chicago_il_us",
+            "chicago_il_us",
+        ));
+        assert!(!can_relocate_home_base(
+            world,
+            "leased_on",
+            "US",
+            "phoenix_az_us",
+            "chicago_il_us",
+            "chicago_il_us",
+        ));
+        // Cross-border city outside base_country -> false.
+        assert!(!can_relocate_home_base(
+            world,
+            INDEPENDENT_AUTHORITY,
+            "US",
+            "toronto_on_ca",
+            "chicago_il_us",
+            "chicago_il_us",
+        ));
+        // Canadian own-authority moving within Canada -> true.
+        assert!(can_relocate_home_base(
+            world,
+            INDEPENDENT_AUTHORITY,
+            "CA",
+            "calgary_ab_ca",
+            "toronto_on_ca",
+            "",
+        ));
     }
 }

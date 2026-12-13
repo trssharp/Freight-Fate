@@ -78,7 +78,7 @@ fn test_hub_drivers_board_item_opens_the_board() {
 
 #[test]
 fn test_account_achievement_browser_speaks_scope_controls_and_badge_states_without_writing() {
-    assert!(OnlineHubState::INTRO_HELP.contains("work without connecting"));
+    assert!(!OnlineHubState::INTRO_HELP.contains("work without connecting"));
     let mut app = TestApp::new();
     app.ctx.settings.announce_menu_position = true;
     app.ctx.account_achievements =
@@ -533,6 +533,40 @@ fn test_hub_setup_page_reads_the_address_out_when_nothing_else_works() {
     move_to::<OnlineHubState>(&mut app, &hub, "Open my driver setup page");
     press(&mut app, Key::Return);
     assert!(said(&app).contains("https://dev.orinks.net/freight-fate/online/setup"));
+    std::env::remove_var("FREIGHT_FATE_ONLINE_URL");
+}
+
+/// A player in Polish gets the Polish setup page, and the address read out
+/// when nothing else works is that page's, prefix and all.
+#[test]
+fn test_hub_setup_page_follows_the_game_language() {
+    let _env = freight_fate::app::testing::env_lock();
+    let mut app = TestApp::new();
+    app.ctx.set_language("pl");
+    std::env::set_var("FREIGHT_FATE_ONLINE_URL", "https://dev.orinks.net");
+    let browser = install_browser(true);
+    let opened = hub(&mut app);
+    move_to::<OnlineHubState>(&mut app, &opened, "Open my driver setup page");
+    press(&mut app, Key::Return);
+    assert_eq!(
+        browser.opened(),
+        vec!["https://dev.orinks.net/pl/freight-fate/online/setup".to_string()]
+    );
+    drop(opened);
+    drop(app);
+
+    let mut app = TestApp::new();
+    app.ctx.set_language("pl");
+    let _browser = install_browser(false);
+    app.ctx.clipboard = Box::new(RefusingClipboard);
+    let spoken = hub(&mut app);
+    move_to::<OnlineHubState>(&mut app, &spoken, "Open my driver setup page");
+    press(&mut app, Key::Return);
+    let said = said(&app);
+    assert!(
+        said.contains(" https://dev.orinks.net/pl/freight-fate/online/setup "),
+        "{said}"
+    );
     std::env::remove_var("FREIGHT_FATE_ONLINE_URL");
 }
 

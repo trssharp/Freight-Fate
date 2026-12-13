@@ -46,6 +46,9 @@ This file catalogues the game layer, and then the spoken vocabulary for both.
 | Profile | `Profile` | `models/profile.py` |
 | Truck condition | `TruckCondition` | `models/trucks.py` |
 | Duty log | `DutyLog` | `sim/hos.py` |
+| Destination goal | `DestinationGoalState`, `DestinationGoalEvent` | `models/destination_goal.rs` |
+| Carrier home time (spoken “Park at the terminal and go home”, “Park the truck at home”, and “Return to work”) | `CarrierHomeTime`, `HomeParkingPolicy` | `models/carrier_home_time.rs` |
+| Personal travel | `PersonalTravelState`, `PersonalTravelEvent` | `sim/hos/personal_travel.rs` |
 | Loyalty account | `LoyaltyAccount` | `models/loyalty.py` |
 | Radio favorite (spoken "favorites", a saved station; plays anywhere, its signal spoken "streaming" once it is out of clear range) | `RadioState.favorite_ids` | `radio.py` |
 | Radio app (the Driver apps tablet app that searches the dial, tunes by name, and keeps favorites; "Search stations", "Stations in range", "Favorites") | `RadioAppState`, `RadioState.search`, `RadioState.favorites` | `states/driving_radio_app.py`, `radio.py` |
@@ -248,7 +251,9 @@ from the words, and synonyms cost them a re-read.
 | One city-to-city stretch | leg | segment, hop | `Leg` |
 | The real highway a leg follows | corridor | -- | -- |
 | How far the truck stays on the road it just turned or merged onto | then «distance» on it ("Turn right onto Palm Street, then half a mile on it") | a bare trailing distance ("; half a mile" right after a countdown to the turn reads as the turn moving away), for, stretch, segment length | `Trip::surface_distance_tail` |
+| A town the route goes through without stopping; in Relaxed and Standard its limit is not played when the truck would be inside it for under a minute of real time | passed town (the manual's word; never spoken at the wheel, where the town is named by its own name) | bypassed town, skipped town, held town, through town | `ThroughTownKind::PassedTown`, `TownPass`, `sim::town_pass` |
 | A populated place beside the corridor, spoken when the driver asks where they are | town ("In Pine", "Nearest town: Cicero") | village (that is the bake's category name, not a spoken word), settlement, locality, place | `Landmark.category == "village"`, `DrivingLocationMixin._speak_current_town` |
+| Water the road crosses (a river, lake, reservoir, bay, sound, strait or harbour), named once where the truck reaches it, with its sound for the whole crossing | the water by its own name, with "the" where English wants it: "Crossing Tampa Bay.", "Crossing Kentucky Lake.", "Crossing the Rio Grande." (at terse, "Tampa Bay.") | river (for water that is not one), body of water, waterway, lake crossing | `Landmark.category == "river"` or `"water"`, `data::water_names::crossing_line`, `sim::river_crossing::RiverCrossing`, `Trip::check_rivers` |
 | A big bridge the road crosses, named once as the truck drives onto it | bridge, by its own name: "Crossing the Confederation Bridge." (at terse, "Confederation Bridge.") | span, structure, overpass, crossing (a crossing is the border) | `data::bridges::NamedBridge`, `sim::bridges::BridgeCrossing`, `Trip::check_bridges` |
 | The county or county equivalent the truck is in, spoken when the driver asks | county, spoken with its kind as Census names it: "In Lake County", "In Orleans Parish", "In Richmond City" | borough, district, region (Connecticut is spoken by its old counties, not its planning regions) | `data::counties::CountyRun`, `DrivingState::speak_current_county` |
 | Which way the truck is travelling, worded the way the shields sign it | direction, spoken as "Eastbound" | heading, bearing, compass direction (the signed direction is not the geometry) | `_leg_heading`, `DrivingLocationMixin._speak_current_direction` |
@@ -264,10 +269,16 @@ from the words, and synonyms cost them a re-read.
 | The level band | rank | tier, grade | `CareerRank` |
 | A group of related achievements | category | group, section, tab | `AchievementCategory` |
 | Any rung of the license-and-training ladder, taken together | credential (menu name "Licenses and training") | qualification, license add-on | `CREDENTIALS` |
-| A real CDL letter earned by written test (doubles T, tank N, hazmat H) | endorsement | certification, licence, permit | `CredentialTier::Endorsement` |
+| A real CDL letter earned by written test (doubles T, tank N, hazmat H) | endorsement (a US career) | certification, licence, permit | `CredentialTier::Endorsement` |
 | Carrier-issued training (refrigerated, flatbed securement, heavy-haul, high-value, LCV) | certificate | certification, endorsement (a certificate is not on the CDL), card | `CredentialTier::Certificate`, `"lcv"` |
 | Holding both the tank and hazmat endorsements | the X combination | X endorsement (it is a combination code, not a third test) | `X_COMBINATION_ANNOUNCEMENT` |
-| The port security card | TWIC port card | TWIC alone (say what it opens), port pass | `CREDENTIALS`, `"twic"` |
+| The port security card | TWIC port card (a US career) | TWIC alone (say what it opens), port pass | `CREDENTIALS`, `"twic"` |
+| The licence a career based in Canada holds, chosen by `CountryWords::home` | Class 1 licence; AZ licence when the home terminal is in Ontario. Spelled "licence" in Canadian lines | CDL (a US career's), Class 1 alone, permit | `CountryWords`, `licence()` |
+| A Canadian career's dangerous goods credential, issued after training | dangerous goods certificate; "dangerous goods" on short rows | hazmat (a US career's), TDG card | `Credential::gate_label_in` |
+| A Canadian career's tank and doubles credentials | tank training; doubles training | tank endorsement, doubles endorsement (a US career's), N, T | `Credential::gate_label_in` |
+| A Canadian career's port credential | port pass | TWIC (a US career's), port card | `Credential::gate_label_in` |
+| The vetting before a Canadian port pass | security clearance | background check (a US career's), MTSC | `Credential::wait_help_in` |
+| Police on a Canadian road, chosen by `CountryWords::road` | police; police officer; police car | trooper, RCMP (one agency of several), Mountie | `CountryWords::road`, `TrafficVehicle::spoken_class` |
 | The federal vetting behind hazmat and the port card | background check | security threat assessment, STA, TSA check (the agency name is fine once, in help) | `PendingCredential` |
 | A purchasable consumable | its own name: "shower", "energy drink" | buff, item, power-up | `Buff` |
 | The tractor a carrier gave you | your assigned truck | your truck (when leased) | `FleetTier` |
@@ -284,8 +295,9 @@ from the words, and synonyms cost them a re-read.
 | A load's full pay before costs and wages | pay for the load | gross, carrier gross, direct gross, gross revenue | `business::pay_label` |
 | One vehicle in the traffic, by kind, as the traffic calls name it ("Merging SUV, 0.4 miles.", "Slow tanker 0.3 miles ahead") | car, SUV, pickup, minivan, sports car, motorcycle, RV, bus, box truck, semi, tanker, car hauler, service vehicle, state trooper; with "an" before SUV and RV | sedan, truck (on its own it is the player's), tractor-trailer, 18-wheeler, big rig, motorhome, camper, coach, fuel truck | `FREEWAY_CLASSES`, `rig_class`, `TrafficVehicle::vehicle_class`, `vehicle_takes_an` |
 | Room cruise leaves to the vehicle ahead | following gap, always with its seconds ("close, two and a half seconds") | following distance, headway, gap on its own (bare "gap" is the lane row below, and the two are different things) | `settings.acc_following_gap`, `ACC_GAP_CHOICES` |
-| Room to move into the next lane over | the lane is open ("right lane open"); held by somebody, it is blocked ("right lane blocked by a semi"); at a hazard call the same words name the lane a dodge can go ("Left lane open.", "Either lane open.", "No lane open."; on a road three wide, the neighbour by the L key's name for it, "Middle lane open.") | clear (that is what the truck is clear OF -- the vehicle passed), safe, free, gap, "open lane on the left" | `Trip::open_side_at`, `Trip::lane_blocker_at`, `states/driving_lane_gap.rs` |
-| Debris the truck takes rather than stops for (owner, 2026-11-09). Small debris, tire tread and loose junk, is called as a heads-up with the lane answer and driven over: "Tire debris. Left lane open." Big debris, a ladder, lumber, a mattress, boxes, a tarp, tumbleweeds, keeps the hazard call and is taken at 30 or under with no damage. Rockfall, a spun-out car and a stopped vehicle are hard objects and keep the stop | tire debris, debris, the thing's own noun ("the ladder"); "taken at 30" | tread, carcass, road gator, obstacle, "nearly stop" (the retired hint line) | `HazardDef::debris`, `DebrisClass`, `small_debris_body`, `small_debris_call`, `DrivingState::debris_outcome` |
+| Which lane the truck is in, by the lanes on its side (owner approved, 2026-12-09) | one lane: the lane ("In the lane."); two: the right lane, the left lane; three: right, middle, left; four or more: the right lane, inner lanes counted from the right (the second lane, the third lane, up to the eighth lane), the left lane. Five lanes are right, second, third, fourth, left. A lane change names the lane it goes to ("Changing to the second lane.", "In the second lane.") | lane one, lane two, the inside or outside lane, the fast lane, the slow lane, "middle" on a road four or more wide | `sim::lane::lane_label`, `in_lane_phrase`, `staying_in_lane_line` |
+| Room to move into the next lane over, named by the side it is on, never by the lane (owner approved, 2026-12-09) | open on your left / open on your right ("Open on your left."); held by somebody, it is blocked ("Blocked on your right by a semi."); coned off, "Closed on your left for construction."; at a hazard call the same words: "Open on your left.", "Open on your right.", "Open on both sides.", "No lane open." | clear (that is what the truck is clear OF -- the vehicle passed), safe, free, gap, "open lane on the left", "left lane open" and "middle lane open" (retired 2026-12-09: on a road five wide a lane's name is a sum to do in the middle of a hazard) | `Trip::open_side_at`, `OpenSide::spoken`, `Trip::lane_blocker_at`, `states/driving_lane_gap.rs` |
+| Debris the truck takes rather than stops for (owner, 2026-11-09). Small debris, tire tread and loose junk, is called as a heads-up with the lane answer and driven over: "Tire debris. Open on your left." Big debris, a ladder, lumber, a mattress, boxes, a tarp, tumbleweeds, keeps the hazard call and is taken at 30 or under with no damage. Rockfall, a spun-out car and a stopped vehicle are hard objects and keep the stop | tire debris, debris, the thing's own noun ("the ladder"); "taken at 30" | tread, carcass, road gator, obstacle, "nearly stop" (the retired hint line) | `HazardDef::debris`, `DebrisClass`, `small_debris_body`, `small_debris_call`, `DrivingState::debris_outcome` |
 | Lane keeping on full moving into the open lane around a slow vehicle the hazard call named, and back to the right lane once it is behind | passing ("Passing on the left.", "In the left lane, passing the slow car.") | overtaking, going around, swerving (the driver's own dodge), dodge | `DrivingState::pass_for_hazard`, `update_pass_return`, `passing_hazard_call` |
 | Incidents reported ahead | delays, road reports | traffic (unqualified) | `RealTrafficProvider` |
 | A parking space at a stop | parking | slot, spot | `TruckParkingLocation` |
@@ -308,12 +320,17 @@ from the words, and synonyms cost them a re-read.
 | The short code a player reads and types into a browser to connect a computer | activation code | user code, device code, pairing code | `Activation.user_code` |
 | The legal driving clock as a whole | hours of service | HOS, the ELD rules, your logbook hours | `HosClock`, `settings.hos_mode` |
 | The driving a dispatch will take, deadhead included, estimated before you accept | trip hours ("Trip hours: about 6.5 driving hours, with a 10-hour sleep.") | run time, drive estimate, trip length | `board::briefing::hours_lines` |
-| The 11-hour clock that limits time at the wheel | driving time left | drive clock, hours left, hours remaining | `HosClock.drive_time_summary` |
-| Driving time already spent this shift | at the wheel | hours driven, drive time used, hours on the road (that is the run) | `HosClock.wheel_time_summary` |
-| The 14-hour clock that starts when you go on duty | duty window | 14-hour clock, on-duty clock, shift window | `HosClock.duty_min` |
+| The daily limit on time at the wheel: 11 hours after a 10-hour rest in the lower 48 | driving time left ("3 hours 20 minutes of driving left. Then a 10-hour rest."); spent: "Out of driving hours" | drive clock, hours left, hours remaining | `HosClock.drive_time_summary`, `HoursLimit::Driving` |
+| Driving time already spent since the last rest | driven ("7 hours 40 minutes driven since your last rest.") | hours driven, drive time used, hours on the road (that is the run) | `HosClock.wheel_time_summary` |
+| Realistic only: the 14 hours after the last rest in which driving is allowed, however much of it was driving | work day ("2 hours left in your work day. Then a 10-hour rest."); spent: "Your work day is over" | duty window (retired 2026-12-10), 14-hour clock, on-duty clock, shift window | `HosClock.duty_min`, `HoursLimit::WorkDay` |
 | The 30 minutes off the wheel the law requires | break | rest break, 30, half-hour rest | `HosClock.break_summary` |
-| The on-duty limit over several days: 70 hours in 8 days in the lower 48 | cycle, 70-hour cycle ("Your cycle is still used up.") | week limit, weekly hours | `HosClock.cycle_remaining_min`, `cycle_entries` |
-| The long rest that starts a fresh cycle: 34 hours off in a row, 36 in Canada | 34-hour restart ("Take a 34-hour restart"); in Canada, 36 hours off ("Take 36 hours off") | reset (that is the 10-hour night), weekly reset | `HosClock.restart_offer`, `RestartOffer`, `HosClock.finish_restart` |
+| Realistic only: the limit on work over several days: 70 hours in 8 days in the lower 48 | weekly hours ("Weekly hours: 16 hours left. Then a 34-hour restart."); spent: "Weekly hours used up" | cycle, 70-hour cycle (retired 2026-12-10), week limit | `HosClock.cycle_remaining_min`, `cycle_entries`, `HoursLimit::Weekly` |
+| Realistic only: the long rest that resets weekly hours: 34 hours off in a row, 36 in Canada | 34-hour restart ("Take a 34-hour restart"); in Canada, 36 hours off ("Take 36 hours off") | reset (that is the 10-hour night), weekly reset | `HosClock.restart_offer`, `RestartOffer`, `HosClock.finish_restart` |
+| An optional chosen city dispatch works toward | destination request ("Destination request: Phoenix"); "This load works you toward Phoenix." / "This load takes you to Phoenix." | waypoint, route target, home request | `DestinationGoalState`, `FitReason::TowardDestination` |
+| One to three days off duty in a destination city | Take time off here ("Took 2 days off in Phoenix.") | vacation, skip days, HOS holiday | `TimeOffState`, `HosClock::take_time_off` |
+| An owner-operator driving empty off duty across the map | Personal road trip (off duty); "Personal road trip to Phoenix..." | personal conveyance, PC, off-duty ELD toggle | `PersonalTravelState`, `BobtailModeState` |
+| The first 75 km of a road trip in Canada, before it counts as driving time | "75 kilometers of personal use" (Canada's own term) | personal conveyance, allowance | `CANADA_PERSONAL_USE_KM`, `PersonalTravelState::RoadTripOnHours` |
+| An own-authority driver relocating home city and terminal within their country | Move home base ("Move home base to Phoenix: 1,500 dollars") | domicile transfer, terminal switch, relocation fee | `home_base::can_relocate_home_base`, `relocate_home_base_here` |
 | The second driver on a team load, who drives while the player is in the sleeper | co-driver, or their name ("Dan needs you. The truck took damage.") | partner, teammate, relief driver, autopilot, AI driver | `TeamDrive`, `models::co_driver` |
 | A delivery run with a co-driver, including a load dispatch books for two drivers ("Team load" in the job details) | team load | team run, relay, duo | `TeamDrive`, `Job.team`, the `team:loads:` counters |
 | Resting in the sleeper while the co-driver drives at the normal pace | ride along ("Hand the wheel to Dan and ride along"; at the shipper, "Depart with Dan driving, and ride along") | watch, spectate, passenger seat | `TeamMode::RideAlong` |
@@ -362,7 +379,7 @@ from the words, and synonyms cost them a re-read.
 | An offense that counts toward losing the CDL | serious violation | strike, point, demerit, infraction | `DrivingRecord.record_serious_violation` |
 | The career-long enforcement history | your record | rap sheet, history, file | `DrivingRecord` |
 | A place on the road where an officer may be sitting, and the sounding entry that teaches it | enforcement post | patrol, speed trap, trap, checkpoint, bear | `EnforcementPost` |
-| The officer | trooper on the highway; officer at a scale | cop, bear, smokey, unit, LEO | `EnforcementPost.agency` |
+| The officer | trooper on a US highway; police officer on a Canadian road; officer at a scale | cop, bear, smokey, unit, LEO | `EnforcementPost.agency` |
 | The two rising tones an enforcement post makes before it can see you | Enforcement marker | signature, earcon, warning tone, post ping | `enforcement/signature`, `_mark_post_audible` |
 | A marked police vehicle passing as the truck goes by an enforcement post -- the marker with a whoosh behind it | Police car going by | marked unit pass, patrol car pass, trooper pass | `traffic/trooper_pass`, `_play_marked_unit_pass` |
 | The held siren a driver hears when a trooper is pulling them over | Siren | siren loop, cop siren, alarm tone | `events/police_siren`, `states/driving_siren.py` |
@@ -464,6 +481,9 @@ from the words, and synonyms cost them a re-read.
 | A turn signal relay's tick and softer tock, one flasher cycle per 0.9 s beat, following steering position or assisted lane-change direction; an armed exit repeats on the right from half a mile out (`EXIT_BLINKER_MI`) until ramp entry, cancellation, or a missed exit | Mechanical blinker | indicator tick, automatic locator | `vehicle/turn_signal` |
 | The turn signal stalk clicking back, centred and quieter, when the steering cue ends, the exit position is set, or a running exit blinker is canceled; assisted lane changes instead finish with Lane line crossed | Blinker off | signal tone (a different sound since 2026-09-29), cancel chime, all-clear, "exit lane set" tone | `vehicle/turn_signal_off` |
 | One rumble hit with nothing held after it, unattached to a steering correction -- fatigue or a momentary catch | Rumble strip, single hit | single tap, fatigue rumble | `vehicle/rumble_strip` |
+| A quick high double chirp from one side: a vehicle is in the lane on that side and the driver is steering or signaling toward it, on lane keeping partial or full | Blind spot chirp | blind spot warning, lane change warning, side alert | `assist/blind_spot_chirp`, `driving_core/assist_cues.rs` |
+| The low rising two-note tone when low-speed cruise locks onto a slower vehicle ahead and starts matching its speed | Cruise following | keeper lock, follow lock, lead lock, adaptive cruise lock | `assist/keeper_lock`, `sim::keeper_follow::KeeperFollow` |
+| The soft falling two-note tone when curve assistance starts braking for a bend | Curve assistance slowing | curve servo (code only), bend tone, curve brake tone | `assist/curve_servo`, `driving_updates/curve_servo.rs` |
 | Grouped bars cut across a whole lane, placed only ahead of a curve that has killed people | Transverse strips | rumble bars, wake-up strips, dead-man's-curve strips | `vehicle/transverse_strips`, `sim/lane_guidance.TRANSVERSE_KEY` |
 | The tick that speeds up as the truck closes on a ramp's stop bar, handing over to the stop bar tone once the bar is close enough that the truck must already be stopping | Stop bar countdown | curve chime (retired 2026-09-18 -- the bend chime no longer exists, and this sound is all that still uses the key), curve bink, bend warning, bar tick | `vehicle/curve_bink`, `DrivingState::update_ramp_bar_audio` |
 | A short confirmation from the side of a deliberate lane crossing, shoulder pull-over, ramp merge, or route exit | Signal tone | confirmation tone, manoeuvre tone | `vehicle/signal_tone` |
@@ -472,7 +492,7 @@ from the words, and synonyms cost them a re-read.
 | Air pressure fallen too low to brake safely | Low air buzzer | low-pressure alarm, air warning | `vehicle/low_air_buzzer` |
 | The parking brake engaging: a hard mechanical clunk of air dumping | Parking brake set | brake set, park brake on | `vehicle/brake_set` |
 | The parking brake releasing, freeing the truck to roll | Parking brake released | brake release, park brake off | `vehicle/brake_release` |
-| The driver's side window, lowered or raised by its motor; with it down the wind rushes in and the outside sounds louder; with it up the birds, insects and rivers outside are muffled | driver window; "Driver window down." / "Driver window up." | window (alone: "window" is also the duty window), cab window, open/closed | `sim/cab.rs CabState` and `Window`, `cab/window_motor`, `cab/wind` |
+| The driver's side window, lowered or raised by its motor; with it down the wind rushes in and the outside sounds louder; with it up the birds, insects and rivers outside are muffled | driver window; "Driver window down." / "Driver window up." | window (alone: it named the retired duty window), cab window, open/closed | `sim/cab.rs CabState` and `Window`, `cab/window_motor`, `cab/wind` |
 | The thumps of pavement seams and bridge joints under the wheels, the tires' hum on steel grate decks, and their volume row | road surface; "Road surface volume" | road texture, road joints, road bumps | `vehicle/seam_steer`, `vehicle/seam_drive`, `vehicle/bridge_joint`, `vehicle/grate_hum`, `Category::Road` |
 | The birds, insects and rivers heard outside the truck, and their volume row | outside sounds; "Outside sounds volume" | nature sounds, ambience, outdoor ambience | `CH_OUTSIDE`, `Category::Outside` |
 | The cab blower, off, low, medium or high | fan; "Fan low." | blower, vent, climate fan | `sim/cab.rs FanSpeed`, `cab/fan` |
@@ -537,14 +557,20 @@ from the words, and synonyms cost them a re-read.
 | The game's own speech synthesizer, played through the sound device, that speaks when no screen reader or system voice can; also a choice on the Main voice and Driving event voice rows | built-in voice | Genny (its engine's name), self-voicing, fallback voice, internal TTS | `hearken::speech::BUILTIN_BACKEND`, `speech_voices::spoken_voice_name` |
 | On Android, a text to speech engine installed on the phone, and the languages and voices it offers; the Settings > Speech rows "Voice engine", "Voice language" and "Speech voice" choose one voice through them | voice engine (always with "voice", since the engine is the truck's); voice language, which is not the Language row (that one is what the game speaks, this one only filters voices) | TTS engine, speech engine, synthesizer, provider, locale | `settings.speech_voice` (one "engine: language: voice" name), `settings_items::voice_groups` |
 | How loud the lane and edge cues are next to everything else | lane and edge cue volume (the Settings > Audio row), with quieter / standard / louder as its values | prominence (what the row said until 1.9, and what the owner could not decode), lane cue loudness, cue intensity | `settings.lane_cue_loudness`, `sim/lane_guidance.CUE_LOUDNESS` |
+| Random road hazards frequency setting under Difficulty and hours of service (`Normal` or `Rare`) | Road hazards: Normal / Road hazards: Rare | hazard difficulty, hazard toggle | `Settings.road_hazards`, `ROAD_HAZARD_MODES`, `hos::road_hazard_scale` |
+| Temporary allowance after receiver unloading puts the driver out of hours to reach the nearest sleep-capable rest stop | Safe-parking grace active to the nearest rest stop.; Out of hours after unloading. Safe-parking grace active to the nearest rest stop.; Passed safe parking without stopping. Safe-parking grace ended. | personal conveyance, HOS grace, exemption | `SafeParkingGrace`, `SafeParkingEvent`, `SafeParkingNotice`, `HosClock::safe_parking_grace` |
+| Regional freight demand and seasonal shifts for a region in Market watch and owner-operator job details | Outbound freight in {region} is strong / thin (an unremarkable region has no line); Produce / Harvest season is lifting outbound freight in {region}; Holiday retail shipping is lifting outbound freight in {region}; Holiday retail deliveries are heavy into {region}; Lane rate: pays about {n} percent above / below average for this corridor. | headhaul, backhaul, deadhead, load-to-truck, FAF5, net balance | `ff_core::models::freight_geography::RegionalBalance`, `regional_market_line`, `Market::summary_for_region` |
+| Fifteen percent shop discount on repairs, tire/brake/engine service, and truck washes for drivers paying operating costs at their home terminal | Home terminal shop discount applied. | loyalty discount, fleet discount, promo | `HOME_GARAGE_DISCOUNT_SHARE`, `home_base::is_at_home_terminal` |
+| Home-terminal ELD clock used for logbook timestamps and daily rollover | Times in {zone}. ("Times in Central Time.") | UTC offset, server time | `home_base::eld_time_zone`, `states/logbook.rs` |
+| Paired two-leg dispatch offer from level 3 where taking both legs stages the second leg on the destination dispatch board | Planned two-load tour; Planned two-load tour: next leg to {city}, {pay} dollars.; Accept two-load tour ({dest1}, then {dest2}); Take first leg only ({dest1}); Second leg of your tour to {dest2} is waiting on the dispatch board.; Tour second leg: | chained load, multi-stop bundle, tour package | `PlannedTourState`, `PlannedTourEvent`, `TourOfferState`, `Job.tour_next_leg`, `Job.tour_leg_number` |
 
 Notes on the entries that are not simple:
 
 **"On duty" does double service, and that is a deliberate accepted cost.** It
 is already the player's own regulatory duty status -- `sim/hos.rs` speaks
 *"on duty, not driving"*, the logbook reads *"Today's totals: driving...,
-on duty not driving..."*, and the duty window is *"the 14-hour clock that
-starts when you go on duty"* two tables up. *Drivers on duty* uses the same
+on duty not driving..."* under Realistic, and the work day is the 14 hours
+after the last rest, two tables up. *Drivers on duty* uses the same
 two words for a different subject: whether somebody ELSE is out working.
 
 Both alternatives were worse. *Drivers board* takes a noun dispatch already
@@ -643,14 +669,17 @@ Every spoken string goes through `Buff.label`, which is what makes that work.
 Game-shop jargon in a trucking sim breaks the fiction and, more practically,
 tells a screen reader user nothing about what they just bought.
 
-**The hours clocks are three separate nouns, and they never share a first
-word.** "At the wheel" is time already driven this shift, "driving time left"
-is what remains of the 11-hour clock, and the "duty window" is the 14-hour one
-that can close first. The dedicated keys lead with those nouns so a driver
-knows which key landed before any number arrives; "hours left", "hours driven",
-and "hours until a break" all open on "hours" and are exactly what not to say.
-Hours at the wheel are not "hours on the road" either: the run's clock is a
-different number, and a shift can span several runs.
+**Each hours limit has one sentence while time is left and one when it is
+spent.** Driving time, the break, the work day and weekly hours each say
+"{time} of driving left. Then a 10-hour rest." or "Out of driving hours. Take
+a 10-hour rest." in the same words on every key, notice and summary
+(`HoursLimit`, `HoursState` in `sim/hos/hours_state.rs`). Time already driven
+is "driven", and the run's clock is a different number: a shift can span
+several runs. "Hours left", "hours driven" and "hours until a break" are what
+not to say. Under Relaxed no spoken line outside the logbook names the work
+day, weekly hours, a restart or duty, and a test enforces it
+(`sim/hos/tests_relaxed_words.rs`). "Duty window" and "cycle" were retired on
+2026-12-10 because players could not tell them from driving time.
 
 **"Traffic" needs a qualifier.** Simulated vehicles around the truck and
 reported incidents on the road ahead are different systems the player can act
@@ -732,9 +761,10 @@ the truck itself is slowing for the ramp, not reacting to someone else's
 merge.
 
 **The dodgeable hazard call is "Change lanes or brake!", and it ends by
-naming the open lane.** The same phrase the help teaches, followed by the
-lane answer in the L key's own words: "Left lane open.", "Right lane open.",
-or "Either lane open." (owner, 2026-09-01, on I-90 with adaptive cruise on:
+naming the open side.** The same phrase the help teaches, followed by the
+lane answer in the L key's own words: "Open on your left.", "Open on your
+right.", or "Open on both sides." (side words since 2026-12-09, when roads
+got every lane the map has; it named the lane before. Owner, 2026-09-01, on I-90 with adaptive cruise on:
 the bare call left a blind driver guessing whether a lane change was even
 possible, and the game already knew). The side is read the way a lane change
 is refused -- the lane exists, it is not coned off, and nobody is holding it
@@ -742,8 +772,8 @@ over the window the change takes -- so the call never names a lane a tap
 would refuse. Where nothing is open, on a one-lane road or with both
 neighbours held, the call is "Brake!" and ends "No lane open.", and the
 hazard is not dodgeable at all. Terse keeps the thing and the lane answer
-and drops the opener ("Slow car right ahead. Left lane open."): the named
-lane says everything the opener did. "Brake or swerve!" was a terse-only
+and drops the opener ("Slow car right ahead. Open on your left."): the named
+side says everything the opener did. "Brake or swerve!" was a terse-only
 synonym for the game's most safety-critical cue and is exactly what this
 table exists to prevent. The lane change leads the braking (owner,
 2026-08-17): both actions stay on offer, because a driver who cannot see the

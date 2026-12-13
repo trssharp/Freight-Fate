@@ -35,7 +35,8 @@ fn in_washington(key: &str) -> bool {
 #[test]
 fn the_trailer_limit_matches_the_data() {
     let data = ferries().expect("ferries.json loads");
-    assert_eq!(data.load_limits.max_trailer_ft.value, MAX_TRAILER_FT);
+    let route = data.route("BEL", "HNS").expect("Bellingham to Haines");
+    assert_eq!(data.max_trailer_ft(route), MAX_TRAILER_FT);
 }
 
 #[test]
@@ -81,8 +82,10 @@ fn no_ferry_load_is_over_the_ramp_limit() {
                 }
                 seen += 1;
                 let gross = tare_lb + job.weight_tons * 2000.0;
+                let ferry = job.ferry.as_ref().expect("a ferry load");
+                let route = data.route(&ferry.from, &ferry.to).expect("its route");
                 assert!(
-                    gross_rides_lb(data, gross),
+                    gross_rides_lb(data, route, gross),
                     "{} lb from {city} to {}",
                     gross.round(),
                     job.destination
@@ -95,8 +98,12 @@ fn no_ferry_load_is_over_the_ramp_limit() {
     assert!(seen > 0, "no ferry loads drawn");
 }
 
-fn gross_rides_lb(data: &crate::data::ferries::FerryData, gross: f64) -> bool {
-    crate::models::jobs::ferry_lane::gross_rides(data, gross)
+fn gross_rides_lb(
+    data: &crate::data::ferries::FerryData,
+    route: &crate::data::ferries::FerryRoute,
+    gross: f64,
+) -> bool {
+    crate::models::jobs::ferry_lane::gross_rides(data, route, gross)
 }
 
 #[test]
@@ -190,7 +197,10 @@ fn a_load_that_goes_by_road_never_goes_by_ferry() {
 #[test]
 fn a_board_with_no_ferry_lane_draws_as_before() {
     for (city, carrier, level) in [
-        ("chicago_il_us", "northstar", 12),
+        // A cross-border carrier at Chicago reaches Newfoundland by ferry
+        // since 2026-12-09, so the Chicago board uses a carrier with no
+        // border authority.
+        ("chicago_il_us", "des_plaines_cartage", 12),
         ("dallas_tx_us", "roadstead_owner_operator", 5),
         ("denver_co_us", "musselshell_freight", 3),
     ] {
@@ -270,6 +280,7 @@ fn no_carrier_starts_a_driver_in_an_alaska_port_town_where_only_a_ferry_leaves()
 
 #[test]
 fn a_ferry_reposition_goes_to_the_far_port_on_a_ship_that_carries_a_loaded_truck() {
+    use crate::models::jobs::cross_border::{CarrierBase, LaneAuthority};
     use crate::models::jobs::relay::{ferry_reposition, RelayRequest};
     let world = get_world();
     let data = ferries().unwrap();
@@ -281,7 +292,7 @@ fn a_ferry_reposition_goes_to_the_far_port_on_a_ship_that_carries_a_loaded_truck
         carrier_key: Some("great_lakes_training"),
         direct_freight: false,
         seed: 3,
-        lane_authority: None,
+        lane_authority: Some(LaneAuthority::for_own_authority(CarrierBase::Us, false)),
     };
     // The shortest crossing that carries a loaded truck to a town with a
     // load wins: from Skagway that is Juneau on the Bellingham ship, not
@@ -465,6 +476,7 @@ fn an_empty_crossing_is_booked_on_the_first_boat_that_takes_the_tractor() {
     // A reposition crosses with no trailer, so the Skagway day boat to
     // Juneau (60 feet, too short for a loaded truck) takes it. The driver
     // holds the refrigerated certificate, which Juneau's seafood needs.
+    use crate::models::jobs::cross_border::{CarrierBase, LaneAuthority};
     use crate::models::jobs::ferry_lane::book;
     use crate::models::jobs::relay::{ferry_reposition, RelayRequest};
     let world = get_world();
@@ -477,7 +489,7 @@ fn an_empty_crossing_is_booked_on_the_first_boat_that_takes_the_tractor() {
         carrier_key: Some("great_lakes_training"),
         direct_freight: false,
         seed: 3,
-        lane_authority: None,
+        lane_authority: Some(LaneAuthority::for_own_authority(CarrierBase::Us, false)),
     };
     let job = ferry_reposition(world, &request, data, (0.0, FerryClock::CAREER)).unwrap();
     let load = job.ferry.as_ref().unwrap();

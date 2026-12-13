@@ -146,6 +146,7 @@ mod gestures;
 mod holder;
 mod lifeline;
 mod protocol;
+pub mod street_readout;
 mod tilt;
 
 pub use ears::{install_ears, Ears, SharedEars};
@@ -400,16 +401,17 @@ fn fatigue_state_line(
                 format!("; co_driver_handback {reason}")
             });
         format!(
-            "; co_driver_shift {}; co_driver_left {left}{rest}{rules}{handback}",
-            shift.key()
+            "; co_driver_shift {}; co_driver_left {left}{rest}{rules}{handback}; parked_rest {}",
+            shift.key(),
+            o.parked_rest
         )
     });
     format!(
         "STATE: alertness {}; nod {} ({timer:.2} {unit}); nod_misses {}; lift_owed {lift}; \
          rest_call {rest_call}; runaway {}{gate}{arrival}{co_driver}; jake_zone {}; touch_mode {}; recognizer {recognizer}; road_offer {}; \
-         touch_clutch {}; lane {}; lane_push {}; window {}; wipers {}; fan {} ({}); glass {} ({:.2}, issue {}, frost {:.2}, fog {:.2}); outside {} ({}, {}); water {} (last river named: {}); bridge {}; road_surface {}, {}; \
-         tire song {}; structure {}; chain_control {}; bond {}; full_night {}; chains {}; abs {}; drive_traction {}; trailer_sway {}; mirror_glance {}; \
-         predictive_cruise {}; assisted_lane_change {}; lane_keep_availability {}; driving_physics {}; chain_worker {}; chain_stop {}; chain_wear {:.3} at {:.2} mph; \
+         touch_clutch {}; lane {}; lane_push {}; window {}; wipers {}; fan {} ({}); glass {} ({:.2}, issue {}, frost {:.2}, fog {:.2}); outside {} ({}, {}); water {} (last water named: {}); bridge {}; road_surface {}, {}; \
+         tire song {}; structure {}; chain_control {}; bond {}; full_night {}; chains {}; abs {}; drive_traction {}; climb {}; trailer_sway {}; mirror_glance {}; \
+         predictive_cruise {}; assisted_lane_change {}; lane_keep_availability {}; driving_physics {}; town_pass {}; in_passed_town {}; chain_worker {}; chain_stop {}; chain_wear {:.3} at {:.2} mph; \
          air {:.1} psi; brake {:.2}{}; jake {}; turbo {}; driveline {}; weather_service {}; weather_station {}; app {}.",
         o.alertness.key(),
         o.nod.key(),
@@ -451,12 +453,15 @@ fn fatigue_state_line(
         o.chains.key(),
         o.abs.label(),
         o.drive_traction.label(),
+        o.climb.label(),
         o.trailer_sway.label(),
         o.mirror_glance.label(),
         o.predictive_cruise.key(),
         o.assisted_lane_change.key(),
         o.lane_keep_availability.key(),
         o.driving_physics.as_str(),
+        o.town_pass.as_str(),
+        o.in_passed_town,
         o.chain_worker.key(),
         o.chain_stop.map_or("none", |kind| kind.key()),
         o.chain_wear_pct,
@@ -830,19 +835,17 @@ impl AgentPolicy {
                                 o.mirror_glance = glance;
                             }
                         }
-                        text.push_str(&fatigue_state_line(
-                            &o,
-                            mode,
-                            self.fingers.phase_key(),
-                            place,
-                        ));
+                        let line = fatigue_state_line(&o, mode, self.fingers.phase_key(), place);
+                        let line = line.strip_suffix('.').unwrap_or(&line);
+                        text.push_str(&format!("{line}{}.", input.country_words_state()));
                     }
                     None => text.push_str(&format!(
-                        "STATE: touch_mode {}; recognizer {}{}; app {}.",
+                        "STATE: touch_mode {}; recognizer {}{}; app {}{}.",
                         mode.key(),
                         self.fingers.phase_key(),
                         input.dispatch_board_state().unwrap_or_default(),
-                        place.key()
+                        place.key(),
+                        input.country_words_state()
                     )),
                 }
                 text.push_str(&format!("\nTILT: {}.", input.tilt_status()));
@@ -863,11 +866,16 @@ impl AgentPolicy {
                 }
                 text.push_str(&format!("\nBUSINESS: {}.", input.business_state()));
                 text.push_str(&format!("\nHOURS: {}.", input.hours_state()));
+                text.push_str(&format!("\nSLICK ROAD: {}.", input.slick_road_state()));
                 text.push_str(&format!("\nFERRY: {}.", input.ferry_state()));
                 if let Some(load) = input.ferry_load_state() {
                     text.push_str(&format!("\nFERRY LOAD: {load}."));
                 }
                 text.push_str(&format!("\nCARRYOVER: {}.", input.carryover_state()));
+                text.push_str(&format!(
+                    "\nHOME TIME: {}.",
+                    input.carrier_home_time_state()
+                ));
                 text.push_str(&format!("\nDUTY: {}.", input.duty_state()));
             }
             let _ = waiting.reply.send(Ok(text));
@@ -1148,6 +1156,10 @@ impl AgentPolicy {
                                     l.hours_aboard
                                 )
                             });
+                            let street = o
+                                .street
+                                .as_ref()
+                                .map_or(String::new(), |line| format!(" {line}"));
                             let rear =
                                 o.rear_trailer
                                     .map_or(String::new(), |(swing, whip, eased)| {
@@ -1159,10 +1171,11 @@ impl AgentPolicy {
                             format!(
                                 "INSPECTOR (ground truth, not ears): mile {:.2}. Speed {:.0} mph, \
                              limit {}. Air ready: {}. Parking brake: {}. Speed control armed: \
-                             {}. Keeper: {}. Cruise: {}. Hazard active: {}. Pull-over active: \
+                             {}. Keeper: {}. Cruise: {}. Clock: x{:.1}, {}. Hazard active: {}. Pull-over active: \
                              {}. Off pavement: {}. Truck damage: {:.0}%. Cargo damage: \
                              {:.0}%. Engine: {:.0} rpm, gear {}, throttle {:.2}, sound load \
-                             {:.2}. {rear}{}{cattle}",
+                             {:.2}. Wheels: {:.1} mph, grade {:+.2}%, grip {:.3}, drive {:.0} N \
+                             of {:.0} N, resisting {:.0} N. {rear}{}{cattle}{street}",
                                 o.position_mi,
                                 o.speed_mph,
                                 o.speed_limit_mph.map_or("not read yet".to_string(), |mph| {
@@ -1181,6 +1194,8 @@ impl AgentPolicy {
                                 )),
                                 o.cruise_set_mph
                                     .map_or("off".to_string(), |mph| format!("set {mph:.0}")),
+                                o.time_scale,
+                                o.traffic_clock,
                                 o.hazard_active,
                                 o.pull_over_active,
                                 o.off_pavement,
@@ -1190,6 +1205,12 @@ impl AgentPolicy {
                                 o.engine.gear,
                                 o.engine.throttle,
                                 o.engine.sound_load,
+                                o.engine.speed_mph,
+                                o.engine.grade * 100.0,
+                                o.engine.grip,
+                                o.engine.drive_force_n,
+                                o.engine.traction_limit_n,
+                                o.engine.resistance_n,
                                 fatigue_state_line(
                                     &o,
                                     input.touch_mode(),
@@ -1366,7 +1387,15 @@ pub fn run(reset: bool, launch: Option<LaunchAt>, operator_keys: bool, staging: 
     // search should refuse cleanly rather than boot a game.
     let staged = match launch {
         None => None,
-        Some(at) => match discover(&at.feature, at.origin, at.destination, at.seed, 1, None) {
+        Some(at) => match discover(
+            &at.feature,
+            at.origin,
+            at.destination,
+            at.seed,
+            1,
+            None,
+            None,
+        ) {
             Ok((hit, opts, found, _)) => {
                 eprintln!("Launching at ({found} match(es)): {}", hit.describe());
                 Some((hit, opts))

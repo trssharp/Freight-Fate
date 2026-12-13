@@ -20,6 +20,8 @@ use freight_fate::states::driving_team::TeamMode;
 use freight_fate::states::driving_updates::after_crossing::AfterCrossing;
 use freight_fate::states::driving_updates::fatigue::hours_rules_line;
 
+use crate::states_driving_team_sleep_jump::a_scale_wanting_the_truck_in;
+
 const DT: f64 = 1.0 / 60.0;
 const MPS_PER_MPH: f64 = 1.0 / 2.236_936;
 const CLEAR_ROW: &str = "Answer the officer's questions and hand over your documents";
@@ -159,7 +161,7 @@ const NORTH: &[&str] = &[
 const HUNTINGDON: &str = "Abbotsford-Huntingdon Port of Entry";
 
 const CA_RULES_LINE: &str =
-    "Canadian hours rules: 13 hours of driving and 14 on duty in a 16-hour window.";
+    "Canadian hours rules: 13 hours of driving and 14 on duty in a 16-hour work day.";
 const KM_LINE: &str = "Speeds and distances are in kilometers now.";
 
 fn booth_cleared(harness: &PlaytestHarness, booth: &BorderBooth) -> bool {
@@ -215,6 +217,12 @@ fn co_driver_drives_through(
         d.truck_mut().velocity_mps = mph * MPS_PER_MPH;
         d.engage_cruise(ctx, mph, false);
     });
+    if mode == TeamMode::SleepThrough {
+        // Driven live past the booth: with nothing else left to drive, the
+        // slept shift would pass on to the receiver's gate and hand back.
+        let scale_at = booth.at_mi + 3.0;
+        harness.with_drive(move |d, _| a_scale_wanting_the_truck_in(d, scale_at));
+    }
     hand_over(&mut harness, mode);
     let past = booth.at_mi + 0.5;
     let at_booth = booth.at_mi;
@@ -322,7 +330,7 @@ fn what_changed_at_a_line_waits_for_the_player_to_have_the_wheel() {
     let cities = ["fort_nelson_bc_ca", "watson_lake_yt_ca"];
     let mut harness = on_the_road(&cities, 3.0);
     hand_over(&mut harness, TeamMode::RideAlong);
-    let rules_line = hours_rules_line(HosRules::CanadaNorth60);
+    let rules_line = hours_rules_line(HosRules::CanadaNorth60, "relaxed");
     harness.with_drive(move |d, ctx| {
         d.queue_crossing_call("Crossing into Yukon.", None, None);
         d.queue_after_crossing(
@@ -678,6 +686,11 @@ fn handed_over_at_the_booth_after_the_player_cleared(mode: TeamMode) {
         d.speed_control_paused_at_stop && d.cruise_mph.is_none() && d.keeper_mph.is_none()
     });
     assert!(paused, "the booth leaves speed control paused");
+    if mode == TeamMode::SleepThrough {
+        // Driven live past the booth, as in `co_driver_drives_through`.
+        let scale_at = booth.at_mi + 6.0;
+        harness.with_drive(move |d, _| a_scale_wanting_the_truck_in(d, scale_at));
+    }
     hand_over(&mut harness, mode);
     let past = booth.at_mi + 3.0;
     let mut fastest_over = f64::MIN;

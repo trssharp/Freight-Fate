@@ -26,6 +26,9 @@ use crate::models::trucks::truck_model;
 use crate::music::MenuMusicProfile;
 
 impl StandingProfile for Profile {
+    fn home_words(&self) -> crate::models::country_words::CountryWords {
+        Profile::home_words(self)
+    }
     /// Dispatch trust, the termination floor and the business gates all read
     /// the record-adjusted number, never the raw ledger.
     fn career_reputation(&self) -> f64 {
@@ -197,6 +200,9 @@ impl CareerProfile for Profile {
     }
     fn owner_operator_eligible(&self) -> bool {
         owner_operator_eligibility(self).0
+    }
+    fn base_country(&self) -> &str {
+        Profile::base_country(self)
     }
     fn authority_readiness_eligible(&self) -> bool {
         authority_readiness_eligibility(self).0

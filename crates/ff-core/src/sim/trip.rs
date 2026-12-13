@@ -39,16 +39,22 @@ mod pavement;
 mod place_time;
 mod placement;
 mod rivers;
+mod stray_postings;
 mod streets;
+mod through_towns;
+mod town_passes;
 mod update;
 mod zones;
 pub use zones::keep_exits_open;
 
 pub use lookups::LaneRun;
+pub use stray_postings::StrayRun;
 pub use streets::{
     is_gate_zone_reason, is_highway_zone_reason, is_street_zone_reason, spoken_zone, LOT_ZONE,
     STOP_STREET_ZONE, STREET_ZONE, YARD_ZONE,
 };
+pub use through_towns::is_town_bend;
+pub use town_passes::{TownRunJudged, TownRunVerdict};
 
 /// A stop is announced ("stop ahead") when it first comes within this many
 /// miles ahead; `restore` seeds this SAME window as already-announced so a
@@ -178,12 +184,19 @@ pub struct TripOptions {
     pub bobtail: bool,
     pub destination_label: String,
     pub destination_approach_mi: Option<f64>,
+    /// See [`Trip::arrival_facility`].
+    pub arrival_facility: Option<(String, String)>,
     pub local_state: String,
     pub outbound: bool,
     /// The streets from an exit to a road stop's lot, not to a facility.
     pub road_stop: bool,
     /// The world the route names its cities in; the session world when None.
     pub world: Option<&'static World>,
+    /// Hold the highway's limit through short towns the route only passes,
+    /// at a compressed driving mode (`sim::town_pass`). Off by default, so a
+    /// trip reads every posted limit unless it asks; the game sets it on
+    /// every trip.
+    pub hold_passed_towns: bool,
 }
 
 impl Default for TripOptions {
@@ -201,11 +214,13 @@ impl Default for TripOptions {
             parking_provider: None,
             bobtail: false,
             destination_label: String::new(),
+            arrival_facility: None,
             destination_approach_mi: None,
             local_state: String::new(),
             outbound: false,
             road_stop: false,
             world: None,
+            hold_passed_towns: false,
         }
     }
 }
@@ -254,6 +269,12 @@ pub struct Trip {
     /// Local approach road between the highway and this run's gate, from the
     /// destination facility's own approach record.
     pub destination_approach_mi: Option<f64>,
+    /// The city key and facility name this run ends at, when it ends at a
+    /// facility. An exit with no number becomes the destination exit only
+    /// where a street chain from its ramp to this facility is baked
+    /// (`destination_exit::scan_destination_exit`); without one the run
+    /// keeps the numbered exit it always had.
+    pub arrival_facility: Option<(String, String)>,
     /// Which state's vehicle code governs this run's local streets.
     pub local_state: String,
     /// Which END of a facility street chain the gate is at: driven outbound
@@ -287,6 +308,10 @@ pub struct Trip {
     pub waiting: bool,
     /// set by the UI layer; gates inspections
     pub hos_violation: bool,
+    /// The full hours rules are in force (Realistic), so a wait is worded
+    /// as on-duty time. Under Relaxed on-duty time limits nothing and goes
+    /// unsaid (Orinks, 2026-12-09). The game sets it every frame.
+    pub full_hours_rules: bool,
     /// How much more often than a clean driver a routine roadside inspection
     /// stops this truck (`roadside_inspection::roadside_inspection_scale`):
     /// set by the UI layer from the safety record, the hours mode and the
@@ -341,6 +366,13 @@ pub struct Trip {
     /// from then on. See [`Trip::join_highway_after_streets`].
     pub town_streets_driven: Option<(f64, f64)>,
     pub town_ends: Vec<crate::sim::town_limits::TownEnds>,
+    /// Where an Interstate route passes a town, and the town miles before
+    /// the receiver's exit and past the origin's on-ramp: the truck is on
+    /// the Interstate there. See `sim::through_town`.
+    pub through_towns: Vec<crate::sim::through_town::ThroughTown>,
+    /// Whether passed towns are held at highway speed: the setting and the
+    /// driving mode in force. See `sim::town_pass`.
+    pub town_pass: crate::sim::town_pass::TownPass,
     /// True while the player is on an exit ramp that ends in a light or a
     /// stop sign; pins the clock to real time.
     pub controlled_ramp: bool,
@@ -381,6 +413,10 @@ pub struct Trip {
     /// nothing.
     pub border_reminder_hold_mi: Option<f64>,
     pub exit_approach_release_s: f64,
+    /// How hard the clock is held while the truck closes on a slower
+    /// vehicle in its lane; the driving state feeds it every frame
+    /// (`ff_core::sim::traffic_clock`).
+    pub traffic_clock: crate::sim::traffic_clock::TrafficClock,
     pub announced_chain_law: HashSet<String>,
     /// Whether a chain law is posted (`chain_control`): moved only by
     /// `refresh_chain_control`, read by `chain_law_level`.
@@ -522,6 +558,10 @@ impl Trip {
             weather_refresh_issue_announced: false,
             windshield_clarity: 1.0,
             time_scale: opts.time_scale,
+            town_pass: crate::sim::town_pass::TownPass::new(
+                opts.hold_passed_towns,
+                opts.time_scale,
+            ),
             hazard_scale,
             start_hour,
             career_hours: opts.career_hours,
@@ -532,6 +572,7 @@ impl Trip {
             parking_provider: opts.parking_provider,
             bobtail: opts.bobtail,
             destination_label: opts.destination_label,
+            arrival_facility: opts.arrival_facility,
             destination_approach_mi: opts.destination_approach_mi,
             local_state: opts.local_state,
             outbound: opts.outbound,
@@ -549,6 +590,7 @@ impl Trip {
             facility_leg: 0,
             waiting: false,
             hos_violation: false,
+            full_hours_rules: false,
             roadside_inspection_scale: 1.0,
             roadcheck_blitz: false,
             seed,
@@ -581,6 +623,7 @@ impl Trip {
             posts: Vec::new(),
             curves: Vec::new(),
             town_ends: Vec::new(),
+            through_towns: Vec::new(),
             town_streets_driven: None,
             controlled_ramp: false,
             dock_run_in: false,
@@ -595,6 +638,7 @@ impl Trip {
             scale_reminder_hold_mi: None,
             border_reminder_hold_mi: None,
             exit_approach_release_s: 0.0,
+            traffic_clock: Default::default(),
             announced_chain_law: HashSet::new(),
             chain_control: Default::default(),
             chain_law_lift_to_speak: None,
@@ -645,12 +689,17 @@ impl Trip {
         };
         // Before anything reads a limit: the zones, posts and stops do.
         trip.town_ends = trip.place_town_ends();
+        // Read from the town ends, and read by everything below that reads
+        // a limit, traffic included.
+        trip.through_towns = trip.place_through_towns();
+        trip.sync_traffic_held_road();
         // The same order as the Python constructor: every seeded draw below
         // happens in this sequence.
         let (start_timezone, crossings) = trip.compute_timezone_crossings();
         trip.start_timezone = start_timezone;
         trip.timezone_crossings = crossings;
         trip.last_timezone = start_timezone;
+        trip.weather.set_zone(start_timezone);
         trip.stops = trip.place_stops();
         trip.traffic_manager.spawn_initial_traffic();
         trip.zones = trip.place_zones();
@@ -668,8 +717,19 @@ impl Trip {
         // the city mileposts, so they are placed after all of them.
         trip.posts = trip.place_enforcement_posts();
         let posts = trip.posts.clone();
-        trip.traffic_manager.add_enforcement_traffic(&posts);
+        let police_words: Vec<(f64, crate::models::country_words::CountryWords)> = posts
+            .iter()
+            .map(|post| (post.at_mi, trip.police_words_at(post.at_mi)))
+            .collect();
+        trip.traffic_manager
+            .add_enforcement_traffic_in(&posts, |at_mi| {
+                police_words.iter().find(|(at, _)| *at == at_mi).map_or(
+                    crate::models::country_words::CountryWords::Us,
+                    |(_, words)| *words,
+                )
+            });
         trip.curves = trip.place_curves();
+        trip.drop_through_town_bends();
         if trip.outbound {
             // Pulling OUT of a yard starts the truck already standing inside
             // the gate zone, and you do not "enter" a zone you begin in
@@ -717,6 +777,22 @@ impl Trip {
     /// time must read this, never `time_scale`.
     pub fn effective_time_scale(&self) -> f64 {
         let full = self.time_scale;
+        let scale = self.time_scale_before_traffic();
+        // Closing on a slower vehicle: no more compression than the road left
+        // can take the closing speed off in (`traffic_clock`).
+        match self.traffic_clock.cap(full) {
+            Some(cap) => scale.min(cap.max(full.min(1.0))),
+            None => scale,
+        }
+    }
+
+    /// [`Trip::effective_time_scale`] before the traffic hold: the clock the
+    /// road would run on with no slower vehicle ahead. Adaptive cruise plans
+    /// its approach on this one, so it starts easing off while the clock is
+    /// still compressed instead of holding its speed until the hold has
+    /// dragged the clock down to real time.
+    pub fn time_scale_before_traffic(&self) -> f64 {
+        let full = self.time_scale;
         if self.waiting && self.truck.parking_brake && self.truck.speed_mph() < 1.0 {
             // Deliberate waiting fast-forwards the compressed pacings. Real
             // time promises the wall clock, parked included.
@@ -735,9 +811,7 @@ impl Trip {
             let eased = 1.0 - self.exit_approach_release_s / EXIT_APPROACH_RELEASE_S;
             return real + (full - real) * eased;
         }
-        let floor = LOW_SPEED_TIME_SCALE.min(full);
-        let ramp = (self.truck.speed_mph() / FULL_COMPRESSION_MPH).min(1.0);
-        let paced = floor + (full - floor) * ramp;
+        let paced = crate::sim::limit_ease::paced_time_scale(full, self.truck.speed_mph());
         // Easing into a corner's brake point, the mirror of the exit release
         // above: the clock slides down to real time rather than dropping to it.
         let real = full.min(1.0);

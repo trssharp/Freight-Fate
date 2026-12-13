@@ -18,6 +18,10 @@ use crate::pyfmt::{fmt_f, fmt_grouped, py_str_float, round_py_n};
 use crate::speech_text::{the_city, typed_name};
 
 mod board;
+#[cfg(test)]
+mod board_draw_tests;
+#[cfg(test)]
+mod cattle_sweep_tests;
 pub mod cross_border;
 #[cfg(test)]
 mod cross_border_tests;
@@ -27,22 +31,25 @@ pub mod hazmat;
 pub mod hos_stops;
 #[cfg(test)]
 mod own_authority_board_tests;
+mod posted_route;
 pub mod relay;
 #[cfg(test)]
 mod team_tests;
 #[cfg(test)]
 mod tests;
+pub mod tour;
 mod urgency;
 #[cfg(test)]
 mod urgency_tests;
 
 pub use board::{
-    reachable_cities, reachable_cities_for, reachable_cities_with, turn_angle_deg, Candidate,
-    JobBoard, OfferOptions,
+    city_heading_progress, reachable_cities, reachable_cities_for, reachable_cities_with,
+    turn_angle_deg, Candidate, JobBoard, OfferOptions,
 };
 pub use deadline::{
-    curve_ceilings, departure_deadline_hours, dispatch_deadline_hours, fair_active_deadline,
-    minimum_pay_for_level, plan_hos, remaining_route_hos_plan, required_hours, route_drive_hours,
+    curve_ceilings, departure_deadline_hours, dispatch_deadline_hours,
+    dispatch_deadline_hours_for_mode, fair_active_deadline, minimum_pay_for_level, plan_hos,
+    plan_hos_for_mode, remaining_route_hos_plan, required_hours, route_drive_hours,
     route_drive_hours_over, route_planning_limit, route_required_hours, segment_hours,
     start_counts, team_deadline_hours, team_required_hours, CurveBand, HosPlan,
     ACTIVE_TRIP_FAIRNESS_SLACK, DEADLINE_AVG_MPH, DEADLINE_DISPATCH_MIN_SLACK_H,
@@ -51,6 +58,7 @@ pub use deadline::{
     LONG_HAUL_MINIMUM_RATE_BY_LEVEL, SHORT_HAUL_FULL_PREMIUM_MI, SHORT_HAUL_RATE_BY_LEVEL,
     SHORT_HAUL_TAPER_END_RATE_BY_LEVEL,
 };
+pub use posted_route::posted_route;
 
 pub use urgency::{
     LoadUrgency, FLEXIBLE_LOAD_PAY_MULT, FLEXIBLE_LOAD_SHARE, FLEXIBLE_LOAD_SLACK_RANGE,
@@ -59,9 +67,9 @@ pub use urgency::{
 
 mod catalog;
 pub use catalog::{
-    cargo_type, credentials_clause, endorsement_label, facility_cargo, facility_cargo_table,
-    market_tag_cargo_bonus, CargoType, CARGO_CATALOG, FACILITY_SELECTION_WEIGHTS,
-    MARKET_TAG_CARGO_BONUS,
+    cargo_type, credentials_clause, credentials_clause_in, endorsement_label, facility_cargo,
+    facility_cargo_table, market_tag_cargo_bonus, CargoType, CARGO_CATALOG,
+    FACILITY_SELECTION_WEIGHTS, MARKET_TAG_CARGO_BONUS,
 };
 
 pub fn facility_label(location_type: &str) -> String {
@@ -149,6 +157,8 @@ pub struct Job {
     /// the shipper's yard and dock draws are seeded from.
     pub dispatched_mi: f64,
     pub pay: f64,
+    /// Empty-leg pay already included in a relayed load's posted pay.
+    pub(crate) relay_deadhead_pay: f64,
     pub deadline_game_h: f64,
     /// market multiplier already applied to pay
     pub market_mult: f64,
@@ -178,6 +188,12 @@ pub struct Job {
     // have needed one). Spoken so the long number reads as the law, not
     // dispatcher generosity.
     pub deadline_covers_rest: bool,
+    /// That rest is the 8-hour Canadian night: the route stays in Canada
+    /// (`HosPlan::eight_hour_nights`).
+    pub deadline_rest_canadian: bool,
+    /// The deadline also budgets a 34-hour (or 36-hour in Canada) weekly cycle
+    /// restart under realistic HOS.
+    pub deadline_covers_restart: bool,
     /// A team load: booked for a driver and a co-driver taking turns, so its
     /// deadline allows no 10-hour break and it pays more.
     pub team: bool,
@@ -190,6 +206,16 @@ pub struct Job {
     pub urgency: LoadUrgency,
     /// A load that rides a ferry: its crossing, fare and passage.
     pub ferry: Option<ferry_lane::FerryLoad>,
+    /// Regional directional lane rate multiplier already applied to pay (`1.0` when neutral/untracked).
+    pub lane_rate_mult: f64,
+    /// Career clock hour (`profile.game_hours`) when the freight is ready to load, or `None` when ready now.
+    pub ready_at_game_h: Option<f64>,
+    /// Optional follow-on leg for a planned two-load tour, waiting at the destination city.
+    pub tour_next_leg: Option<Box<Job>>,
+    /// Tour leg indicator: `0` = standalone, `1` = accepted leg 1 of a tour, `2` = leg 2 of a tour.
+    pub tour_leg_number: u8,
+    /// Off-duty owner-operator personal road trip: zero deadline, zero hours-of-service burn.
+    pub personal_road_trip: bool,
 }
 
 /// Seasonal weight restriction recorded when a job is dispatched.
@@ -217,6 +243,9 @@ pub struct DescribeOptions<'a> {
     /// Say the load's weight in metric tonnes, for a player whose readouts
     /// are in kilometers; US tons otherwise.
     pub metric: bool,
+    /// The career's licence and training words, for the credentials a load
+    /// requires.
+    pub words: crate::models::country_words::CountryWords,
 }
 
 /// "Buffalo to Jamestown, New York", naming the state once when both
@@ -266,6 +295,7 @@ impl Job {
             distance_mi,
             dispatched_mi: 0.0,
             pay,
+            relay_deadhead_pay: 0.0,
             deadline_game_h,
             market_mult: 1.0,
             origin_type: "terminal".to_string(),
@@ -280,12 +310,25 @@ impl Job {
             origin_spoken: String::new(),
             destination_spoken: String::new(),
             deadline_covers_rest: false,
+            deadline_rest_canadian: false,
+            deadline_covers_restart: false,
             seasonal_weight_limit: None,
             team: false,
             hazmat: hazmat::default_commodity(cargo.key),
             urgency: LoadUrgency::Standard,
             ferry: None,
+            lane_rate_mult: 1.0,
+            ready_at_game_h: None,
+            tour_next_leg: None,
+            tour_leg_number: 0,
+            personal_road_trip: false,
         }
+    }
+
+    /// Hours remaining until this pickup is ready (`0.0` when ready now).
+    pub fn pickup_wait_h(&self, now_game_h: f64) -> f64 {
+        self.ready_at_game_h
+            .map_or(0.0, |ready| (ready - now_game_h).max(0.0))
     }
 
     /// Dispatch sent the truck a longer road than the board posted, for
@@ -370,7 +413,8 @@ impl Job {
         let endorsement = if self.cargo.credentials.is_empty() {
             String::new()
         } else {
-            format!(" Requires {}.", credentials_clause(self.cargo.credentials))
+            let credentials_clause = credentials_clause_in(self.cargo.credentials, opts.words);
+            format!(" Requires {credentials_clause}.")
         };
         // Whole sentences, so a catalog has each one with its words.
         let tons = fmt_f(self.weight_tons, 0);
@@ -426,7 +470,9 @@ impl Job {
             opts.distance_text.to_string()
         };
         let hours = fmt_f(self.deadline_game_h, 0);
-        let terms = if self.deadline_covers_rest && !self.team {
+        let terms = if self.deadline_covers_rest && !self.team && self.deadline_rest_canadian {
+            format!("{distance}, deadline {hours} hours with an 8-hour rest.")
+        } else if self.deadline_covers_rest && !self.team {
             format!("{distance}, deadline {hours} hours with a 10-hour rest.")
         } else {
             format!("{distance}, deadline {hours} hours.")
@@ -526,12 +572,32 @@ impl Job {
         trailer_programs: Option<&[S]>,
         carrier_trailer_support: bool,
     ) -> String {
+        self.locked_reason_in(
+            endorsements,
+            level,
+            trailer_programs,
+            carrier_trailer_support,
+            crate::models::country_words::CountryWords::Us,
+        )
+    }
+
+    /// [`Job::locked_reason`] with missing credentials named in the
+    /// career's words.
+    pub fn locked_reason_in<S: AsRef<str>>(
+        &self,
+        endorsements: &[S],
+        level: i64,
+        trailer_programs: Option<&[S]>,
+        carrier_trailer_support: bool,
+        words: crate::models::country_words::CountryWords,
+    ) -> String {
         if level < self.cargo.min_level {
             return format!("Level {} drivers unlock this cargo.", self.cargo.min_level);
         }
         let missing = self.cargo.missing_credentials(endorsements);
         if !missing.is_empty() {
-            return format!("Requires {}.", credentials_clause(&missing));
+            let credentials_clause = credentials_clause_in(&missing, words);
+            return format!("Requires {credentials_clause}.");
         }
         if !carrier_trailer_support {
             if let Some(programs) = trailer_programs {
@@ -682,10 +748,34 @@ pub fn job_payload(job: &Job) -> Map<String, Value> {
             if job.dispatched_mi > 0.0 {
                 map.insert("dispatched_mi".into(), json!(job.dispatched_mi));
             }
+            if job.relay_deadhead_pay > 0.0 {
+                map.insert("relay_deadhead_pay".into(), json!(job.relay_deadhead_pay));
+            }
             if let Some(ferry) = &job.ferry {
                 if let Ok(value) = serde_json::to_value(ferry) {
                     map.insert("ferry".into(), value);
                 }
+            }
+            if (job.lane_rate_mult - 1.0).abs() > 1e-6 {
+                map.insert("lane_rate_mult".into(), json!(job.lane_rate_mult));
+            }
+            if let Some(ready_at) = job.ready_at_game_h {
+                map.insert("ready_at_game_h".into(), json!(ready_at));
+            }
+            if job.deadline_covers_restart {
+                map.insert("deadline_covers_restart".into(), json!(true));
+            }
+            if job.deadline_rest_canadian {
+                map.insert("deadline_rest_canadian".into(), json!(true));
+            }
+            if let Some(next) = &job.tour_next_leg {
+                map.insert("tour_next_leg".into(), Value::Object(job_payload(next)));
+            }
+            if job.tour_leg_number != 0 {
+                map.insert("tour_leg_number".into(), json!(job.tour_leg_number));
+            }
+            if job.personal_road_trip {
+                map.insert("personal_road_trip".into(), json!(true));
             }
             map
         }
@@ -747,7 +837,13 @@ pub fn job_from_payload(data: &Map<String, Value>) -> Option<Job> {
         number("deadline_game_h")?,
     );
     job.market_mult = json_f64(data.get("market_mult"), 1.0);
+    job.lane_rate_mult = json_f64(data.get("lane_rate_mult"), 1.0);
+    job.ready_at_game_h = data
+        .get("ready_at_game_h")
+        .and_then(Value::as_f64)
+        .filter(|h| h.is_finite());
     job.dispatched_mi = json_f64(data.get("dispatched_mi"), 0.0).max(0.0);
+    job.relay_deadhead_pay = json_f64(data.get("relay_deadhead_pay"), 0.0).max(0.0);
     job.origin_type = str_or(data, "origin_type", "metro_market");
     job.destination_location = destination_location;
     job.destination_type = str_or(data, "destination_type", "metro_market");
@@ -760,6 +856,8 @@ pub fn job_from_payload(data: &Map<String, Value>) -> Option<Job> {
     job.origin_spoken = str_or(data, "origin_spoken", "");
     job.destination_spoken = str_or(data, "destination_spoken", "");
     job.deadline_covers_rest = data.get("deadline_covers_rest").is_some_and(py_truthy);
+    job.deadline_covers_restart = data.get("deadline_covers_restart").is_some_and(py_truthy);
+    job.deadline_rest_canadian = data.get("deadline_rest_canadian").is_some_and(py_truthy);
     job.seasonal_weight_limit = data
         .get("seasonal_weight_limit")
         .and_then(Value::as_object)
@@ -784,6 +882,18 @@ pub fn job_from_payload(data: &Map<String, Value>) -> Option<Job> {
     job.ferry = data
         .get("ferry")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    job.tour_next_leg = data
+        .get("tour_next_leg")
+        .or_else(|| data.get("tour_next"))
+        .and_then(Value::as_object)
+        .and_then(job_from_payload)
+        .map(Box::new);
+    job.tour_leg_number = data
+        .get("tour_leg_number")
+        .and_then(Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .unwrap_or(0);
+    job.personal_road_trip = data.get("personal_road_trip").is_some_and(py_truthy);
     Some(job)
 }
 
@@ -803,6 +913,9 @@ pub fn normalize_job_cities(job: &mut Job, world: &World) {
     }
     job.origin = world.resolve_city_key(&job.origin);
     job.destination = world.resolve_city_key(&job.destination);
+    if let Some(next) = job.tour_next_leg.as_deref_mut() {
+        normalize_job_cities(next, world);
+    }
 }
 
 // Carriers really do pay empty (deadhead) miles, just at a reduced rate --
@@ -815,6 +928,12 @@ pub fn normalize_job_cities(job: &mut Job, world: &World) {
 // business.company_driver_pay). A self-serve bobtail keeps paying nothing:
 // that one is the driver's own choice to burn fuel, not dispatch's.
 pub const ASSIGNED_REPOSITION_PAY_FRACTION: f64 = 0.6;
+
+fn assigned_reposition_pay(miles: f64, carrier_key: Option<&str>) -> f64 {
+    let plan = pay_plan_for_key(carrier_key);
+    let base = plan.per_move.unwrap_or(miles * plan.min_per_mile);
+    round_py_n(base * ASSIGNED_REPOSITION_PAY_FRACTION, 2)
+}
 
 /// An empty 'bobtail' run to relocate to a nearby city.
 ///
@@ -842,14 +961,11 @@ pub fn make_reposition_job(
     let miles = round_py_n(route.miles(), 1);
     let dest = world.city(&destination).ok()?;
     let dest_loc = dest.locations.first();
-    let mut pay = 0.0;
-    if assigned {
-        let plan = pay_plan_for_key(carrier_key);
-        pay = round_py_n(
-            miles * plan.min_per_mile * ASSIGNED_REPOSITION_PAY_FRACTION,
-            2,
-        );
-    }
+    let pay = if assigned {
+        assigned_reposition_pay(miles, carrier_key)
+    } else {
+        0.0
+    };
     let mut job = Job::new(
         cargo_type("general").expect("general freight is on the catalog"),
         0.0,
@@ -876,6 +992,22 @@ pub fn make_reposition_job(
     // (player request).
     job.origin_spoken = world.spoken_city(&origin, Some(true));
     job.destination_spoken = world.spoken_city(&destination, Some(true));
+    Some(job)
+}
+
+/// Longest personal road trip, in route miles: about one day's drive.
+/// Derived: the 11-hour daily driving limit (49 CFR 395.3(a)(3)) at 55 mph is
+/// 605 miles, rounded down. Without it an owner-operator could cross the map
+/// off the clock and owe only the one sleep on arrival.
+pub const PERSONAL_ROAD_TRIP_MAX_MILES: f64 = 600.0;
+
+/// An off-duty owner-operator personal road trip: empty tractor travel to a
+/// reachable city up to [`PERSONAL_ROAD_TRIP_MAX_MILES`] away, with zero
+/// deadline and zero hours-of-service burn. The caller checks the distance.
+pub fn make_personal_road_trip_job(world: &World, origin: &str, destination: &str) -> Option<Job> {
+    let mut job = make_reposition_job(world, origin, destination, false, None)?;
+    job.deadline_game_h = 0.0;
+    job.personal_road_trip = true;
     Some(job)
 }
 
@@ -923,13 +1055,33 @@ pub const PREMIUM_LANE_LONG_HAUL_BIAS: f64 = 0.5;
 /// shipments by shipment type" (10.0 M transborder of 52.0 M long-distance;
 /// local shipments are all domestic, so long-distance = all minus local).
 /// The survey counts for-hire carriers based in Canada; 2018 is its last
-/// year. w is the value, found by bisection and rounded to two decimals,
-/// at which the reference fleet's US share of loads is p, capped at 1.
-/// Measured 2026-11-25: 34.5% with no weight, 19.15% at w = 0.29. The
-/// fleet is 532 pairs at 3 levels, 1,596 cells of 20 boards of 8 loads; the
-/// 4 cells whose boards post no load carry no share, so the mean is over
-/// 1,592. Pooled, 41.4% of the fleet's loaded miles are on transborder
-/// loads, beside the survey's 38.7% of tonne-kilometres (not fitted).
+/// year. w is the value, found by bisection and rounded to three significant
+/// figures, at which the reference fleet's US share of loads is p, capped
+/// at 1. The fleet is 532 pairs at 3 levels, 1,596 cells of 20 boards of 8
+/// loads; a cell whose boards post no load carries no share (6 cells at
+/// the present calibration, so the mean is over 1,590).
+///
+/// Recalibrated 2026-12-10 again, with Delta, Nanaimo and Port Alberni on
+/// the map. 555 pairs, 1,665 cells, 1,659 with loads: 40.37% with no
+/// weight, 18.99% at w = 0.17 (under the range), 19.08% at 0.172, 19.14%
+/// at 0.1738. Rounded to two figures the bisection gave 0.17, which fails,
+/// so w now keeps three figures. Pooled, 29.8% of loaded miles.
+///
+/// Recalibrated 2026-12-10, after every load began going only to a town
+/// that takes its freight (a pick steps past a spread town that takes
+/// none), with the Newfoundland towns on the map. 551 pairs, 1,653 cells,
+/// 1,647 with loads: 40.50% with no weight, 19.12% at w = 0.17 (19.04% at
+/// 0.168). Pooled, 29.98% of loaded miles.
+///
+/// Recalibrated 2026-12-08, after boards began holding each carrier's
+/// run-band minimum, with the Canadian nationals' minimum lowered from 400
+/// to 250 miles in the same change (Orinks's choice: at 400 a level 1
+/// Longspur driver in Toronto was sent only to the US). At 250: 41.71%
+/// with no weight, 19.33% at w = 0.15 (19.10% at 0.1465). Pooled, 31.15%
+/// of the fleet's loaded miles are on transborder loads, beside the
+/// survey's 38.7% of tonne-kilometres (not fitted; see ROADMAP). At 400
+/// the fleet measured 46.0% with no weight and needed w = 0.085. First calibrated 2026-11-25: 34.5% with no weight, 19.15% at
+/// w = 0.29, 41.4% of loaded miles.
 ///
 /// The reference fleet is assumed, not surveyed: every pair of a Canadian
 /// carrier and a city where it hires and the home rule passes (the careers
@@ -943,7 +1095,7 @@ pub const PREMIUM_LANE_LONG_HAUL_BIAS: f64 = 0.5;
 /// recomputes the fleet share and fails outside 19.0 to 21.5%, the table's
 /// 2014 to 2018 range; the ignored `calibrate_the_canadian_border_weight`
 /// in the same file reproduces w.
-pub const CANADIAN_BORDER_WEIGHT: f64 = 0.29;
+pub const CANADIAN_BORDER_WEIGHT: f64 = 0.173;
 
 /// Canonical from:to lane for dispatch-variety memory.
 pub fn lane_key(world: &World, job: &Job) -> String {

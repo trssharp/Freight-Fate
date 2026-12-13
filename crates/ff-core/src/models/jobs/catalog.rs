@@ -1,5 +1,6 @@
 //! The cargo catalog and the facility / market tables (the top of `jobs.py`).
 
+use crate::models::country_words::CountryWords;
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 
@@ -335,8 +336,7 @@ pub static CARGO_CATALOG: Lazy<IndexMap<&'static str, CargoType>> = Lazy::new(||
             (12.0, 24.0),
             &["twic"],
         )
-        .min_level(18)
-        .equipment("intermodal container chassis"),
+        .min_level(18),
         // 48-foot turnpike doubles on the classic LCV turnpike corridors
         // (see `data::lcv_turnpikes`). Distinct from STAA 28-foot pups. Needs
         // the doubles endorsement and the LCV certificate. Never placarded /
@@ -380,9 +380,18 @@ pub fn endorsement_label(endorsement: Option<&str>) -> &'static str {
 /// "the tank vehicle endorsement and the hazmat endorsement": the missing
 /// credentials as one spoken clause, in catalog order.
 pub fn credentials_clause(keys: &[&str]) -> String {
+    credentials_clause_in(keys, CountryWords::Us)
+}
+
+/// [`credentials_clause`] in the career's words: "tank training and the
+/// dangerous goods certificate" for a Canadian career.
+pub fn credentials_clause_in(keys: &[&str], words: CountryWords) -> String {
     let phrases: Vec<String> = keys
         .iter()
-        .map(|key| format!("the {}", endorsement_label(Some(key))))
+        .map(|key| match crate::models::credentials::credential(key) {
+            Some(cred) if words.is_canadian() => cred.gate_noun_in(words),
+            _ => format!("the {}", endorsement_label(Some(key))),
+        })
         .collect();
     match phrases.as_slice() {
         [] => String::new(),

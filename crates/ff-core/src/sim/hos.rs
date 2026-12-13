@@ -16,20 +16,35 @@
 //! and overnight parking rolls stay here.
 
 mod clock;
+mod counted_under;
 mod duty_log;
+mod hours_state;
+mod parked_rest;
+mod personal_travel;
 mod pyjson;
+mod readouts;
 mod restart;
+mod safe_parking;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_relaxed_words;
 #[cfg(test)]
 mod tests_rest;
 #[cfg(test)]
 mod tests_restart;
 mod warnings;
+pub use warnings::HoursNotice;
 
 pub use clock::{CycleEntry, HosClock, HosEvent, HosLimit};
+pub use counted_under::{CountedUnder, CountedUnderEvent};
 pub use duty_log::{DutyLog, DutySegment, DutyTotals};
+pub use hours_state::{hours_text, HoursLeft, HoursLimit, HoursOwed, HoursState};
+pub use parked_rest::{ParkedRest, ParkedRestEvent, RejoinedRest};
+pub use personal_travel::{PersonalTravelEvent, PersonalTravelState, CANADA_PERSONAL_USE_KM};
+pub use readouts::{GRACE_LINE, HOURS_OFF};
 pub use restart::{RestartOffer, RestartPlace};
+pub use safe_parking::{SafeParkingEvent, SafeParkingGrace, SafeParkingNotice};
 
 use crate::pyfmt::{fmt_f, pct02, py_int, round_py_int};
 use crate::pyrandom::PyRandom;
@@ -242,17 +257,24 @@ pub const CANADA_CYCLE_WINDOW_MIN: f64 = 7.0 * 24.0 * 60.0;
 /// The ELD status line mentions the cycle once this little is left on it.
 pub const CYCLE_SPEAK_MIN: f64 = 24.0 * 60.0;
 
-/// The cycle limit of a mode; None for modes that enforce nothing. Relaxed
-/// keeps the real 70, same as its daily limits.
+/// Whether this mode enforces the elapsed shift window (14h US / 20h AK /
+/// 14h & 16h CA). Only realistic does; relaxed enforces driving hours and
+/// the 30-minute break without a shift window or weekly cycle cap.
+pub fn enforces_shift_window(mode: &str) -> bool {
+    mode == "realistic"
+}
+
+/// The cycle limit of a mode; `Some(CYCLE_LIMIT_MIN)` only in realistic mode
+/// and `None` in relaxed, warnings_only, off, or debug_off.
 pub fn cycle_limit(mode: &str) -> Option<f64> {
-    limits(mode).map(|_| CYCLE_LIMIT_MIN)
+    (mode == "realistic").then_some(CYCLE_LIMIT_MIN)
 }
 
 /// (drive limit, duty window, driving allowed before a 30-minute break),
 /// all in game minutes.
 pub const REALISTIC_LIMITS: (f64, f64, f64) = (11.0 * 60.0, 14.0 * 60.0, 8.0 * 60.0);
-/// Relaxed keeps the same 11-hour drive, 14-hour window, and 8-hour-before-break
-/// rule as realistic. What it eases is money and odds, not the clock.
+/// Relaxed shares the same 11-hour drive and 8-hour-before-break limits
+/// as realistic (while skipping the 14-hour shift window and weekly cycle).
 pub const RELAXED_LIMITS: (f64, f64, f64) = REALISTIC_LIMITS;
 
 /// `LIMITS[mode]`: the enforced limits of a mode, None for the modes that
@@ -266,6 +288,35 @@ pub fn limits(mode: &str) -> Option<(f64, f64, f64)> {
 }
 
 /// `mode in HOS_NON_ENFORCED_MODES`.
+/// Whether lines name on-duty time: only under the full rules, where the
+/// work day counts it. Under Relaxed on-duty time limits nothing, so no
+/// spoken line names it outside the logbook (Orinks, 2026-12-09).
+pub fn says_on_duty(mode: &str) -> bool {
+    enforces_shift_window(mode)
+}
+
+/// "5 minutes on duty." under the full rules, "5 minutes." otherwise: the
+/// time a piece of work takes, as its own sentence.
+pub fn work_minutes_sentence(mode: &str, minutes: f64) -> String {
+    let minutes = fmt_f(minutes, 0);
+    if says_on_duty(mode) {
+        format!("{minutes} minutes on duty.")
+    } else {
+        format!("{minutes} minutes.")
+    }
+}
+
+/// The result line after a full night: "Driving hours reset." under
+/// Relaxed; the work day, and weekly hours when a restart finished, under
+/// the full rules.
+pub fn hours_reset_text(mode: &str, weekly: bool) -> &'static str {
+    match (says_on_duty(mode), weekly) {
+        (false, _) => "Driving hours reset.",
+        (true, false) => "Driving hours and work day reset.",
+        (true, true) => "Driving hours, work day and weekly hours reset.",
+    }
+}
+
 pub fn is_non_enforced(mode: &str) -> bool {
     HOS_NON_ENFORCED_MODES.contains(&mode)
 }
@@ -286,13 +337,21 @@ pub fn duty_status_label(status: &str) -> String {
     }
 }
 
-// Relaxed mode keeps random road hazards rare so the player can focus on
-// driver responsibility -- hours of service, fueling, repairs, fatigue --
-// instead of constant emergency braking. Realistic and debug modes leave
-// hazard frequency untouched.
+// Rare road hazards reduces random road hazards to 20% so players who prefer
+// fewer sudden obstacles can separate that choice from HOS enforcement.
 pub const RELAXED_HAZARD_SCALE: f64 = 0.2;
 
-/// Random road-hazard frequency multiplier for a difficulty mode.
+/// Random road-hazard frequency multiplier for the `road_hazards` setting
+/// ("normal" vs "rare").
+pub fn road_hazard_scale(road_hazards: &str) -> f64 {
+    if road_hazards == "rare" {
+        RELAXED_HAZARD_SCALE
+    } else {
+        1.0
+    }
+}
+
+/// Legacy HOS-keyed random road-hazard frequency multiplier.
 pub fn hazard_scale(mode: &str) -> f64 {
     if mode == "relaxed" {
         RELAXED_HAZARD_SCALE
@@ -302,10 +361,6 @@ pub fn hazard_scale(mode: &str) -> f64 {
 }
 
 pub const WARNING_THRESHOLDS_MIN: [f64; 3] = [120.0, 60.0, 30.0];
-
-pub fn warning_is_urgent(message: &str) -> bool {
-    message.starts_with("Hours of service violation:")
-}
 
 /// The Python raised `ValueError` here; the ledger methods panic with the
 /// same message, since a negative or non-finite increment is a programming

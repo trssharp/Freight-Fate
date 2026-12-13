@@ -15,12 +15,15 @@
 //! produces the same bytes.
 
 pub mod billboards;
+pub mod corrections;
 pub mod counties;
 pub mod country;
+pub mod dem;
 pub mod facilities;
 pub mod index;
 pub mod layers;
 pub mod osm;
+pub mod refresh;
 pub mod reroute;
 pub mod spoken_name;
 

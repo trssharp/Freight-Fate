@@ -238,7 +238,9 @@ impl DrivingState {
             // the second miss stranded the trip at 0 miles remaining with
             // no exit left to signal for (owner playtest, Sedona to Camp
             // Verde on AZ-260, 2026-07-18).
-            None => 0.0f64.max(self.trip.total_miles() - DESTINATION_EXIT_BEFORE_END_MI),
+            None => {
+                crate::states::driving_events::destination_exit::in_town_mile(ctx.world, &self.trip)
+            }
         };
         // Every miss loops back. The say-once latch must never swallow
         // this reposition: when it did, the second miss stranded the trip
@@ -300,7 +302,7 @@ impl DrivingState {
         // A mandatory-stop miss, not an optional one: the route just changed
         // and this names the maneuver that still gets the load delivered, so
         // it must survive quiet/urgent_only as words.
-        let facility = self.destination_facility_text(ctx);
+        let facility = self.arrival_facility_text(ctx);
         let mut opts = SayEvent::new();
         opts.category = Some(SpeechCategory::Navigation);
         ctx.say_event_with(
@@ -536,6 +538,12 @@ impl DrivingState {
         // Stopped with the brake off, "stop to dock" is not what the gate is
         // waiting for: the brake is (first player report, 1.9.6).
         let brake_missing = self.at_rest_without_parking_brake(ctx);
+        // Off at the town's exit, the gate is at the end of the ramp: not
+        // there while the ramp or the exit is still ahead.
+        let gate_by_exit = self.phase != DRIVE_PHASE_PICKUP || self.arrives_by_town_exit();
+        if gate_by_exit && (self.ramp_mi.is_some() || !self.destination_exit_taken) {
+            return None;
+        }
         if self.phase == DRIVE_PHASE_PICKUP {
             // The facility is named inline so the lines keep the
             // placeholder names their translations were written against.
@@ -547,9 +555,6 @@ impl DrivingState {
             } else {
                 format!("At {}. Stop to check in.", self.pickup_facility_text(ctx))
             });
-        }
-        if self.ramp_mi.is_some() || !self.destination_exit_taken {
-            return None;
         }
         Some(if brake_missing {
             format!(

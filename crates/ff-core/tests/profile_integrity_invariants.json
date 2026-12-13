@@ -1533,15 +1533,16 @@
       "suggestedHomeTerminal": "Boston"
     },
     "annacis_island_cartage": {
-      "description": "A local company-driver start in greater Vancouver. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Vancouver. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Annacis Island Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Surrey"
     },
@@ -1572,54 +1573,58 @@
       "suggestedHomeTerminal": "New Orleans"
     },
     "basin_harbor_drayage": {
-      "description": "A local company-driver start in the Los Angeles basin and the Inland Empire. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the Los Angeles basin and the Inland Empire. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Basin Harbor Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Los Angeles"
     },
     "bergen_point_drayage": {
-      "description": "A local company-driver start in the New York and New Jersey port. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the New York and New Jersey port. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Bergen Point Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Newark"
     },
     "brays_bayou_cartage": {
-      "description": "A local company-driver start in greater Houston. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Houston. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Brays Bayou Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Houston"
     },
     "carquinez_drayage": {
-      "description": "A local company-driver start in the San Francisco Bay Area. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the San Francisco Bay Area. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Carquinez Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "San Francisco"
     },
@@ -1650,15 +1655,16 @@
       "suggestedHomeTerminal": "Seattle"
     },
     "colgate_creek_drayage": {
-      "description": "A local company-driver start in the Port of Baltimore. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the Port of Baltimore. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Colgate Creek Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Baltimore"
     },
@@ -1689,15 +1695,16 @@
       "suggestedHomeTerminal": "San Diego"
     },
     "des_plaines_cartage": {
-      "description": "A local company-driver start in Chicagoland. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Chicagoland. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Des Plaines River Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Chicago"
     },
@@ -1715,28 +1722,30 @@
       "suggestedHomeTerminal": "Memphis"
     },
     "duwamish_drayage": {
-      "description": "A local company-driver start in Seattle and Tacoma. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Seattle and Tacoma. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Duwamish Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Seattle"
     },
     "ecorse_river_cartage": {
-      "description": "A local company-driver start in greater Detroit. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Detroit. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Ecorse River Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Detroit"
     },
@@ -1832,28 +1841,30 @@
       "suggestedHomeTerminal": "Newark"
     },
     "knik_arm_cartage": {
-      "description": "A local company-driver start in Anchorage, the Mat-Su valley, and Seward. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Anchorage, the Mat-Su valley, and Seward. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Knik Arm Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Anchorage"
     },
     "lachine_cartage": {
-      "description": "A local company-driver start in greater Montreal. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Montreal. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Lachine Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Montr\u00e9al"
     },
@@ -1975,15 +1986,16 @@
       "suggestedHomeTerminal": "Denver"
     },
     "nancy_creek_cartage": {
-      "description": "A local company-driver start in greater Atlanta. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Atlanta. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Nancy Creek Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Atlanta"
     },
@@ -2001,15 +2013,16 @@
       "suggestedHomeTerminal": "Surrey"
     },
     "nonconnah_cartage": {
-      "description": "A local company-driver start in Memphis. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Memphis. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Nonconnah Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Memphis"
     },
@@ -2066,15 +2079,16 @@
       "suggestedHomeTerminal": "Raleigh"
     },
     "pennsauken_creek_drayage": {
-      "description": "A local company-driver start in the Port of Philadelphia and South Jersey. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the Port of Philadelphia and South Jersey. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Pennsauken Creek Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Philadelphia"
     },
@@ -2092,15 +2106,16 @@
       "suggestedHomeTerminal": "Salt Lake City"
     },
     "port_lands_cartage": {
-      "description": "A local company-driver start in greater Toronto. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Toronto. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Port Lands Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Mississauga"
     },
@@ -2122,15 +2137,16 @@
       "suggestedHomeTerminal": "Kansas City"
     },
     "quindaro_cartage": {
-      "description": "A local company-driver start in greater Kansas City. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Kansas City. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Quindaro Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Kansas City"
     },
@@ -2269,15 +2285,16 @@
       "suggestedHomeTerminal": "Madison"
     },
     "tanners_creek_cartage": {
-      "description": "A local company-driver start in Hampton Roads. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Hampton Roads. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Tanners Creek Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Norfolk"
     },
@@ -2334,41 +2351,44 @@
       "suggestedHomeTerminal": "Oklahoma City"
     },
     "village_creek_cartage": {
-      "description": "A local company-driver start in Dallas and Fort Worth. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Dallas and Fort Worth. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Village Creek Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Dallas"
     },
     "virginia_key_cartage": {
-      "description": "A local company-driver start in greater Miami. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in greater Miami. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Virginia Key Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Miami"
     },
     "wassaw_sound_drayage": {
-      "description": "A local company-driver start in the Port of Savannah. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in the Port of Savannah. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Wassaw Sound Drayage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Savannah"
     },
@@ -2386,15 +2406,16 @@
       "suggestedHomeTerminal": "Salinas"
     },
     "zacate_creek_cartage": {
-      "description": "A local company-driver start in Laredo and its border crossings. Dispatch offers loads of up to 150 miles. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
-      "dispatch": "more appointment slack",
+      "description": "A local company-driver start in Laredo and its border crossings. Dispatch favors shorter runs. Pay: 210 dollars per move, 3 percent on-time bonus. The carrier assigns and maintains the tractor and pays fuel and routine repairs.",
+      "dispatch": "more local short-haul loads, more appointment slack",
       "favoredFreight": [],
       "name": "Zacate Creek Cartage",
       "pay": {
-        "minPerMile": 1.05,
+        "minPerMile": 0,
         "onTimeBonusShare": 0.03,
-        "payShare": 0.3,
-        "stopPay": 210
+        "payShare": 0,
+        "perMove": 210,
+        "stopPay": 0
       },
       "suggestedHomeTerminal": "Laredo"
     }
@@ -2428,6 +2449,7 @@
     "anderson_in_us": "Anderson, Indiana",
     "ann_arbor_mi_us": "Ann Arbor, Michigan",
     "ardmore_ok_us": "Ardmore, Oklahoma",
+    "argentia_nl_ca": "Argentia, Newfoundland and Labrador",
     "ashern_mb_ca": "Ashern, Manitoba",
     "asheville_nc_us": "Asheville, North Carolina",
     "ashland_ky_us": "Ashland, Kentucky",
@@ -2515,6 +2537,7 @@
     "cedar_city_ut_us": "Cedar City, Utah",
     "cedar_rapids_ia_us": "Cedar Rapids, Iowa",
     "champaign_il_us": "Champaign, Illinois",
+    "chapleau_on_ca": "Chapleau, Ontario",
     "charleston_sc_us": "Charleston, South Carolina",
     "charleston_wv_us": "Charleston, West Virginia",
     "charlotte_nc_us": "Charlotte, North Carolina",
@@ -2532,6 +2555,7 @@
     "chippewa_falls_wi_us": "Chippewa Falls, Wisconsin",
     "cincinnati_oh_us": "Cincinnati, Ohio",
     "clarendon_tx_us": "Clarendon, Texas",
+    "clarenville_nl_ca": "Clarenville, Newfoundland and Labrador",
     "clarksdale_ms_us": "Clarksdale, Mississippi",
     "clarksville_tn_us": "Clarksville, Tennessee",
     "cleveland_oh_us": "Cleveland, Ohio",
@@ -2555,6 +2579,7 @@
     "coos_bay_or_us": "Coos Bay, Oregon",
     "coral_springs_fl_us": "Coral Springs, Florida",
     "cordele_ga_us": "Cordele, Georgia",
+    "corner_brook_nl_ca": "Corner Brook, Newfoundland and Labrador",
     "cornwall_on_ca": "Cornwall, Ontario",
     "corpus_christi_tx_us": "Corpus Christi, Texas",
     "corvallis_or_us": "Corvallis, Oregon",
@@ -2570,6 +2595,7 @@
     "dallas_tx_us": "Dallas, Texas",
     "dalton_ga_us": "Dalton, Georgia",
     "danville_va_us": "Danville, Virginia",
+    "dauphin_mb_ca": "Dauphin, Manitoba",
     "davenport_ia_us": "Davenport, Iowa",
     "dawson_city_yt_ca": "Dawson City, Yukon",
     "dawson_creek_bc_ca": "Dawson Creek, British Columbia",
@@ -2578,7 +2604,9 @@
     "deadhorse_ak_us": "Deadhorse, Alaska",
     "dease_lake_bc_ca": "Dease Lake, British Columbia",
     "decatur_il_us": "Decatur, Illinois",
+    "deer_lake_nl_ca": "Deer Lake, Newfoundland and Labrador",
     "del_rio_tx_us": "Del Rio, Texas",
+    "delta_bc_ca": "Delta, British Columbia",
     "delta_co_us": "Delta, Colorado",
     "delta_junction_ak_us": "Delta Junction, Alaska",
     "denton_tx_us": "Denton, Texas",
@@ -2638,12 +2666,14 @@
     "fernley_nv_us": "Fernley, Nevada",
     "findlay_oh_us": "Findlay, Ohio",
     "flagstaff_az_us": "Flagstaff, Arizona",
+    "flin_flon_mb_ca": "Flin Flon, Manitoba",
     "flint_mi_us": "Flint, Michigan",
     "florence_al_us": "Florence, Alabama",
     "florence_sc_us": "Florence, South Carolina",
     "fond_du_lac_wi_us": "Fond du Lac, Wisconsin",
     "fort_collins_co_us": "Fort Collins, Colorado",
     "fort_dodge_ia_us": "Fort Dodge, Iowa",
+    "fort_erie_on_ca": "Fort Erie, Ontario",
     "fort_frances_on_ca": "Fort Frances, Ontario",
     "fort_knox_ak_us": "Fort Knox Mine, Alaska",
     "fort_mcmurray_ab_ca": "Fort McMurray, Alberta",
@@ -2665,6 +2695,7 @@
     "galesburg_il_us": "Galesburg, Illinois",
     "gallup_nm_us": "Gallup, New Mexico",
     "galveston_tx_us": "Galveston, Texas",
+    "gander_nl_ca": "Gander, Newfoundland and Labrador",
     "garden_city_ks_us": "Garden City, Kansas",
     "gary_in_us": "Gary, Indiana",
     "gatineau_qc_ca": "Gatineau, Quebec",
@@ -2676,6 +2707,7 @@
     "globe_az_us": "Globe, Arizona",
     "gloucester_ma_us": "Gloucester, Massachusetts",
     "golden_bc_ca": "Golden, British Columbia",
+    "grand_falls_windsor_nl_ca": "Grand Falls-Windsor, Newfoundland and Labrador",
     "grand_forks_nd_us": "Grand Forks, North Dakota",
     "grand_island_ne_us": "Grand Island, Nebraska",
     "grand_junction_co_us": "Grand Junction, Colorado",
@@ -2738,6 +2770,7 @@
     "ignace_on_ca": "Ignace, Ontario",
     "indianapolis_in_us": "Indianapolis, Indiana",
     "indio_ca_us": "Indio, California",
+    "international_falls_mn_us": "International Falls, Minnesota",
     "iowa_city_ia_us": "Iowa City, Iowa",
     "iron_mountain_mi_us": "Iron Mountain, Michigan",
     "ithaca_ny_us": "Ithaca, New York",
@@ -2834,6 +2867,7 @@
     "lusk_wy_us": "Lusk, Wyoming",
     "lynchburg_va_us": "Lynchburg, Virginia",
     "macon_ga_us": "Macon, Georgia",
+    "madawaska_me_us": "Madawaska, Maine",
     "madison_wi_us": "Madison, Wisconsin",
     "mammoth_lakes_ca_us": "Mammoth Lakes, California",
     "manassas_va_us": "Manassas, Virginia",
@@ -2847,6 +2881,7 @@
     "marquette_mi_us": "Marquette, Michigan",
     "marshalltown_ia_us": "Marshalltown, Iowa",
     "mason_city_ia_us": "Mason City, Iowa",
+    "massena_ny_us": "Massena, New York",
     "mattoon_il_us": "Mattoon, Illinois",
     "mcalester_ok_us": "McAlester, Oklahoma",
     "mcallen_tx_us": "McAllen, Texas",
@@ -2899,6 +2934,7 @@
     "muskegon_mi_us": "Muskegon, Michigan",
     "muskogee_ok_us": "Muskogee, Oklahoma",
     "myrtle_beach_sc_us": "Myrtle Beach, South Carolina",
+    "nanaimo_bc_ca": "Nanaimo, British Columbia",
     "naples_fl_us": "Naples, Florida",
     "nashville_tn_us": "Nashville, Tennessee",
     "natchez_ms_us": "Natchez, Mississippi",
@@ -2933,6 +2969,7 @@
     "odessa_tx_us": "Odessa, Texas",
     "ogallala_ne_us": "Ogallala, Nebraska",
     "ogden_ut_us": "Ogden, Utah",
+    "ogdensburg_ny_us": "Ogdensburg, New York",
     "oklahoma_city_ok_us": "Oklahoma City, Oklahoma",
     "okmulgee_ok_us": "Okmulgee, Oklahoma",
     "olympia_wa_us": "Olympia, Washington",
@@ -2988,7 +3025,9 @@
     "point_comfort_tx_us": "Point Comfort, Texas",
     "ponca_city_ok_us": "Ponca City, Oklahoma",
     "poplar_bluff_mo_us": "Poplar Bluff, Missouri",
+    "port_alberni_bc_ca": "Port Alberni, British Columbia",
     "port_angeles_wa_us": "Port Angeles, Washington",
+    "port_aux_basques_nl_ca": "Port aux Basques, Newfoundland and Labrador",
     "port_canaveral_fl_us": "Port Canaveral, Florida",
     "port_fourchon_la_us": "Port Fourchon, Louisiana",
     "port_hawkesbury_ns_ca": "Port Hawkesbury, Nova Scotia",
@@ -3000,6 +3039,7 @@
     "portland_or_us": "Portland, Oregon",
     "portsmouth_nh_us": "Portsmouth, New Hampshire",
     "prescott_az_us": "Prescott, Arizona",
+    "prescott_on_ca": "Prescott, Ontario",
     "prince_albert_sk_ca": "Prince Albert, Saskatchewan",
     "prince_george_bc_ca": "Prince George, British Columbia",
     "prince_rupert_bc_ca": "Prince Rupert, British Columbia",
@@ -3113,6 +3153,7 @@
     "springfield_mo_us": "Springfield, Missouri",
     "st_catharines_on_ca": "St. Catharines, Ontario",
     "st_cloud_mn_us": "St. Cloud, Minnesota",
+    "st_johns_nl_ca": "St. John's, Newfoundland and Labrador",
     "st_johnsbury_vt_us": "St. Johnsbury, Vermont",
     "st_louis_mo_us": "St. Louis, Missouri",
     "st_stephen_nb_ca": "St. Stephen, New Brunswick",
@@ -3132,6 +3173,7 @@
     "superior_mt_us": "Superior, Montana",
     "surrey_bc_ca": "Surrey, British Columbia",
     "susanville_ca_us": "Susanville, California",
+    "swan_river_mb_ca": "Swan River, Manitoba",
     "swift_current_sk_ca": "Swift Current, Saskatchewan",
     "sydney_ns_ca": "Sydney, Nova Scotia",
     "syracuse_ny_us": "Syracuse, New York",
@@ -3144,6 +3186,7 @@
     "terre_haute_in_us": "Terre Haute, Indiana",
     "texarkana_ar_us": "Texarkana, Arkansas",
     "the_dalles_or_us": "The Dalles, Oregon",
+    "the_pas_mb_ca": "The Pas, Manitoba",
     "thompson_mb_ca": "Thompson, Manitoba",
     "thunder_bay_on_ca": "Thunder Bay, Ontario",
     "tifton_ga_us": "Tifton, Georgia",
@@ -3436,6 +3479,7 @@
     "buy_in_paid",
     "calendar_offset_days",
     "career",
+    "carrier_home_time",
     "carrier_key",
     "carrier_name",
     "carryover",

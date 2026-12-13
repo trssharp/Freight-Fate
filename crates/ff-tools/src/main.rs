@@ -204,6 +204,24 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     #[cfg(feature = "world")]
     (
+        "speed-limit-corrections",
+        "apply the checked speed limit corrections ledger to the map (--write, --check)",
+        world::corrections::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "exit-sign-corrections",
+        "apply the checked exit sign corrections ledger to the map (--write, --check)",
+        world::layers::exit_signs::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-refresh",
+        "re-read the monthly OpenStreetMap layers from one cut, keep the pins, and gate the result",
+        world::refresh::main,
+    ),
+    #[cfg(feature = "world")]
+    (
         "census-counties",
         "write the county each stretch of every leg runs through, from Census county lines",
         world::counties::main,
@@ -222,6 +240,12 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     #[cfg(feature = "world")]
     (
+        "osm-lanes-audit",
+        "write every lane sample with the road ways beside it, to trace a lane reading to its way",
+        world::layers::lanes_audit::main,
+    ),
+    #[cfg(feature = "world")]
+    (
         "osm-restrictions",
         "re-read the low bridges and weight limits along every leg from an OpenStreetMap extract",
         world::layers::restrictions::main,
@@ -229,8 +253,14 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     #[cfg(feature = "world")]
     (
         "osm-landmarks",
-        "re-place the parks, forests, rivers, passes and museums along every leg",
+        "re-place the parks, forests, passes and museums along every leg",
         world::layers::landmarks::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "osm-water",
+        "place every river, lake, reservoir and bay each leg crosses, named by its kind",
+        world::layers::water::main,
     ),
     #[cfg(feature = "world")]
     (
@@ -276,6 +306,18 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     #[cfg(feature = "world")]
     (
+        "facility-limit-merge",
+        "put re-annotated street limits on the stored facility chains, moving none (dry run unless --write)",
+        world::facilities::limit_merge::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "facility-wheel-seconds",
+        "price each stored facility street chain in seconds at the wheel (read only)",
+        world::facilities::wheel_seconds::main,
+    ),
+    #[cfg(feature = "world")]
+    (
         "osm-stops",
         "list stop leads near a leg from OpenStreetMap, or place a curated stop list on the legs",
         world::layers::stops::main,
@@ -285,6 +327,30 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "hpms-traffic",
         "re-read every leg's traffic volumes and lane count from FHWA HPMS",
         world::layers::hpms::traffic::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "dem-profile",
+        "read Canadian and Alaska ground profiles from NRCan MRDEM and USGS 3DEP and compare the stored grades",
+        world::dem::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "dem-terrain",
+        "class Canadian legs' terrain from elevation-model relief, calibrated on HPMS (dry run unless --write)",
+        world::dem::terrain::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "ca-traffic",
+        "read Canadian legs' traffic volumes from the provinces' count tables",
+        world::layers::ca_traffic::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "leg-lanes",
+        "derive Canadian and Alaska legs' lanes and divided from their lane record",
+        world::layers::leg_lanes::main,
     ),
     #[cfg(feature = "world")]
     (
@@ -309,6 +375,12 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "nbi-decks",
         "read every bridge's deck from the National Bridge Inventory (after hpms-pavement)",
         world::layers::nbi::main,
+    ),
+    #[cfg(feature = "world")]
+    (
+        "audit-routes",
+        "list where legs leave the road they are named for, from an OpenStreetMap extract (dry run)",
+        world::reroute::audit::main,
     ),
     #[cfg(feature = "world")]
     (

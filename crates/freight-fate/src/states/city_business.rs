@@ -55,6 +55,8 @@ pub struct BusinessStatusState {
     /// "Go back to company driving" was pressed once; the next press on it
     /// does it. Hands back every tractor, so it is never a single Enter.
     return_armed: bool,
+    /// "Move home base" was pressed once; the next press spends the fee and relocates.
+    relocate_armed: bool,
     /// The ownership stage this screen was last opened on. Coming back to it
     /// on another stage (the buy-in bought a tractor) rebuilds every row, so
     /// focus goes to the top rather than onto whatever row now sits there.
@@ -75,6 +77,7 @@ impl BusinessStatusState {
                  terminal.",
             ),
             return_armed: false,
+            relocate_armed: false,
             entered_stage: None,
         }
     }
@@ -88,20 +91,56 @@ impl BusinessStatusState {
 
     fn summary(&mut self, ctx: &mut GameContext) {
         self.return_armed = false;
+        self.relocate_armed = false;
         let text = business_status_summary(profile(ctx));
         ctx.say(&text);
     }
 
     fn rank_status(&mut self, ctx: &mut GameContext) {
         self.return_armed = false;
+        self.relocate_armed = false;
         let text = business_path_label(profile(ctx));
         ctx.say(&text);
     }
 
     fn next_unlock(&mut self, ctx: &mut GameContext) {
         self.return_armed = false;
+        self.relocate_armed = false;
         let text = next_business_unlock(profile(ctx));
         ctx.say(&text);
+    }
+
+    fn relocate_home_base(&mut self, ctx: &mut GameContext) {
+        self.return_armed = false;
+        if !self.relocate_armed {
+            self.relocate_armed = true;
+            let here = ctx.world.spoken_city(&profile(ctx).current_city, None);
+            ctx.audio.play("ui/warning");
+            if ctx.touch_hints() {
+                ctx.say(&format!(
+                    "Move your home base to {here} for {} dollars? Double tap again to confirm.",
+                    fmt_grouped(ff_core::models::home_base::DOMICILE_RELOCATION_FEE, 0)
+                ));
+            } else {
+                ctx.say(&format!(
+                    "Move your home base to {here} for {} dollars? Press Enter again to confirm.",
+                    fmt_grouped(ff_core::models::home_base::DOMICILE_RELOCATION_FEE, 0)
+                ));
+            }
+            return;
+        }
+        self.relocate_armed = false;
+        match crate::states::city::relocate_home_base_here(ctx) {
+            Ok(msg) => {
+                ctx.audio.play("ui/notify");
+                self.refresh(ctx, true);
+                ctx.say(&msg);
+            }
+            Err(err) => {
+                ctx.audio.play("ui/error");
+                ctx.say(&err);
+            }
+        }
     }
 
     /// The driver says no to the buy-in and means it: the row stays, the
@@ -321,9 +360,35 @@ impl Menu for BusinessStatusState {
         if self.entered_stage.is_some_and(|was| was != stage) {
             self.menu.index = 0;
             self.return_armed = false;
+            self.relocate_armed = false;
         }
         self.entered_stage = Some(stage);
         default_enter(self, ctx);
+    }
+
+    fn move_by(&mut self, ctx: &mut GameContext, delta: i64) {
+        self.return_armed = false;
+        self.relocate_armed = false;
+        let core = self.menu_mut();
+        if core.items.is_empty() {
+            return;
+        }
+        let n = core.items.len() as i64;
+        core.index = ((core.index as i64 + delta).rem_euclid(n)) as usize;
+        ctx.audio.play("ui/menu_move");
+        self.speak_current(ctx);
+    }
+
+    fn jump(&mut self, ctx: &mut GameContext, index: usize) {
+        self.return_armed = false;
+        self.relocate_armed = false;
+        let core = self.menu_mut();
+        if core.items.is_empty() {
+            return;
+        }
+        core.index = index.min(core.items.len() - 1);
+        ctx.audio.play("ui/menu_move");
+        self.speak_current(ctx);
     }
 
     fn announce_entry(&mut self, ctx: &mut GameContext) {
@@ -414,6 +479,38 @@ impl Menu for BusinessStatusState {
                     ),
                 );
                 items.push(Self::border_authority_item(p));
+                if ff_core::models::home_base::can_relocate_home_base(
+                    ctx.world,
+                    &p.business_status,
+                    p.base_country(),
+                    &p.current_city,
+                    &p.home_city,
+                    &p.home_terminal_city,
+                ) {
+                    let here_name = ctx.world.spoken_city(&p.current_city, None);
+                    let fee = fmt_grouped(ff_core::models::home_base::DOMICILE_RELOCATION_FEE, 0);
+                    items.push(
+                        MenuItem::new(
+                            Label::dynamic(move |s: &Self, ctx| {
+                                if s.relocate_armed && ctx.touch_hints() {
+                                    format!(
+                                        "Move home base to {here_name}: double tap again to confirm"
+                                    )
+                                } else if s.relocate_armed {
+                                    format!(
+                                        "Move home base to {here_name}: press Enter again to confirm"
+                                    )
+                                } else {
+                                    format!("Move home base to {here_name}: {fee} dollars")
+                                }
+                            }),
+                            |s: &mut Self, ctx| s.relocate_home_base(ctx),
+                        )
+                        .help(
+                            "Relocate your own-authority home base and terminal to this city.",
+                        ),
+                    );
+                }
             } else if has_authority_readiness(p) {
                 items.push(
                     MenuItem::new("Authority prep reserve: set", |s: &mut Self, ctx| {
@@ -535,10 +632,7 @@ impl Default for TrailerProgramState {
 impl TrailerProgramState {
     pub fn new() -> Self {
         TrailerProgramState {
-            menu: MenuCore::new("Trailers").with_intro_help(
-                "Owner-operators start with the dry van program and add specialty programs. \
-                 Own authority buys trailers outright. Escape returns to the garage.",
-            ),
+            menu: MenuCore::new("Trailers").with_intro_help("Escape returns to the garage."),
         }
     }
 
@@ -713,20 +807,32 @@ impl Menu for TrailerProgramState {
                 MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)),
             ];
         }
+        // A leased owner-operator hears how own authority differs; under
+        // own authority each row's label already says "buy trailer"
+        // (director, 2026-12-11: the menu's intro is heard only when empty).
+        let leased = profile(ctx).business_status != INDEPENDENT_AUTHORITY;
         let mut items: Vec<MenuItem<Self>> = TRAILER_CATALOG
             .iter()
             .map(|t| {
+                let help = if leased {
+                    format!("{} {OWN_AUTHORITY_TRAILERS_HELP}", t.description)
+                } else {
+                    t.description.to_string()
+                };
                 MenuItem::new(
                     Label::dynamic(move |_s: &Self, ctx| Self::label(ctx, t)),
                     move |s: &mut Self, ctx| s.select(ctx, t),
                 )
-                .help(t.description)
+                .help(help)
             })
             .collect();
         items.push(MenuItem::new("Back", |s: &mut Self, ctx| s.go_back(ctx)));
         items
     }
 }
+
+/// After each trailer program's description, for a leased owner-operator.
+const OWN_AUTHORITY_TRAILERS_HELP: &str = "With your own authority you buy trailers outright.";
 
 impl_state_for_menu!(TrailerProgramState);
 
@@ -744,12 +850,15 @@ impl Default for EndorsementCourseState {
 
 impl EndorsementCourseState {
     pub fn new() -> Self {
+        Self::new_in(ff_core::models::country_words::CountryWords::Us)
+    }
+
+    /// The courses menu. Its intro no longer differs by country: what a
+    /// course takes is on each course's own help.
+    pub fn new_in(_words: ff_core::models::country_words::CountryWords) -> Self {
+        let help = "Enter books a course. Escape returns to the terminal.";
         EndorsementCourseState {
-            menu: MenuCore::new("Licenses and training").with_intro_help(
-                "Enter books a course. Courses take game \
-                 time, and a background check runs while you drive. Escape returns to the \
-                 terminal.",
-            ),
+            menu: MenuCore::new("Licenses and training").with_intro_help(help),
         }
     }
 
@@ -776,6 +885,7 @@ impl EndorsementCourseState {
             &held,
             &pending,
             Self::clean_record(ctx),
+            p.home_words(),
         )
     }
 
@@ -788,10 +898,10 @@ impl EndorsementCourseState {
             return;
         }
         if profile(ctx).money() < cred.course_cost {
+            let label = cred.label_in(profile(ctx).home_words());
             ctx.audio.play("ui/error");
             ctx.say(&format!(
-                "The {} course costs {} dollars and you have {}.",
-                cred.label,
+                "The {label} course costs {} dollars and you have {}.",
                 fmt_grouped(cred.course_cost, 0),
                 fmt_grouped(profile(ctx).money(), 0)
             ));
@@ -812,6 +922,7 @@ impl EndorsementCourseState {
         // menu reads out, not the Eastern reference clock.
         let start_local = to_local(start, city_local_zone(ctx));
         let fatigue_mode_rate = tuning_for_time_scale(ctx.settings.time_scale).fatigue_rate;
+        let words = profile(ctx).home_words();
         let money = {
             let p = profile_mut(ctx);
             // Off duty on the hours clock: a stretch of 10+ hours still resets
@@ -840,14 +951,15 @@ impl EndorsementCourseState {
             } else {
                 let before = p.career.endorsements();
                 p.career.purchased_endorsements.push(cred.key.to_string());
-                announcements.push(cred.announcement.to_string());
+                announcements.push(cred.announcement_in(words).to_string());
                 let after = p.career.endorsements();
                 if after.contains("tank")
                     && after.contains("hazmat")
                     && !(before.contains("tank") && before.contains("hazmat"))
                 {
-                    announcements
-                        .push(ff_core::models::career::X_COMBINATION_ANNOUNCEMENT.to_string());
+                    announcements.push(
+                        ff_core::models::career::x_combination_announcement(words).to_string(),
+                    );
                 }
             }
             p.dispatch_board_cache = None;
@@ -855,28 +967,16 @@ impl EndorsementCourseState {
         };
         ctx.save_profile();
         let free = cred.course_cost <= 0.0;
+        let gate_label = cred.gate_label_in(words);
         ctx.audio.play(if free { "ui/notify" } else { "ui/cash" });
         let mut complete = if free {
             format!(
-                "Course complete, and you earned the {}. Matching freight is unlocked.",
-                cred.gate_label
+                "Course complete, and you earned the {gate_label}. Matching freight is unlocked."
             )
         } else if cred.wait_days > 0.0 {
-            format!(
-                "Course complete, application submitted: {} dollars. The background check \
-                 takes about {} days and clears while you drive. You have {} dollars left.",
-                fmt_grouped(cred.course_cost, 0),
-                cred.wait_days as i64,
-                fmt_grouped(money, 0)
-            )
+            cred.booked_with_wait_in(words, money)
         } else {
-            format!(
-                "Course complete: {} dollars, and you earned the {}. Matching freight is \
-                 unlocked. You have {} dollars left.",
-                fmt_grouped(cred.course_cost, 0),
-                cred.gate_label,
-                fmt_grouped(money, 0)
-            )
+            cred.course_complete_line(words, money)
         };
         if let Some(cue) = course_fatigue_cue(profile(ctx).fatigue) {
             complete.push(' ');
@@ -928,10 +1028,12 @@ impl Menu for EndorsementCourseState {
         let career = &p.career;
         let earned = career.endorsements();
         let now_h = p.game_hours;
+        let words = p.home_words();
         let mut items: Vec<MenuItem<Self>> = Vec::new();
         for cred in CREDENTIALS {
             let key: &'static str = cred.key;
             if earned.contains(key) {
+                let unlocks = cred.unlocks_in(words);
                 let how = if career.purchased_endorsements.iter().any(|k| k == key) {
                     "self-paid course"
                 } else {
@@ -939,16 +1041,17 @@ impl Menu for EndorsementCourseState {
                 };
                 items.push(
                     MenuItem::new(
-                        format!("{}: earned, {how}", py_capitalize(cred.gate_label)),
+                        format!(
+                            "{}: earned, {how}",
+                            py_capitalize(cred.gate_label_in(words))
+                        ),
                         move |_s: &mut Self, ctx| {
                             let cred = credential(key).expect("a ladder credential key");
-                            ctx.say(&format!("You already hold the {}.", cred.gate_label))
+                            let words = profile(ctx).home_words();
+                            ctx.say(&cred.already_held_line(words))
                         },
                     )
-                    .help(format!(
-                        "Already on your license. It unlocks {}.",
-                        cred.unlocks
-                    )),
+                    .help(format!("Already on your license. It unlocks {unlocks}.")),
                 );
                 continue;
             }
@@ -956,25 +1059,29 @@ impl Menu for EndorsementCourseState {
                 let days = ((pending.ready_at_h - now_h) / HOURS_PER_DAY)
                     .ceil()
                     .max(0.0) as i64;
-                items.push(
-                    MenuItem::new(
-                        format!(
-                            "{}: background check in progress, about {days} days left",
-                            py_capitalize(cred.gate_label)
-                        ),
-                        move |_s: &mut Self, ctx| {
-                            let cred = credential(key).expect("a ladder credential key");
-                            ctx.say(&format!(
-                                "Your {} background check clears while you drive.",
-                                cred.gate_label
-                            ))
-                        },
+                let help = if words.is_canadian() {
+                    let unlocks = cred.unlocks_in(words);
+                    format!(
+                        "Course done, paperwork filed. The credential activates when it comes \
+                         through, and unlocks {unlocks}."
                     )
-                    .help(format!(
+                } else {
+                    format!(
                         "Course done, paperwork filed. The credential activates when the \
                          check clears, and unlocks {}.",
                         cred.unlocks
-                    )),
+                    )
+                };
+                items.push(
+                    MenuItem::new(
+                        cred.pending_row_in(words, days),
+                        move |_s: &mut Self, ctx| {
+                            let cred = credential(key).expect("a ladder credential key");
+                            let words = profile(ctx).home_words();
+                            ctx.say(&cred.pending_select_in(words))
+                        },
+                    )
+                    .help(help),
                 );
                 continue;
             }
@@ -985,13 +1092,13 @@ impl Menu for EndorsementCourseState {
                 MenuItem::new(
                     format!(
                         "{} course: {}",
-                        py_capitalize(cred.gate_label),
-                        course_offer_text(cred)
+                        py_capitalize(cred.gate_label_in(words)),
+                        course_offer_text(cred, words)
                     ),
                     move |s: &mut Self, ctx| s.buy(ctx, key),
                 )
-                .help(course_help_text(cred))
-                .touch_help(course_touch_help_text(cred)),
+                .help(course_help_text(cred, words))
+                .touch_help(course_touch_help_text(cred, words)),
             );
         }
         items.push(

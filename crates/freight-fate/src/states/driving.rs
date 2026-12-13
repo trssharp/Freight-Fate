@@ -47,6 +47,7 @@ use ff_core::radio::RadioState;
 use ff_core::sim::alertness::{Alertness, NodState};
 use ff_core::sim::cross_traffic::CrossTraffic;
 use ff_core::sim::enforcement_observe::Observation;
+use ff_core::sim::facility_arrival::ArrivalWay;
 use ff_core::sim::fatigue_costs::RestCall;
 use ff_core::sim::lane::LaneKeeping;
 use ff_core::sim::lane_guidance::LaneGuidance;
@@ -142,6 +143,10 @@ pub struct DrivingState {
     pub alerts_pending: Option<(ff_core::sim::weather_service::WeatherService, f64, f64, f64)>,
     /// Warning ids already read out this drive, so each is said once.
     pub alerts_said: std::collections::HashSet<String>,
+    /// Warnings found and not yet read out: said in one line once the road
+    /// voice is quiet, so a warning never cuts a route line or flushes one
+    /// waiting to be said.
+    pub alerts_waiting: Vec<String>,
     pub live_weather_controls_calendar: bool,
     pub traffic_source_real: bool,
     pub parking_source_real: bool,
@@ -244,6 +249,9 @@ pub struct DrivingState {
     pub fatigue_cue_gm: f64, // game minutes since the last drowsy cue
     /// The nod-off severe fatigue brings on: its count, window and misses.
     pub nod: NodState,
+    /// The rest that just ended at a stop, while a parked handover can
+    /// still rejoin it.
+    pub parked_rest: ff_core::sim::hos::ParkedRest,
     /// Past the runaway speed or not, and the two lines its edges speak.
     pub runaway: ff_core::sim::runaway::Runaway,
     /// A nod a play tester asked for (or a trip saved mid-nod), opened on
@@ -308,6 +316,7 @@ pub struct DrivingState {
     pub jake_slip_active: bool,       // spoken jake-slip warning edge tracking
     pub abs_active: bool,             // spoken ABS pulsing edge tracking (driver's own brake)
     pub wheelspin_active: bool, // spoken drive-wheel spin edge tracking (driver's own throttle)
+    pub cannot_climb_said: bool, // spoken "too icy to climb" edge tracking (`ClimbState`)
     // The driver's own pedals this frame, from the input pass: the ABS and
     // wheelspin lines tell the driver what to do with a pedal, so they speak
     // only while the driver's own foot is on it, never an assist's.
@@ -680,6 +689,11 @@ pub struct DrivingState {
     // change in Settings applies from the next drive and a resumed chain
     // rebuilds as it was driven.
     pub facility_streets_on: bool,
+    // How this drive reaches its facility, decided once as it starts
+    // (`ff_core::sim::facility_arrival`): by the town's exit, or by driving
+    // the route to the gate. Read wherever the exit machinery used to ask
+    // whether the drive was a delivery.
+    pub arrival_way: ArrivalWay,
     pub highway_trip: Option<Trip>,
     // Departure chain: the mirror. A loaded run out of a chain-capable
     // origin facility starts on its streets and merges onto the highway.
@@ -786,6 +800,13 @@ pub struct DrivingState {
     pub acc_weather_gap_said: bool,
     pub acc_limit_capped: bool,
     pub acc_limit_cap_said: Option<f64>,
+    /// A lower posting close behind the one cruise is easing for, whose own
+    /// ease would start within a few real seconds: the easing line names
+    /// its number instead, so a stair of two postings is one line.
+    pub acc_limit_stair_mph: Option<f64>,
+    /// Where the posting cruise is easing for starts, so a line naming it
+    /// can tell whether its sign is past a change of units.
+    pub acc_limit_ahead_mi: Option<f64>,
     pub acc_weather_cap_said: Option<f64>,
     // (end mile, limit, reason) of a restricted zone cruise has begun
     // slowing for -- a work zone or heavy traffic.
@@ -796,20 +817,25 @@ pub struct DrivingState {
     /// window shrinks.
     pub construction_taper_stage: Option<(f64, f64)>,
     /// A lower posted limit adaptive cruise is already easing for:
-    /// `(start_mi, limit_mph, reason)`, held until the truck reaches it.
+    /// `(start_mi, limit_mph, reason, open_mph)`, held until the truck
+    /// reaches it; `open_mph` is the speed the ease began from.
     /// The lookahead is a braking distance that shrinks as cruise slows,
     /// so without this the drop slipped out of the window, the cap lifted,
     /// the truck wound back up, and the drop came back -- four brake-and-
     /// surge cycles and four "Posted limit lower" lines on one approach
     /// (agent drive, RI-146, 2026-09-02). The construction hold above is
     /// the same shape for the same reason.
-    pub acc_limit_hold: Option<(f64, f64, Option<String>)>,
+    pub acc_limit_hold: Option<(f64, f64, Option<String>, f64)>,
     pub acc_follow_cue_s: f64, // quiet window between "Traffic ahead" cues
     /// Real seconds left in which the traffic-slowing earcon has just
     /// played and a second route event must not play it again.
     pub traffic_slowing_quiet_s: f64,
     pub descent_control_active: bool,
     pub descent_limit_state: String,
+    /// Whether the road is slick for descent control, and whether the
+    /// traction line has been said on this slick stretch (one line a
+    /// stretch, not a grade).
+    pub slick_stretch: ff_core::sim::slick_stretch::SlickStretch,
     // How long the truck has been over what descent control works to AND
     // still gaining speed with everything applied. The descent twin of
     // climb_beaten_s: one frame of either is a grade boundary, not a runaway.
@@ -856,6 +882,10 @@ pub struct DrivingState {
     // latch for the posted-limit version of that cue.
     pub keeper_ease_said: Option<f64>,
     pub keeper_ease_target: Option<(f64, f64, String)>,
+    // The corner (by its route mile) whose approach profile the keeper took
+    // up while there was room to build and shed; only that corner keeps its
+    // profile once "no room" comes true on the way down.
+    pub keeper_profile_corner_mi: Option<f64>,
     // What the keeper is holding RIGHT NOW and why, published by the loop
     // for the status keys (the cruise loop's `cruise_held_*` pair, for the
     // other controller). The reason is empty unless a lead vehicle set the
@@ -985,6 +1015,9 @@ pub struct DrivingState {
     /// Lane keeping is moving back after a pass: the landing line is the
     /// tail of going around traffic, not a lane change the driver made.
     pub pass_returning: bool,
+    /// Lane keeping is moving right for an exit, so the move keeps the pass
+    /// return's headway rather than the wide mirror footprint.
+    pub exit_drop_in: bool,
     /// Lane keeping chose the change underway, so it keeps watching the lane
     /// it is moving into and calls the move off if that lane fills or ends.
     pub keeping_lane_change: bool,
@@ -1139,7 +1172,8 @@ pub struct DrivingState {
     pub auto_jake_reverse_s: f64, // ...and the longer one before a step back
     pub auto_jake_last_step: i32, // +1 raised, -1 lowered, 0 released
     pub shift_recover_t: f64, // 0->1 recovery progress after an automatic shift ends
-    pub shift_hold_rpm: Option<f64>, // engine voice held here through a shift
+    pub shift_hold_rpm: Option<f64>, // automatic engagement pending
+    pub(crate) braking_downshift: bool,
     pub manual_engage_clunk_pending: bool, // a manual shift's second clunk, owed at engagement
     // Smooth only the audible engine load. Physics keeps the raw throttle,
     // while small controller and cruise changes blend into the engine bed.

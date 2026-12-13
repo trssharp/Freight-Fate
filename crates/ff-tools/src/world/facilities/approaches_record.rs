@@ -110,6 +110,10 @@ impl RouteFailure {
     }
 }
 
+/// The `street_choice` a freshly routed row carries: fastest by travel
+/// time, under the one-way and truck rules of 2026-12-10.
+pub const STREET_CHOICE: &str = "fastest_by_time_2026_12";
+
 /// A routed path: the segments as they will be cleaned and written, plus
 /// the optional row blocks the router measured.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +145,17 @@ pub trait Router {
     /// [`Router::route`].
     fn exit_fields(&self, _t: &ApproachTarget) -> Object {
         Object::new()
+    }
+
+    /// The street detail of a chain baked before the street detail was,
+    /// read back off the map (`chain_match.rs`): `segments`, `driveway` and
+    /// `street_counts`, or `failure`. `None` when this router has no map.
+    fn match_chain(&self, _t: &ApproachTarget, _recorded: &[Value]) -> Option<Value> {
+        None
+    }
+    /// Lines for the run's report, once every target is routed.
+    fn report(&self) -> Option<String> {
+        None
     }
 }
 
@@ -308,7 +323,14 @@ pub fn clean_segment(segment: &Value) -> Value {
         cue
     };
     let mut out = Object::new();
-    for key in ["limit_mph", "limit_source", "limit_basis", "controls"] {
+    for key in [
+        "limit_mph",
+        "limit_source",
+        "limit_basis",
+        "limit_input",
+        "limit_changes",
+        "controls",
+    ] {
         if let Some(v) = segment.get(key) {
             out.insert(key, v.clone());
         }
@@ -378,7 +400,14 @@ pub fn approach_record(t: &ApproachTarget, outcome: &RouteOutcome) -> Value {
     let mut row = Object::new();
     let mut yard_road = false;
     if let Some(c) = chain.filter(|_| turn_level) {
-        for key in ["yard_road", "street_counts", "driveway"] {
+        for key in [
+            "yard_road",
+            "street_counts",
+            "driveway",
+            "departure",
+            "end_resnapped",
+            "corner_reading",
+        ] {
             if let Some(v) = c.fields.get(key).filter(|v| !matches!(v, Value::Null)) {
                 if key == "yard_road" && yard_miles == 0.0 {
                     continue;
@@ -394,6 +423,9 @@ pub fn approach_record(t: &ApproachTarget, outcome: &RouteOutcome) -> Value {
                 row.insert(key, v.clone());
             }
         }
+        // Marks a chain this router made, so a turn-level row kept from an
+        // older bake is never read as one (coverage counts the rest).
+        row.insert("street_choice", STREET_CHOICE.into());
     }
     let route_failure = match outcome {
         RouteOutcome::Failed(f) => f.text(),

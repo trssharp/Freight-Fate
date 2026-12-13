@@ -101,15 +101,39 @@ fn test_world_loads() {
     assert!(world.legs.len() >= 80);
 }
 
-/// Every city a road reaches: all but the towns only a ferry reaches
-/// (Juneau, Ketchikan), which have no leg by design.
+/// The cities a road joins to the mainland: not the ferry-only towns, and
+/// not an island with roads of its own (Newfoundland, Vancouver Island),
+/// which [`test_newfoundland_is_one_road_part_off_the_mainland`] and
+/// [`test_vancouver_island_towns_are_off_the_mainland_and_reached_by_ferry`]
+/// cover.
 fn road_city_names(world: &ff_core::data::world::World) -> Vec<String> {
-    let ferries = ff_core::data::ferries::ferries().expect("ferries.json loads");
-    world
+    let mut names: Vec<String> = world
         .city_names()
         .into_iter()
-        .filter(|c| !ferries.ferry_only(world, c))
-        .collect()
+        .filter(|c| world.on_mainland(c))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn test_newfoundland_is_one_road_part_off_the_mainland() {
+    let world = world();
+    let ferries = ff_core::data::ferries::ferries().expect("ferries.json loads");
+    let island: Vec<String> = world
+        .city_names()
+        .into_iter()
+        .filter(|c| world.cities[c].state_code.eq_ignore_ascii_case("NL"))
+        .filter(|c| !world.on_mainland(c) && !ferries.ferry_only(world, c))
+        .collect();
+    assert_eq!(island.len(), 8, "{island:?}");
+    for city in &island {
+        assert!(world.same_road_part(city, "st_johns_nl_ca"), "{city}");
+        assert!(
+            world.same_road_part(city, "port_aux_basques_nl_ca"),
+            "{city}"
+        );
+    }
 }
 
 #[test]
@@ -232,7 +256,10 @@ fn test_northeast_corridors_prefer_i95_not_inland_loops() {
         philly_boston[0].cities,
         vec!["philadelphia_pa_us", "new_york_ny_us", "boston_ma_us"]
     );
-    assert_eq!(philly_boston[0].highways(), vec!["I-95"]);
+    assert_eq!(
+        philly_boston[0].highways(),
+        vec!["I-95", "I-95 / I-84 / I-90"]
+    );
     assert!(philly_boston
         .iter()
         .all(|route| !route.cities.iter().any(|c| c == "pittsburgh_pa_us")));
@@ -2690,7 +2717,7 @@ fn test_alaska_curated_freight_towns_get_no_template_businesses() {
 }
 
 #[test]
-fn test_dalton_highway_data_follows_the_blm_guide() {
+fn test_dalton_highway_speeds_grades_and_fuel() {
     let world = world();
     let leg = |a: &str, b: &str| {
         world
@@ -2735,30 +2762,45 @@ fn test_dalton_highway_data_follows_the_blm_guide() {
             .map(|g| g.avg_grade_pct.abs())
             .fold(0.0, f64::max);
         assert!(steepest <= 12.0, "{a}->{b} grade {steepest}");
+        // A grade past the 12 percent ceiling for a mountain state road is a
+        // measured one (USGS 5 m IfSAR reads 12.5 over a quarter mile north
+        // of Coldfoot), held to the ceiling at load and saying so.
         assert!(leg
             .grade_segments()
             .iter()
             .filter(|g| g.avg_grade_pct.abs() == 12.0)
-            .all(
-                |g| g.source.contains("BLM 2024 Dalton Highway Visitor Guide")
-                    && !g.source.contains("ASSUMED")
-            ));
-        // The stored elevation samples are every 25 miles or so; the pass is
-        // a checkpoint read from OpenStreetMap, and the climb beside it is
-        // one of the capped 12% grades.
+            .all(|g| g.source.contains("USGS 3DEP") && g.source.contains("clamped at load")));
+        // Atigun Pass is a checkpoint read from OpenStreetMap; the climb to
+        // it and the descent from it are read from 3DEP, not averaged away
+        // across the crest, and a stored elevation sample sits at its top
+        // (OpenStreetMap gives the pass 1,444 m, 4,738 ft).
         let pass = leg
             .checkpoints()
             .iter()
             .find(|c| c.name == "Atigun Pass")
             .unwrap_or_else(|| panic!("{a}->{b} Atigun Pass checkpoint"));
+        let near = |g: &&ff_core::data::world_models::GradeSegment| {
+            g.start_mi <= pass.at_mi + 3.0 && g.end_mi >= pass.at_mi - 3.0
+        };
+        for side in [1.0, -1.0] {
+            assert!(
+                leg.grade_segments()
+                    .iter()
+                    .filter(near)
+                    .any(|g| g.avg_grade_pct * side >= 8.0 && g.source.contains("USGS 3DEP")),
+                "{a}->{b} has no {side:+} grade of 8 percent or more at Atigun Pass ({})",
+                pass.at_mi
+            );
+        }
+        let summit = leg
+            .elevation_samples()
+            .iter()
+            .filter(|s| (s.at_mi - pass.at_mi).abs() <= 1.0)
+            .map(|s| s.elevation_ft)
+            .fold(0.0, f64::max);
         assert!(
-            leg.grade_segments()
-                .iter()
-                .any(|g| g.avg_grade_pct.abs() == 12.0
-                    && g.start_mi <= pass.at_mi + 3.0
-                    && g.end_mi >= pass.at_mi - 3.0),
-            "{a}->{b} has no capped grade at Atigun Pass ({})",
-            pass.at_mi
+            (4_600.0..4_900.0).contains(&summit),
+            "{a}->{b} Atigun summit sample {summit}"
         );
         let fuel: Vec<_> = leg
             .stops
@@ -2988,10 +3030,13 @@ fn test_legs_are_sane_and_unique() {
         // freight lanes; only ban truly trivial or cross-country single legs.
         // Twin cities facing each other across a river and a state or
         // province line (Port Huron and Sarnia, Ottawa and Gatineau) are a
-        // bridge apart, so they may sit closer.
+        // bridge apart, so they may sit closer. The shortest is Madawaska to
+        // Edmundston, 2 miles over the Saint John River bridge; Buffalo to
+        // Fort Erie over the Peace Bridge is 4, and Fort Frances to
+        // International Falls over the Rainy River 3.
         let state = |key: &str| world.cities[key].state.as_str();
         let floor = if state(&leg.a) != state(&leg.b) {
-            5.0
+            2.0
         } else {
             10.0
         };
@@ -3308,4 +3353,18 @@ fn load_time_of_the_shipped_world_is_reported() {
         world.legs.len()
     );
     assert!(world.legs.len() > 1000);
+}
+
+#[test]
+fn test_vancouver_island_towns_are_off_the_mainland_and_reached_by_ferry() {
+    let world = world();
+    let ferries = ff_core::data::ferries::ferries().expect("ferries.json loads");
+    for key in ["nanaimo_bc_ca", "port_alberni_bc_ca"] {
+        assert!(!world.on_mainland(key), "{key} is on the mainland");
+        assert!(!ferries.ferry_only(world, key), "{key} has no road");
+    }
+    assert!(world.same_road_part("nanaimo_bc_ca", "port_alberni_bc_ca"));
+    assert!(world.on_mainland("delta_bc_ca"));
+    assert!(ferries.port_in("nanaimo_bc_ca").is_some());
+    assert!(ferries.port_in("delta_bc_ca").is_some());
 }

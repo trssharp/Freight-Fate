@@ -50,20 +50,18 @@ impl DrivingState {
         if !self.facility_streets_on {
             return None;
         }
+        let (city, location) = self.arrival_facility();
         if let Some(node) = self.destination_terminal_node(ctx) {
             let exit_chain = ctx
                 .world
-                .facility_exit_route(&self.job.destination, &self.job.destination_location, node)
+                .facility_exit_route(city, location, node)
                 .ok()
                 .flatten();
             if let Some(route) = exit_chain.filter(|route| !route.legs.is_empty()) {
                 return Some(route);
             }
         }
-        let route = ctx
-            .world
-            .facility_approach_route(&self.job.destination, &self.job.destination_location)
-            .ok()?;
+        let route = ctx.world.facility_approach_route(city, location).ok()?;
         if route.legs.len() < 2 {
             return None;
         }
@@ -77,7 +75,7 @@ impl DrivingState {
     /// this delivery arrives in: the key of the street chain from there. Read
     /// off the highway trip, which is parked aside once the streets begin.
     pub fn destination_terminal_node(&self, ctx: &GameContext) -> Option<i64> {
-        if self.phase != DRIVE_PHASE_DELIVERY {
+        if !self.arrives_by_town_exit() {
             return None;
         }
         let highway = if self.surface_chain {
@@ -136,16 +134,17 @@ impl DrivingState {
         let Some(route) = self.surface_chain_route(ctx) else {
             return false;
         };
-        let local_state = self.city_state(ctx, &self.job.destination.clone());
+        let arrival_city = self.arrival_facility().0.to_string();
+        let local_state = self.city_state(ctx, &arrival_city);
         let first_corner = self.enter_streets(ctx, &route, local_state, false, announce);
         self.surface_chain = true;
         if announce {
             let street = Self::start_street_text(&route);
             ctx.audio.play_with("ui/notify", 0.7, 0.0);
-            let message = format!(
-                "{street}.{first_corner} {} to the facility gate.",
-                self.trip.distance_text(route.miles())
-            );
+            // Quarter steps under a mile and a bit: a 0.51 mile chain was
+            // "1 mile to the facility gate." (New York, 2026-12-09).
+            let distance_text = self.trip.ahead_text(route.miles());
+            let message = format!("{street}.{first_corner} {distance_text} to the facility gate.");
             self.announce_streets(ctx, message, !first_corner.is_empty());
         }
         true
@@ -155,7 +154,7 @@ impl DrivingState {
     fn start_street_text(route: &Route) -> String {
         let first = &route.legs[0];
         if first.local_cue.is_empty() {
-            format!("Start on {}", first.highway)
+            format!("Start on {}", first.spoken_highway())
         } else {
             first.local_cue.trim_end_matches('.').to_string()
         }
@@ -204,6 +203,7 @@ impl DrivingState {
             destination_label: self.trip.destination_label.clone(),
             local_state,
             road_stop,
+            hold_passed_towns: true,
             ..Default::default()
         };
         let mut surface = Trip::new(
@@ -220,6 +220,7 @@ impl DrivingState {
         surface.game_minutes = self.trip.game_minutes; // deadline and clock continuity
         surface.toll_charges = self.trip.toll_charges.clone(); // settlement reads the live trip
         surface.hos_violation = self.trip.hos_violation;
+        surface.full_hours_rules = self.trip.full_hours_rules;
         let mut old = self.replace_trip(surface);
         let weather = std::mem::replace(&mut old.weather, self.placeholder_weather());
         self.trip.weather = weather;
@@ -391,6 +392,7 @@ impl DrivingState {
         highway.game_minutes = self.trip.game_minutes;
         highway.toll_charges = self.trip.toll_charges.clone();
         highway.hos_violation = self.trip.hos_violation;
+        highway.full_hours_rules = self.trip.full_hours_rules;
         highway.truck = self.trip.truck.clone();
         let mut streets = self.replace_trip(highway);
         let weather = std::mem::replace(&mut streets.weather, self.placeholder_weather());
@@ -440,6 +442,7 @@ impl DrivingState {
             // Driven outbound: the gate is the first thing behind you,
             // and this chain ends at the on-ramp.
             outbound: true,
+            hold_passed_towns: true,
             ..Default::default()
         };
         let merge_highway = self
@@ -447,7 +450,7 @@ impl DrivingState {
             .route
             .legs
             .first()
-            .map(|leg| leg.highway.clone())
+            .map(|leg| leg.spoken_highway())
             .unwrap_or_default();
         let surface = Trip::new(
             route.clone(),
@@ -471,7 +474,7 @@ impl DrivingState {
         if announce {
             let first = &route.legs[0];
             let street = if first.local_cue.is_empty() {
-                format!("Start on {}", first.highway)
+                format!("Start on {}", first.spoken_highway())
             } else {
                 first.local_cue.trim_end_matches('.').to_string()
             };
@@ -522,7 +525,7 @@ impl DrivingState {
             .route
             .legs
             .first()
-            .map(|leg| leg.highway.clone())
+            .map(|leg| leg.spoken_highway())
             .unwrap_or_default();
         // The acceleration lane is a real stretch of road with a real length,
         // not a moment. Handing straight to the highway meant arriving at the

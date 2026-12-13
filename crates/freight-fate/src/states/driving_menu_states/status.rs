@@ -119,13 +119,9 @@ pub struct DrivingStatusScreenState {
     pub screen: String,
 }
 
-/// The static `intro_help` the Python class carried became a property so the
-/// Map screen can mention opening a stop's details.
-fn screen_intro_help(screen: &str) -> &'static str {
-    if screen == "map" {
-        return "Up and down review the lines. Enter repeats a line, or opens details on a \
-                stop line. Escape goes back.";
-    }
+/// Every status screen's intro. The Map screen's stop lines say on their
+/// own help that Enter opens details.
+fn screen_intro_help(_screen: &str) -> &'static str {
     "Up and down review the lines. Enter repeats a line. Escape goes back."
 }
 
@@ -164,15 +160,19 @@ impl DrivingStatusScreenState {
             .clone()
             .call(self, ctx, |_s, ctx, d| {
                 let hours_used = d.trip.game_minutes / 60.0;
-                let deadline = d.job.deadline_game_h - hours_used;
-                let deadline_text = if deadline >= 0.0 {
-                    format!(
-                        "{} hours before the deadline, due {}",
-                        fmt_f(deadline, 1),
-                        deadline_appointment(d, ctx)
-                    )
+                let deadline_text = if d.job.personal_road_trip {
+                    "personal road trip, no deadline".to_string()
                 } else {
-                    format!("{} hours past the deadline", fmt_f(-deadline, 1))
+                    let deadline = d.job.deadline_game_h - hours_used;
+                    if deadline >= 0.0 {
+                        format!(
+                            "{} hours before the deadline, due {}",
+                            fmt_f(deadline, 1),
+                            deadline_appointment(d, ctx)
+                        )
+                    } else {
+                        format!("{} hours past the deadline", fmt_f(-deadline, 1))
+                    }
                 };
                 // The player cannot see the trailer; the dock's verdict must
                 // not be the first they hear of what the freight is in. Live
@@ -181,16 +181,20 @@ impl DrivingStatusScreenState {
                 let gross = ctx
                     .settings
                     .tons_text(d.trip.truck.gross_mass_kg() / KG_PER_TON);
-                let load_line = match d.livestock_condition_clause() {
-                    Some(cattle) => format!(
-                        "Load: {tons} of {}, gross {gross}. {cattle}",
-                        d.job.spoken_cargo_label(),
-                    ),
-                    None => format!(
-                        "Load: {tons} of {}, gross {gross}, freight {}",
-                        d.job.spoken_cargo_label(),
-                        crate::states::driving_damage::cargo_status_clause(&d.trip.truck)
-                    ),
+                let load_line = if d.job.personal_road_trip {
+                    "Load: personal road trip, no trailer".to_string()
+                } else {
+                    match d.livestock_condition_clause() {
+                        Some(cattle) => format!(
+                            "Load: {tons} of {}, gross {gross}. {cattle}",
+                            d.job.spoken_cargo_label(),
+                        ),
+                        None => format!(
+                            "Load: {tons} of {}, gross {gross}, freight {}",
+                            d.job.spoken_cargo_label(),
+                            crate::states::driving_damage::cargo_status_clause(&d.trip.truck)
+                        ),
+                    }
                 };
                 // A tank load behaves unlike anything else on the roster, and
                 // the driver cannot see the trailer -- so how it will behave
@@ -216,7 +220,11 @@ impl DrivingStatusScreenState {
                 };
                 let objective = d.objective_text(ctx);
                 let gear = d.gear_text();
-                let hours = d.player_hos_now(ctx).summary(&ctx.settings.hos_mode);
+                let hours = if d.road_trip_off_duty(ctx) {
+                    "Hours of service paused for the personal road trip.".to_string()
+                } else {
+                    d.player_hos_now(ctx).summary(&ctx.settings.hos_mode)
+                };
                 let profile = profile_of(ctx);
                 // What is owed sits next to what is held, so a driver can ask
                 // the same question mid-run that the terminal answers between

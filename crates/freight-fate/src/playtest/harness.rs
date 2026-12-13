@@ -599,6 +599,14 @@ impl PlaytestHarness {
         start_mi
     }
 
+    /// Put a drive the caller built at the wheel, skipping the menus: a
+    /// pickup, or any phase the board seams below do not build.
+    pub fn start_drive_state(&mut self, drive: DrivingState) {
+        self.app.push_state(drive);
+        self.driving = self.app.state();
+        self.neutralize_random_trip_friction();
+    }
+
     /// Set up a delivery on a specific supported route, skipping the menus.
     ///
     /// Useful for exercising one corridor's routing/data (e.g. a leg whose
@@ -732,6 +740,11 @@ impl PlaytestHarness {
         } else {
             self.choose_unlocked_job(setup.job_rank);
         }
+        if self.state_is::<crate::states::city::TourOfferState>() {
+            // From level 3 a board can offer its load as leg 1 of a two-load
+            // tour. The harness stages one delivery, so it takes that leg alone.
+            self.select_menu_item_starting("Take first leg only");
+        }
         if self.state_is::<PickupFacilityState>() {
             // A load staged at the home yard opens the shipping office in
             // place: there is no deadhead to drive, so the truck is already
@@ -742,7 +755,11 @@ impl PlaytestHarness {
                  to arm speed control on"
             );
         } else {
-            assert!(self.state_is::<DrivingState>(), "the board did not drive");
+            assert!(
+                self.state_is::<DrivingState>(),
+                "the board did not drive: {:?}",
+                self.menu_labels()
+            );
             self.driving = self.app.state();
             assert_eq!(self.read_drive(|d| d.phase), "pickup");
 

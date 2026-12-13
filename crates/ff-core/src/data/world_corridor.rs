@@ -21,9 +21,10 @@ use serde_json::{Map, Value};
 
 use super::bridges::parse_bridges;
 use super::counties::parse_county_runs;
-use super::grades::screen_grade_segments;
+use super::grades::screen_leg_grade_segments;
 use super::line_weave::{miles_from_crossings, screen_weave};
 use super::pavement::parse_pavement;
+use super::route_words::state_code;
 use super::world_constants::{LIMIT_ARTIFACT_PLACE_CHECKPOINTS, LIMIT_EXPLAINING_CATEGORIES};
 use super::world_models::{name_provincial_routes, CorridorDetail, DataError, TunnelData};
 use super::world_parsing::{
@@ -124,13 +125,15 @@ pub fn build_leg_corridor(
     // of their class can hold. See `grades` -- the bake itself is left
     // untouched and a capped segment says so in its own source string.
     let hpms_terrain = parse_hpms_terrain(corridor.get("hpms_terrain"), leg_from, leg_to)?;
-    let grade_segments = screen_grade_segments(
+    let grade_segments = screen_leg_grade_segments(
         &list_field(corridor, "grade_segments")
             .iter()
             .map(|s| parse_grade_segment(s, miles, leg_from, leg_to))
             .collect::<Result<Vec<_>, _>>()?,
         highway,
         hpms_terrain.as_ref().map(|t| t.terrain_type),
+        leg_from,
+        leg_to,
     );
     let lane_segments = parse_lane_segments(
         list_field(corridor, "lane_segments"),
@@ -171,6 +174,8 @@ pub fn build_leg_corridor(
         .collect::<Result<Vec<_>, _>>()?;
     // A Canadian exit signed with a bare route number ("255") speaks the
     // province's word for it ("Route 255"); the stored record stays as read.
+    // Every exit learns its state's code, so its lettered refs ("OR 99") are
+    // said as words when spoken (`Interchange::spoken_phrase`).
     for exit in &mut interchanges {
         let province = state_crossings
             .iter()
@@ -178,6 +183,7 @@ pub fn build_leg_corridor(
             .last()
             .map_or(from_state, |c| c.state.as_str());
         exit.via = name_provincial_routes(province, &exit.via);
+        exit.state = state_code(province).unwrap_or_default().to_string();
     }
     let traffic_volumes = parse_traffic_volumes(
         list_field(corridor, "traffic_aadt"),

@@ -335,6 +335,15 @@ pub const DESTINATION_EXIT_SCAN_WINDOW_MI: f64 = 8.0;
 
 // -- How a loaded truck sheds speed for something ahead ----------------------
 pub const APPROACH_DECEL_MPS2: f64 = 0.4;
+/// How fast the speed keeper builds speed on a street, for the build-and-shed
+/// test between close corners (`keeper_build_and_shed_mi` in the game).
+/// Measured on the bench, not assumed
+/// (`test_the_keepers_build_rate_is_the_one_its_planner_assumes`): 10 to 28
+/// mph on the flat at 0.94 m/s2 empty and 0.49 with 18 t aboard. Planned
+/// under the loaded figure, for the reason the ease plans at 0.4: a build
+/// priced too fast is a corner the truck reaches over its number. The
+/// street-chain bake prices a corner's time with it too.
+pub const KEEPER_BUILD_MPS2: f64 = 0.4;
 pub const APPROACH_REACTION_S: f64 = 6.0;
 pub const APPROACH_SETTLE_S: f64 = 2.0;
 pub const MPH_PER_MPS: f64 = 2.23694;
@@ -479,9 +488,11 @@ pub fn heuristic_aadt(highway: &str, near_city: bool) -> f64 {
 
 pub const CONSTRUCTION_CLOSURE_CHANCE: f64 = 0.65;
 pub const DEFAULT_LEG_LANES: i64 = 2;
-/// The most lanes per direction the game can put a driver in -- a SPEECH
-/// limit before a driving one: `lane_label` has exactly three names.
-pub const MAX_DRIVABLE_LANES: i64 = 3;
+/// The most lanes one side of a mapped road carries (nine, on today's map).
+/// The drive takes the map's count as it is; this is the ceiling the slow
+/// data test holds the map to, so a bad tag at a refresh fails a test before
+/// it reaches a drive. `lane_label` has a name for every lane up to it.
+pub const MAX_MAPPED_LANES: i64 = 9;
 pub const TRAFFIC_LOOKAHEAD_MI: f64 = 2.5;
 pub const TRAFFIC_WARNING_GAP_S: f64 = 2.2;
 pub const TRAFFIC_PRESSURE_LOOKAHEAD_MI: f64 = 2.5;

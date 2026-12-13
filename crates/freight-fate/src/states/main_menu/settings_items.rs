@@ -19,7 +19,7 @@ use super::settings::{Adjust, SettingsCategoryState};
 use super::settings_actions::{
     acc_gap_label, assist_preset_label, backup_announcements_label, cue_loudness_label,
     descent_level_label, driving_physics_label, hos_label, lane_keeping_label, language_label,
-    output_label, pace_label, score_display_label, update_channel,
+    output_label, pace_label, road_hazards_label, score_display_label, update_channel,
 };
 use super::speech_voices::{
     event_voice_help, event_voice_label, main_voice_label, speech_voice_label,
@@ -164,7 +164,7 @@ pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 14] = [
     (
         "descent_speed_control",
         "Descent speed control",
-        "With cruise on, holds a steep downhill grade at the speed your truck and load can take. It uses the engine brake and short brake applications. On Standard and Strong, braking sets a new, lower speed to hold. Strong also caps every descent at 55 miles per hour and steps in sooner.",
+        "With cruise on, holds a steep downhill grade at the speed your truck and load can take. It uses the engine brake and short brake applications. On Standard and Strong, braking sets a new, lower speed to hold. Strong also brakes sooner to hold that speed.",
     ),
     (
         "exit_speed_assist",
@@ -174,7 +174,7 @@ pub(super) const DRIVING_ASSIST_SPECS: [(&str, &str, &str); 14] = [
     (
         "destination_approach_assist",
         "Facility stopping assistance",
-        "On the last stretch to a facility, rest stop or open weigh station, it works the throttle and brakes: up to 12 miles per hour, a slow creep for the last 200 feet, then a stop. It never picks an exit, enters a yard or docks. In a chain-law area it also stops to put chains on, about 30 minutes on duty, and to take them off, about 10. It never buys chains. Realistic leaves it off. Balanced and All assists turn it on.",
+        "On the last stretch to a facility, rest stop or open weigh station, it works the throttle and brakes: up to 12 miles per hour, a slow creep for the last 200 feet, then a stop. It never picks an exit, enters a yard or docks. In a chain-law area it also stops to put chains on, about 30 minutes, and to take them off, about 10. It never buys chains. Realistic leaves it off. Balanced and All assists turn it on.",
     ),
     (
         "curve_speed_assist",
@@ -313,7 +313,7 @@ impl SettingsCategoryState {
                     format!("Speak rivers and bridges: {}", on_off(s.chatter_rivers))
                 }),
                 action: adjust(|s, ctx, _d| s.toggle_chatter(ctx, "chatter_rivers")),
-                help: "Callouts crossing a named river or a big bridge.",
+                help: "Callouts crossing a named river, lake or bay, or a big bridge.",
             },
             SpeechSpec {
                 label: dyn_label(|s| {
@@ -342,11 +342,10 @@ impl SettingsCategoryState {
             SpeechSpec {
                 label: dyn_label(|s| format!("Place callouts: {}", s.place_callouts)),
                 action: adjust(|s, ctx, d| s.cycle_place_callouts(ctx, d)),
-                help: "Place names along the road. Sparse speaks only the town \
-                       names that explain a speed limit change, like Entering \
-                       Strawberry before its 35. All adds the towns the route \
-                       passes. Off silences place names. Speed limits are never \
-                       affected.",
+                help: "Place names along the road. Sparse speaks only the towns \
+                       with a speed limit of their own, like Entering \
+                       Strawberry. All adds the towns the route passes. Off \
+                       silences place names. Speed limits are never affected.",
             },
             SpeechSpec {
                 label: dyn_label(|s| {
@@ -491,6 +490,7 @@ impl SettingsCategoryState {
                 adjust(|s, ctx, d| s.cycle_pace(ctx, d)),
                 adjust(|s, ctx, d| s.cycle_driving_physics(ctx, d)),
                 adjust(|s, ctx, d| s.cycle_hos(ctx, d)),
+                adjust(|s, ctx, d| s.cycle_road_hazards(ctx, d)),
                 adjust(|s, ctx, d| s.toggle_hos_planning_hints(ctx, d)),
             ],
             "world" => vec![
@@ -620,10 +620,17 @@ impl SettingsCategoryState {
                 row(
                     dyn_label(|s| format!("Hours of service: {}", hos_label(s))),
                     adjust(|s, ctx, d| s.cycle_hos(ctx, d)),
-                    "Realistic: full hours rules and normal road hazards. \
-                     Relaxed: the same 11-hour drive, 14-hour window, and \
-                     30-minute break, with lighter fines, fewer inspections, and \
-                     rare road hazards.",
+                    "Relaxed: a daily driving limit, a 30-minute break and a nightly rest. \
+                     Fines are lighter and inspections fewer. Realistic adds the work day and \
+                     weekly hours, which a 34-hour restart resets. The limits follow the country \
+                     you are driving in.",
+                ),
+                row(
+                    dyn_label(|s| format!("Road hazards: {}", road_hazards_label(s))),
+                    adjust(|s, ctx, d| s.cycle_road_hazards(ctx, d)),
+                    "Normal keeps standard random road hazards like debris, wildlife, and \
+                     sudden obstructions ahead. Rare makes random road hazards much less \
+                     frequent.",
                 ),
                 touch_help::with_touch(
                     row(

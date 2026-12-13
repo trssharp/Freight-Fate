@@ -6,28 +6,24 @@
 use ff_core::models::co_driver;
 use ff_core::sim::team_shift::{TeamShift, TeamShiftEvent};
 use ff_core::sim::weather::WeatherKind;
-use freight_fate::playtest::harness::{PlaytestHarness, StartDelivery};
+use freight_fate::playtest::harness::{PlaytestHarness, RouteSetup, StartDelivery};
 use freight_fate::states::base::{InputEvent, Key};
 use freight_fate::states::driving_rest_states::{ParkingFullState, RestFocus, RestStopState};
 use freight_fate::states::driving_team::overlay::{overlay_move, OverlayMove};
 use freight_fate::states::driving_team::pilot::StopPurpose;
 use freight_fate::states::driving_team::TeamMode;
 
+use crate::states_driving_team_sleep_jump::a_scale_wanting_the_truck_in;
+
 const DT: f64 = 1.0 / 60.0;
-/// The shortest load these drives take: the 148-mile Madison load the map
-/// assigned before Joliet joined it (2026-11-22) was the measure.
-const LONG_LOAD_MI: f64 = 140.0;
 
 const INTRO: &str = "This load is long enough to share with a co-driver.";
 
 fn quiet_drive(name: &str) -> PlaytestHarness {
     let mut harness = PlaytestHarness::new();
-    harness.start_delivery(StartDelivery {
-        // Longer than a shift's tail: the nearest neighbour (Joliet, 47
-        // miles) leaves no road for the co-driver.
-        min_load_mi: Some(LONG_LOAD_MI),
-        ..StartDelivery::named(name)
-    });
+    // Pinned to the 148-mile Madison corridor directly rather than burning
+    // level-1 declines on Chicago's dispatch board.
+    harness.start_route("Chicago", "Madison", RouteSetup::seeded(7).named(name));
     harness.app.ctx.settings.hos_mode = "realistic".to_string();
     harness.with_drive(|d, _| {
         d.tutorial = None;
@@ -342,6 +338,52 @@ fn woken_from_a_slept_shift_the_player_hears_the_rest_still_to_go() {
     );
     assert!(said.contains("of your 10-hour rest still to go."), "{said}");
     assert!(!said.contains("You had"), "{said}");
+}
+
+#[test]
+fn taking_the_wheel_back_from_a_slept_shift_reads_the_wake_summary() {
+    // Waking yourself (pause, Take the wheel back) used to say only "You
+    // have the wheel.", leaving the shift's miles, fuel and customs unsaid.
+    let mut harness = quiet_drive("Team Wake Self");
+    hand_over_after(&mut harness, 600.0, TeamMode::SleepThrough);
+    harness.with_drive(|d, ctx| {
+        // Short of the receiver's gate, where the shift would end.
+        let exit = d.destination_exit_stop(ctx).expect("a receiver's exit");
+        a_scale_wanting_the_truck_in(d, exit.at_mi - 15.0);
+        d.truck_mut().start_engine();
+        d.truck_mut().set_air_ready(false);
+        d.truck_mut().parking_brake = false;
+        d.truck_mut().velocity_mps = 60.0 / 2.236_936;
+        d.cruise_mph = Some(60.0);
+    });
+    let driven = run_until(&mut harness, 60 * 60, |h| {
+        h.read_drive(|d| {
+            d.team
+                .as_ref()
+                .and_then(|team| team.wheel.as_ref())
+                .is_some_and(|wheel| wheel.log.miles > 5.0)
+        })
+    });
+    assert!(driven, "{}", tail(&harness));
+    let lines = harness.with_drive(|d, ctx| d.wake_and_take_wheel_back(ctx));
+    let said = lines.join(" ");
+    assert!(said.starts_with("You slept"), "{said}");
+    assert!(said.contains("Dan drove"), "{said}");
+    assert!(said.contains("You have the wheel."), "{said}");
+    assert!(
+        harness.read_drive(|d| d.team.as_ref().is_some_and(|team| team.wheel.is_none())),
+        "the wheel is the player's"
+    );
+
+    // Riding along, there is nothing to sum up.
+    drop(harness);
+    let mut harness = quiet_drive("Team Wake Ride");
+    hand_over_after(&mut harness, 300.0, TeamMode::RideAlong);
+    let lines = harness.with_drive(|d, ctx| d.wake_and_take_wheel_back(ctx));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("You have the wheel.")
+    );
 }
 
 #[test]
