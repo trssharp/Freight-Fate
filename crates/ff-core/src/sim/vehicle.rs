@@ -364,6 +364,11 @@ pub const SHIFT_SYNC_FUEL_FRACTION: f64 = 0.35;
 /// The share of the engine brake an automated upshift uses to pull the revs
 /// down to sync.
 pub const SHIFT_SYNC_BRAKE_FRACTION: f64 = 0.5;
+/// Uncoupled free-rev rise rate (1/s): snappy throttle blips for rev-matching.
+pub const FREE_REV_RISE_RATE: f64 = 4.0;
+/// Uncoupled free-rev fall rate (1/s): heavy diesel flywheel coasts down over
+/// ~0.71 s time constant instead of snapping straight to idle on clutch press.
+pub const FREE_REV_FALL_RATE: f64 = 1.4;
 
 // -- brake heat -------------------------------------------------------------------
 // Heating is the real dissipated power (service brake force times speed)
@@ -1139,14 +1144,33 @@ impl TruckState {
     }
 
     /// The lowest forward gear the road speed does not drive past the
-    /// governor: first when stopped. A touch shift up from neutral asks for
-    /// it, so a driver who slowed in a tall gear and took neutral pulls on
-    /// again without over-revving first gear.
+    /// governor: first when stopped.
     pub fn lowest_gear_for_road_speed(&self) -> i32 {
         let top = self.transmission.num_gears();
         (1..=top)
             .find(|&g| self.coupled_rpm(Some(g)) <= self.specs.max_rpm)
             .unwrap_or(top)
+    }
+
+    /// Forward gear to engage when shifting out of neutral (`direction > 0`
+    /// for shift up, `direction < 0` for shift down).
+    ///
+    /// When the truck dropped into neutral from a forward gear and the
+    /// adjacent gear in `direction` sits inside the usable engine band
+    /// (`idle_rpm..=max_rpm`), step to that gear so manual shift-through-
+    /// neutral sequences like `5 -> N -> 6` and `6 -> N -> 5` work with
+    /// default keyboard bindings. Otherwise fall back to the lowest gear the
+    /// current road speed does not over-rev (first when stopped).
+    pub fn gear_from_neutral(&self, direction: i32) -> i32 {
+        let top = self.transmission.num_gears();
+        if let Some(prev) = self.transmission.last_forward_gear {
+            let candidate = (prev + direction.signum()).clamp(1, top);
+            let rpm = self.coupled_rpm(Some(candidate));
+            if rpm >= self.specs.idle_rpm && rpm <= self.specs.max_rpm {
+                return candidate;
+            }
+        }
+        self.lowest_gear_for_road_speed()
     }
 
     // -- convenience ---------------------------------------------------------------

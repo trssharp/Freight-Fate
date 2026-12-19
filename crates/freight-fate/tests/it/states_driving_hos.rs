@@ -36,7 +36,7 @@ use freight_fate::states::driving_core::HAZARD_MIN_REACTION_S;
 use freight_fate::states::driving_menu_states::{ArrivalState, DriveRef, FacilityArrivalState};
 use freight_fate::states::driving_pause_states::PauseMenuState;
 use freight_fate::states::driving_rest_states::{
-    ParkingFullState, RestStopState, ShoulderSleepConfirmationState,
+    ParkingFullState, RestStopState, RoadsideSleepKind, ShoulderSleepConfirmationState,
 };
 
 const MPS_PER_MPH: f64 = 1.0 / 2.23694;
@@ -1552,6 +1552,403 @@ fn test_hos_off_still_allows_fatigue_emergency_shoulder_sleep() {
     harness.key(InputEvent::key(Key::Return)); // the focused Cancel row
     assert!(harness.state_is::<PauseMenuState>());
     assert_eq!(harness.read_drive(|d| d.trip.game_minutes), minutes_before);
+}
+
+#[test]
+fn test_departure_yard_offers_full_ten_hour_sleep_before_moving() {
+    let mut harness = a_drive("Yard Sleep");
+    let (money_before, damage_before, minutes_before) = {
+        let p = harness.app.ctx.profile.as_mut().expect("a career");
+        p.hos.drive(640.0);
+        p.fatigue = 95.0;
+        let money = p.money();
+        let damage = harness_damage(&harness);
+        let minutes = harness.read_drive(|d| d.trip.game_minutes);
+        (money, damage, minutes)
+    };
+    assert!(harness.read_drive(|d| d.in_departure_yard()));
+    assert!(
+        harness
+            .with_drive(|d, ctx| d.emergency_shoulder_sleep_reason(ctx))
+            .is_none(),
+        "still in the yard, never emergency shoulder sleep"
+    );
+
+    // Pressing T before moving opens full yard sleep confirmation, not shoulder sleep.
+    harness.clear_speech();
+    press_t(&mut harness);
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    assert_eq!(
+        harness.with_state::<ShoulderSleepConfirmationState, _>(|s, _| s.kind),
+        RoadsideSleepKind::DepartureYard
+    );
+    let said = last(&harness);
+    assert!(said.contains("Sleep in the yard"), "{said}");
+    assert!(said.contains("Full 10-hour rest"), "{said}");
+    assert!(!said.contains("poor rest"), "{said}");
+    assert_eq!(harness.focused_label().as_deref(), Some("Cancel"));
+
+    // Canceling returns to the drive with yard-sleep wording.
+    harness.clear_speech();
+    harness.key(InputEvent::key(Key::Escape));
+    assert!(harness.state_is::<DrivingState>());
+    let cancel_line = last(&harness);
+    assert!(
+        cancel_line.starts_with("Yard sleep canceled."),
+        "{cancel_line}"
+    );
+
+    // Pause menu offers yard sleep and omits emergency shoulder sleep.
+    harness.press_key(Key::Escape, None);
+    assert!(harness.state_is::<PauseMenuState>());
+    let rows = harness.menu_labels();
+    assert!(
+        rows.iter().any(|row| row == "Sleep 10 hours in the yard"),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row == "Emergency shoulder sleep"),
+        "{rows:?}"
+    );
+
+    // Confirming yard sleep gives a full 10-hour rest with no ticket or damage.
+    harness.select_menu_item("Sleep 10 hours in the yard");
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    harness.clear_speech();
+    harness.select_menu_item("Sleep 10 hours in the yard");
+    assert!(harness.state_is::<DrivingState>());
+    assert!(approx(
+        harness.read_drive(|d| d.trip.game_minutes),
+        minutes_before + hos::SLEEP_MIN
+    ));
+    {
+        let p = harness.app.ctx.profile.as_ref().expect("a career");
+        assert_eq!(p.hos.driving_min, 0.0);
+        assert_eq!(p.hos.duty_min, 0.0);
+        assert_eq!(p.fatigue, hos::rest_sleep(95.0, hos::SLEEP_MIN));
+        assert!(approx(p.money(), money_before), "{}", p.money());
+    }
+    assert!(approx(harness_damage(&harness), damage_before));
+    let wake = spoken(&harness)
+        .into_iter()
+        .find(|line| line.contains("You slept 10 hours in the yard"))
+        .unwrap_or_else(|| panic!("no yard wake line: {:#?}", spoken(&harness)));
+    assert!(wake.contains("woke rested"), "{wake}");
+    assert!(!wake.contains("shoulder"), "{wake}");
+}
+
+#[test]
+fn test_moving_out_of_yard_switches_to_emergency_shoulder_sleep() {
+    let mut harness = a_drive("Left Yard");
+    let stop = sleep_stop_here(&mut harness);
+    // Still at mile 0.0 -> in yard.
+    harness.with_drive(|d, _| {
+        d.trip.stops.clear();
+        d.trip.position_mi = 0.0;
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    assert!(harness.read_drive(|d| d.in_departure_yard()));
+
+    // Once the truck has moved out of the yard and stopped away from stops,
+    // yard sleep is gone and emergency shoulder sleep takes over.
+    park_away_from_stops(&mut harness, &stop);
+    harness.with_drive(|d, _| d.truck_mut().velocity_mps = 0.0);
+    assert!(!harness.read_drive(|d| d.in_departure_yard()));
+    assert!(harness
+        .with_drive(|d, ctx| d.emergency_shoulder_sleep_reason(ctx))
+        .is_some());
+
+    harness.press_key(Key::Escape, None);
+    assert!(harness.state_is::<PauseMenuState>());
+    let rows = harness.menu_labels();
+    assert!(
+        rows.iter().any(|row| row == "Emergency shoulder sleep"),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("in the yard")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn test_pre_pickup_rest_never_announces_past_delivery_deadline() {
+    use freight_fate::states::driving_core::{DRIVE_PHASE_DELIVERY, DRIVE_PHASE_PICKUP};
+    use freight_fate::states::driving_dispatch_call::{
+        dispatch_request, local_dispatch_response, CALL_DELAY,
+    };
+    use freight_fate::states::driving_menu_states::{DriveRef, DrivingStatusScreenState};
+
+    let mut harness = a_drive("Pre-Pickup Rest");
+    let stop = sleep_stop_here(&mut harness);
+    harness.with_drive(|d, _| {
+        d.phase = DRIVE_PHASE_PICKUP;
+        d.job.deadline_game_h = 3.0;
+        d.trip.stops.clear();
+        d.trip.position_mi = 0.0;
+        d.trip.game_minutes = 12.0;
+        d.truck_mut().velocity_mps = 0.0;
+    });
+
+    // 1. Yard sleep confirmation and wake-up before pickup never say the
+    // delivery deadline is running or past due.
+    harness.clear_speech();
+    press_t(&mut harness);
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    let confirm = last(&harness);
+    assert!(
+        !confirm.contains("The deadline keeps running"),
+        "pre-pickup yard sleep confirmation should not say deadline is running: {confirm}"
+    );
+    harness.clear_speech();
+    harness.select_menu_item("Sleep 10 hours in the yard");
+    assert!(harness.state_is::<DrivingState>());
+    let yard_wake = spoken(&harness)
+        .into_iter()
+        .find(|line| line.contains("You slept 10 hours in the yard"))
+        .unwrap_or_else(|| panic!("no yard wake line: {:#?}", spoken(&harness)));
+    assert!(
+        !yard_wake.contains("past the deadline"),
+        "pre-pickup yard sleep should not announce past deadline: {yard_wake}"
+    );
+    assert!(
+        yard_wake.contains("Delivery deadline starts after loading, 3.0 hours to deliver."),
+        "{yard_wake}"
+    );
+
+    // 2. Moving out of the yard and taking shoulder sleep before pickup also
+    // reports that the delivery deadline starts after loading.
+    park_away_from_stops(&mut harness, &stop);
+    harness.with_drive(|d, _| d.truck_mut().velocity_mps = 0.0);
+    harness.clear_speech();
+    press_t(&mut harness);
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    let shoulder_confirm = last(&harness);
+    assert!(
+        !shoulder_confirm.contains("The deadline keeps running"),
+        "pre-pickup shoulder sleep confirmation should not say deadline is running: {shoulder_confirm}"
+    );
+    harness.clear_speech();
+    harness.select_menu_item("Sleep on the shoulder anyway");
+    assert!(harness.state_is::<DrivingState>());
+    let shoulder_wake = spoken(&harness)
+        .into_iter()
+        .find(|line| line.contains("You sleep poorly on the shoulder"))
+        .unwrap_or_else(|| panic!("no shoulder wake line: {:#?}", spoken(&harness)));
+    assert!(
+        !shoulder_wake.contains("past the deadline"),
+        "pre-pickup shoulder sleep should not announce past deadline: {shoulder_wake}"
+    );
+    assert!(
+        shoulder_wake.contains("Delivery deadline starts after loading, 3.0 hours to deliver."),
+        "{shoulder_wake}"
+    );
+
+    // 3. Driver status screen and dispatch delay call during pickup agree.
+    let drive_ref = DriveRef::active(&harness.app.ctx);
+    harness
+        .app
+        .push_state(DrivingStatusScreenState::new(drive_ref, "driver"));
+    let driver_rows = harness.menu_labels();
+    let time_row = driver_rows
+        .iter()
+        .find(|row| row.starts_with("Time:"))
+        .unwrap_or_else(|| panic!("no Time row: {driver_rows:#?}"));
+    assert!(
+        !time_row.contains("past the deadline"),
+        "driver status during pickup should not say past deadline: {time_row}"
+    );
+    assert!(
+        time_row.contains("delivery deadline starts after loading, 3.0 hours to deliver"),
+        "{time_row}"
+    );
+    harness.key(InputEvent::key(Key::Escape));
+    assert!(harness.state_is::<DrivingState>());
+
+    let reply = harness.with_drive(|d, ctx| {
+        let req = dispatch_request(d, ctx, CALL_DELAY);
+        local_dispatch_response(&req, d, ctx).message
+    });
+    assert!(
+        !reply.contains("already late"),
+        "dispatch delay call during pickup should not say already late: {reply}"
+    );
+    assert!(reply.contains("You have not loaded yet."), "{reply}");
+
+    // 4. Rest-stop sleep preview during pickup does not forecast being past
+    // the delivery deadline.
+    let rest_stop = sleep_stop_here(&mut harness);
+    harness.with_drive(|d, _| {
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    let drive_ref = DriveRef::active(&harness.app.ctx);
+    harness.clear_speech();
+    harness
+        .app
+        .push_state(RestStopState::with_drive(drive_ref, rest_stop, false));
+    assert!(harness.state_is::<RestStopState>());
+    harness.clear_speech();
+    harness.select_menu_item("Sleep 10 hours");
+    let preview = last(&harness);
+    assert!(
+        !preview.contains("past the delivery deadline"),
+        "pre-pickup sleep preview should not forecast past deadline: {preview}"
+    );
+    assert!(
+        preview.contains("Delivery deadline starts after loading, 3.0 hours to deliver."),
+        "{preview}"
+    );
+    harness.key(InputEvent::key(Key::Escape));
+    assert!(harness.state_is::<DrivingState>());
+
+    // 5. Once in the delivery phase, sleeping past the 3-hour deadline still
+    // announces how many hours past the deadline the driver is.
+    harness.with_drive(|d, _| {
+        d.phase = DRIVE_PHASE_DELIVERY;
+        d.trip.stops.clear();
+        d.trip.position_mi = 0.0;
+        d.trip.game_minutes = 12.0;
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    harness.clear_speech();
+    press_t(&mut harness);
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    assert!(
+        last(&harness).contains("The deadline keeps running."),
+        "loaded yard sleep confirmation should still note the deadline: {}",
+        last(&harness)
+    );
+    harness.clear_speech();
+    harness.select_menu_item("Sleep 10 hours in the yard");
+    let loaded_wake = spoken(&harness)
+        .into_iter()
+        .find(|line| line.contains("You slept 10 hours in the yard"))
+        .unwrap_or_else(|| panic!("no loaded yard wake line: {:#?}", spoken(&harness)));
+    assert!(
+        loaded_wake.contains("You are now 7.2 hours past the deadline."),
+        "{loaded_wake}"
+    );
+}
+
+#[test]
+fn test_canadian_departure_chain_on_us_bound_load_offers_ten_hour_yard_sleep() {
+    let mut harness = PlaytestHarness::new();
+    let setup = RouteSetup::seeded(4242)
+        .named("Canada Departure US Bound")
+        .origin_location("Carlisle Dry Warehouse");
+    harness.start_route("Carlisle", "Pittsburgh", setup);
+    let ca_city = harness
+        .app
+        .ctx
+        .world
+        .cities
+        .iter()
+        .find(|(_, c)| c.country.eq_ignore_ascii_case("CA"))
+        .map(|(k, _)| k.clone())
+        .expect("world has a Canadian city");
+    let us_city = harness
+        .app
+        .ctx
+        .world
+        .cities
+        .iter()
+        .find(|(_, c)| c.country.eq_ignore_ascii_case("US"))
+        .map(|(k, _)| k.clone())
+        .expect("world has a US city");
+    {
+        let p = harness.app.ctx.profile.as_mut().expect("a career");
+        p.hos.rules = HosRules::CanadaSouth60;
+        p.hos.drive(640.0);
+        p.fatigue = 95.0;
+    }
+    let began = harness.with_drive(|d, ctx| {
+        d.departure_checked = true;
+        d.begin_departure_chain(ctx, false)
+    });
+    assert!(began, "test drive should have a departure chain");
+    harness.with_drive(|d, _| {
+        let highway = d
+            .highway_trip
+            .as_mut()
+            .expect("departure chain stashed highway");
+        highway.route.cities = vec![ca_city.clone(), us_city.clone()];
+        d.trip.route.cities = vec![ca_city.clone()];
+        d.trip.border_booths.clear();
+        d.trip.stops.clear();
+        d.trip.position_mi = 0.0;
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    assert!(harness.read_drive(|d| d.trip.road_ahead_stays_in_canada()));
+    assert_eq!(
+        harness.with_drive(|d, ctx| freight_fate::states::driving_core::full_night_of(ctx, d)),
+        ff_core::sim::hos::FullNight::TenHours
+    );
+
+    harness.clear_speech();
+    press_t(&mut harness);
+    assert!(harness.state_is::<ShoulderSleepConfirmationState>());
+    let said = last(&harness);
+    assert!(said.contains("Full 10-hour rest"), "{said}");
+    assert!(!said.contains("8-hour"), "{said}");
+}
+
+#[test]
+fn test_departure_yard_t_opens_nearby_stop_menu_when_in_range() {
+    let mut harness = a_drive("Yard Near Stop");
+    let mut stop = RoadStop::new("Yard Gate Travel Center", 0.5, "travel_center");
+    stop.actions = ["park", "save", "fuel", "food", "break", "sleep"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    stop.services = ["diesel", "food", "parking"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    stop.parking = "confirmed".to_string();
+    harness.with_drive(move |d, _| {
+        d.trip.stops = vec![stop];
+        d.trip.position_mi = 0.0;
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    assert!(harness.read_drive(|d| d.in_departure_yard()));
+
+    press_t(&mut harness);
+    assert!(
+        harness.state_is::<RestStopState>(),
+        "nearby route stop services must not be hidden by yard sleep"
+    );
+}
+
+#[test]
+fn test_departure_yard_t_wins_over_gate_short_hint_on_short_route() {
+    let mut harness = a_drive("Short Yard Pickup");
+    harness.with_drive(|d, _| {
+        d.phase = "pickup";
+        d.trip.stops.clear();
+        d.trip.position_mi = 0.0;
+        if let Some(leg) = d.trip.route.legs.first_mut() {
+            std::sync::Arc::make_mut(leg).miles = 0.4;
+        }
+        d.trip.route.legs.truncate(1);
+        d.truck_mut().velocity_mps = 0.0;
+    });
+    assert!(harness.read_drive(|d| d.in_departure_yard()));
+    assert!(
+        harness
+            .with_drive(|d, ctx| d.gate_short_hint(ctx))
+            .is_some(),
+        "short pickup route triggers gate_short_hint"
+    );
+
+    press_t(&mut harness);
+    assert!(
+        harness.state_is::<ShoulderSleepConfirmationState>(),
+        "yard sleep should open before gate_short_hint while still at mile 0.0"
+    );
+    assert_eq!(
+        harness.with_state::<ShoulderSleepConfirmationState, _>(|s, _| s.kind),
+        RoadsideSleepKind::DepartureYard
+    );
 }
 
 // -- the snapshot the drive carries ---------------------------------------------------

@@ -454,9 +454,7 @@ fn test_hearken_engine_model_matches_available_cuts_on_the_facade() {
     let Some(mut r) = recordings_rig() else {
         return;
     };
-    let have_all_cuts = STEREO_ENGINE_BANDS
-        .iter()
-        .all(|(key, _rpm)| asset_bytes(key, SFX_EXTENSIONS).is_some());
+    let have_all_cuts = freight_fate::audio::stereo_engine_available();
     r.engine.engine_start_with(false);
     assert!(r.engine.engine_running());
     let h = r.hearken();
@@ -483,9 +481,7 @@ fn test_engine_voice_setting_switches_models_live() {
     let Some(mut r) = recordings_rig() else {
         return;
     };
-    let have_all_cuts = STEREO_ENGINE_BANDS
-        .iter()
-        .all(|(key, _rpm)| asset_bytes(key, SFX_EXTENSIONS).is_some());
+    let have_all_cuts = freight_fate::audio::stereo_engine_available();
     r.engine.set_engine_voice(true); // classic
     r.engine.engine_start_with(false);
     assert!(r.hearken().engine_bands().is_empty());
@@ -598,9 +594,7 @@ fn test_silent_engine_start_skips_the_ignition_crank() {
     assert!(r.engine.engine_running());
     let h = r.hearken();
     assert!(!h.requested_keys().iter().any(|k| k == "engine/start")); // the crank must not replay
-    let have_stereo = STEREO_ENGINE_BANDS
-        .iter()
-        .all(|(key, _)| asset_bytes(key, SFX_EXTENSIONS).is_some());
+    let have_stereo = freight_fate::audio::stereo_engine_available();
     assert_eq!(
         h.engine_bands().len(),
         usize::from(have_stereo) * stereo_engine_band_count()
@@ -834,6 +828,7 @@ fn test_hearken_horn_press_during_release_tail_does_not_stack() {
         return;
     };
     r.engine.horn_start();
+    let first = r.channel("vehicle/horn");
     r.engine.horn_stop(); // tail is now ringing out on the channel
     let tail = r
         .hearken()
@@ -841,12 +836,17 @@ fn test_hearken_horn_press_during_release_tail_does_not_stack() {
         .expect("a ringing tail");
     assert!(r.hearken().pool().is_playing(tail.1));
     let plays = r.rec.played().len();
-    r.engine.horn_start(); // pressed again mid-tail: must be ignored, not stacked
+    r.engine.horn_start();
+    r.engine.horn_start(); // repeated keydown must still be a single attack
     let h = r.hearken();
-    assert!(h.sustain_channels().is_empty()); // no new held loop
-    assert!(r.engine.backend().loop_entry(CH_HORN).is_none());
-    assert_eq!(h.releasing_entry(CH_HORN), Some(tail)); // same tail, no new sound
-    assert_eq!(r.rec.played().len(), plays); // nothing new played
+    assert_eq!(h.sustain_channels(), vec![CH_HORN]);
+    assert!(h.releasing_entry(CH_HORN).is_none());
+    assert_ne!(h.loop_sound(CH_HORN), Some(tail.1));
+    assert_eq!(r.rec.played().len(), plays + 1);
+    assert!(r.rec.calls().iter().any(|call| matches!(
+        call,
+        Call::Stop { channel, fade_ms: 12 } if *channel == first
+    )));
 }
 
 #[test]

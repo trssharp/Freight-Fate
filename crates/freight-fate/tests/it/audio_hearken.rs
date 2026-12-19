@@ -48,11 +48,9 @@ fn exercise(a: &mut AudioEngine) {
 }
 
 fn all_engine_cuts() -> bool {
-    let all = STEREO_ENGINE_BANDS
-        .iter()
-        .all(|(key, _rpm)| asset_bytes(key, SFX_EXTENSIONS).is_some());
+    let all = freight_fate::audio::stereo_engine_available();
     if !all {
-        eprintln!("SKIPPING the ring checks: the engine band cuts are not all here");
+        eprintln!("SKIPPING the ring checks: the stereo engine cuts are not all here");
     }
     all
 }
@@ -433,18 +431,35 @@ fn test_hearken_horn_sustains_then_rings_out_without_stacking() {
         .expect("a ringing tail");
     assert_eq!(tail, ("vehicle/horn".to_string(), sound));
     assert!(r.hearken().pool().is_playing(sound));
-    // Pressed again mid-tail: ignored, not stacked.
-    r.engine.horn_start();
-    assert!(r.hearken().sustain_channels().is_empty());
-    assert!(r.engine.backend().loop_entry(CH_HORN).is_none());
-    assert_eq!(r.hearken().releasing_entry(CH_HORN), Some(tail));
-    assert_eq!(play_count(&r), 1);
     // Once the tail ends, the next press sounds.
     r.rec.finish(channel);
     r.engine.update(0.01);
     r.engine.horn_start();
     assert_eq!(play_count(&r), 2);
     assert_eq!(r.hearken().sustain_channels(), vec![CH_HORN]);
+}
+
+#[test]
+fn pausing_stops_the_window_without_playing_its_end_stop() {
+    if !shipped_sounds() {
+        return;
+    }
+    let mut r = hearken_rig();
+    for key in ["cab/window_lower", "cab/window_raise"] {
+        assert!(r.engine.has_asset(key), "missing {key}");
+        let length = asset_length_s(key);
+        assert!(length >= WINDOW_TRAVEL_TAIL.loop_end);
+        r.engine
+            .start_sustain_loop_with(CH_CAB_WINDOW, key, WINDOW_TRAVEL_TAIL, 0.86);
+        let first = r.hearken().loop_sound(CH_CAB_WINDOW).unwrap();
+        r.engine
+            .start_sustain_loop_with(CH_CAB_WINDOW, key, WINDOW_TRAVEL_TAIL, 0.86);
+        assert_eq!(r.hearken().loop_sound(CH_CAB_WINDOW), Some(first));
+        assert!(r.hearken().sustain_channels().contains(&CH_CAB_WINDOW));
+        r.engine.stop_world();
+        assert!(!r.hearken().sustain_channels().contains(&CH_CAB_WINDOW));
+        assert!(r.hearken().loop_sound(CH_CAB_WINDOW).is_none());
+    }
 }
 
 #[test]

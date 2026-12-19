@@ -14,6 +14,10 @@
 
 ### Added
 
+- **You can pan the driving voice left or right in Settings, Speech.** Set it from 100 percent left to 100 percent right on supported voices.
+- **Nearly 400 more local AM and FM radio stations now come in across the United States and Quebec.** (Thanks to Jennifer, @lightsrage, #1062.)
+- **You can hear vehicles approach, pass the cab and fall behind.** Headphones make it easier to tell front from back.
+- **Channel 3000 plays Christmas shows, sketches and songs from December 1 through January 1.** Tune to 87.7.
 - **The map now reaches Alaska,** from Tok and Fairbanks to Deadhorse, Anchorage, the Kenai Peninsula and Valdez, with real freight sites and highways.
 - **Skagway and Haines cross into the Yukon,** and Whittier is reached through the Anton Anderson Memorial Tunnel, with its one-lane gate and toll.
 - **Alaska's spring weight limits now apply.** From April to mid-June, offers on thawing highways carry lighter loads and name the road.
@@ -101,7 +105,6 @@
 - **Page Up and Page Down now move ten options at a time in every menu.**
 - **Tires hum on steel grate bridge decks.** The pitch rises and falls with your speed.
 - **Alt+Left and Alt+Right check your left or right mirror.** You hear whether that lane is clear while traffic audio focuses on that side.
-- **Turbocharged tractors now spool under load and release pressure on shifts, from real Mack recordings.** Rolling the driver window down makes the turbo louder, as an open window does in American Truck Simulator.
 - **The Freight Fate Roadhouse has a Coast to Coast station ID and hiring ads for fifteen carriers,** which the other music stations carry too.
 - **The rear axle whines at road speed.** Its pitch follows your speed in any gear, and it is loudest pulling on the highway.
 - **Driver apps and the Online menu have a Newspaper, the weekly driver paper from orinks.net.** Each section reads as a list of lines: driver news, records, carrier standings and the back page.
@@ -162,6 +165,18 @@
 
 ### Improved
 
+- **Manual revs stay full volume and spool down gradually on clutch press.** The splitter clicks more softly between fifth and sixth.
+- **Selecting neutral now plays the same manual gear lever sound on keyboard, controller and touch.**
+- **The engine sounds steadier on the highway near 1,850 RPM.** You’ll hear more low rumble pulling a heavy load.
+- **The driver’s window sounds different going up and down.** Reverse it midway and you’ll only hear the stop it reaches.
+- **The turbo whistle rises under load.** Roll down the driver’s window to hear more air escape on shifts.
+- **You can hear the engine rev against the parking brake without the turbo winding up.**
+- **Light rain taps on the windshield and roof.** In heavy rain, you hear a steady drumming over the cab.
+- **Snow brushes against the cab in gusts.** The wind no longer repeats the same howl.
+- **Quieter wipers let you hear passing traffic in light rain.** Louder sweeps cut through heavy rain.
+- **You can hear the wipers sweep across the windshield and back.** They finish the return stroke before changing speed.
+- **The air horn sounds lower and fuller.** Tap twice for two short blasts or hold for a longer one.
+- **The air horn leaves enough air for the brakes.** If pressure drops too low to sound the horn, you hear why.
 - **Sound effects, weather sounds and cab alerts no longer clip, and their levels now match.** Every gear shift plays at the same level, and the assist chimes and cab sounds were remade.
 - **Menu music and internal radio stations now crossfade smoothly between tracks.** Dead silence between songs is gone, and DJ breaks, jingles, and ads enter cleanly.
 - **The dispatch board opens at once in a new city.** It used to take two to three seconds the first time in each city.
@@ -172,7 +187,27 @@
 
 ### Fixed
 
-- **Keys held while leaving a menu no longer operate the truck when you return to driving.**
+- **Shifting up or down from neutral on keyboard now engages the fitting gear while rolling.** First gear still engages from a stop.
+- **Driving readouts translate weigh station exits, truck limits, grades, and signed highway directions.**
+- **Downhill advisories, weigh station exit signs, and directions on highways with longer names no longer fall back to English.**
+- **Resting before loading no longer says your delivery is late.** Rest prompts, wake-ups, and status readouts state that the delivery deadline starts after loading.
+- **The HUD speed limit sign now matches the spoken speed limit when a heavy-traffic zone is inactive.** Off-peak drives no longer show a phantom heavy-traffic limit.
+- **Weigh stations no longer trap you in a low-air brake loop.** Releasing the parking brake after check-in lets you drive off normally.
+- **Brazilian Portuguese uses a complete retranslation, and clocks, dates, exits, pacenotes, and assembled readouts now translate.** Spoken times use 24-hour format outside English, and HUD weather and clock text match the selected language.
+  Contributed by Tadeu Jr. ([@tadeujrtec](https://github.com/tadeujrtec)) in [issue #1068](https://github.com/orinks-games/Freight-Fate/issues/1068).
+- **Departure and merge directions now translate into every supported language.** Local route directions like Highway 11 south from Abbotsford no longer stay in English.
+- **Shifting through neutral between fifth and sixth now plays the splitter click.**
+- **You can now take a full 10-hour rest in the yard before moving after accepting a job.** Press T or open the pause menu.
+- **The game no longer closes when your Windows sound device disconnects or changes mid-drive.** Audio and speech now recover on the new output device.
+- **Departure directions name the local road on more routes.** Leaving Abbotsford for Bellingham, you hear Highway 11 south toward the U.S. border.
+
+- **Raindrops sound softer on the windshield and roof, with less ticking.**
+- **Passing traffic no longer clicks or cuts out when a recording repeats.**
+- **Weather reports now say “1 mile” and “1 degree.”** Temperatures that round to zero lose the minus sign.
+- **Windows updates now replace files even when their size and timestamp stay the same.**
+- **Channel 3000 keeps its place in the regular lineup while the holiday pack update downloads.**
+- **Holding a key as you leave a menu no longer operates the truck.** Press it again to use it while driving.
+  Contributed by Tim ([@trssharp](https://github.com/trssharp)) in [PR #1052](https://github.com/orinks-games/Freight-Fate/pull/1052).
 - **An achievement earned while taking time off is no longer cut off.** It is spoken after the time off line.
 - **The automatic settles into idle as you stop,** with one quiet click as the gear engages. Engine sounds blend smoothly as revs rise and fall.
 - **The Mack no longer knocks while coasting.**
@@ -248,7 +283,7 @@
 - **Saving a radio favorite keeps your place on the dial.** (#825)
 - **Call dispatch has a Back option to hang up.** (#823)
 - **Hours of service and the trip clock stay in step when time slows for a turn.** (#817)
-- **Night insects through a closed cab window are now quieter at highway speed.**
+- **Birds and insects fade as you pick up speed.** Slow down or open the driver’s window to hear more outside.
 - **Reworked driving audio to remove idle-sounding passing traffic, throttle-release engine fade, abrupt trooper pass-bys, and lingering cruise turbo whistle.**
 - **Braking to a stop no longer rattles through automatic downshifts, and shutting off the engine no longer plays an extra shift clunk.**
 - **Cruise no longer slows on the highway for a town limit past your exit,** then speeds up again before the exit. It eases to its exit speed by the exit.

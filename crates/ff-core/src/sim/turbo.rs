@@ -35,8 +35,8 @@ const MAX_SPOOL_LEVEL: f64 = 0.34;
 /// 1.5 dB under it at the same level (A-weighted, over 50 ms).
 const MAX_BLOWOFF_LEVEL: f64 = 0.40;
 /// How much louder the spool and release are with the driver window all the
-/// way down, in decibels, scaled by how far down it is. A first guess for
-/// the owner's ear; with the window up the levels are as recorded.
+/// way down, in decibels, scaled by how far down it is. The audio backend
+/// separately filters the compressor and release through the glass.
 const WINDOW_OPEN_GAIN_DB: f64 = 6.0;
 /// Loop fade time in milliseconds.
 pub const TURBO_FADE_MS: u32 = 160;
@@ -146,9 +146,11 @@ impl TurboState {
         // (accelerating) plus continuous heavy climb load on steep grades.
         // At steady flat-ground cruise (`throttle ≈ hold_throttle`), excess
         // demand is near zero so the whistle fades completely out.
-        let excess = (throttle - hold_throttle - CRUISE_EXCESS_DEADBAND).max(0.0);
-        let headroom = (1.0 - hold_throttle - CRUISE_EXCESS_DEADBAND).max(0.15);
-        let accel_load = (excess / headroom).clamp(0.0, 1.0);
+        // Keep full pedal at full demand as the grade steepens. Clamping
+        // only the denominator used to drain boost around 88% holding
+        // throttle, before the sustained climb term could take over.
+        let onset = (hold_throttle + CRUISE_EXCESS_DEADBAND).min(CLIMB_HOLD_THRESHOLD);
+        let accel_load = ((throttle - onset) / (1.0 - onset)).clamp(0.0, 1.0);
         let climb_load = ((hold_throttle - CLIMB_HOLD_THRESHOLD) / (1.0 - CLIMB_HOLD_THRESHOLD))
             .clamp(0.0, 1.0)
             * throttle;
@@ -196,10 +198,14 @@ impl TurboState {
             0.0
         } else {
             let audible = (self.boost - AUDIBLE_BOOST) / (1.0 - AUDIBLE_BOOST);
-            (audible * audible.sqrt() * level * MAX_SPOOL_LEVEL).clamp(0.0, MAX_SPOOL_LEVEL)
-                * window
+            // Gear changes usually come well before full boost. Bring the
+            // whistle forward through the working range, then ease into
+            // the same full-boost ceiling, even with the window open.
+            let presence = audible * (2.0 - audible);
+            presence * level * MAX_SPOOL_LEVEL * window
         };
-        let spool_rate = 0.72 + 0.50 * self.boost;
+        // Let the pitch follow the turbine through a pull and its run-down.
+        let spool_rate = 0.62 + 0.76 * self.boost;
 
         TurboOutput {
             spool_level,
@@ -342,6 +348,50 @@ mod tests {
         assert!(low.spool_rate < 0.80, "low rate {}", low.spool_rate);
         assert!(high.spool_rate > 1.10, "high rate {}", high.spool_rate);
         assert!(high.spool_level > low.spool_level);
+    }
+
+    #[test]
+    fn a_normal_pull_carries_the_whistle_before_the_next_shift() {
+        let pull = |rpm, turbo_level| {
+            let mut state = TurboState::default();
+            let input = TurboInput {
+                rpm,
+                turbo_level,
+                throttle: 1.0,
+                hold_throttle: 0.4,
+                ..base_input()
+            };
+            for _ in 0..15 {
+                state.step(input);
+            }
+            state.step(input)
+        };
+        let early = pull(1_100.0, 0.50);
+        let working = pull(1_400.0, 0.50);
+        let heavy = pull(1_400.0, 0.95);
+        assert!(early.spool_level > 0.05);
+        assert!(working.spool_level > 0.10);
+        assert!(working.spool_rate > early.spool_rate + 0.1);
+        assert!(heavy.spool_level > working.spool_level);
+        assert!(heavy.spool_level <= MAX_SPOOL_LEVEL);
+        assert_eq!(pull(1_400.0, 0.0).spool_level, 0.0);
+    }
+
+    #[test]
+    fn full_pedal_keeps_boost_across_the_transition_to_a_steep_climb() {
+        let mut state = TurboState::default();
+        let mut level = None;
+        for percent in 0..=100 {
+            let out = state.step(TurboInput {
+                throttle: 1.0,
+                hold_throttle: f64::from(percent) / 100.0,
+                dt: 0.0,
+                ..base_input()
+            });
+            assert!(out.spool_level > 0.0);
+            assert_eq!(out.spool_level, *level.get_or_insert(out.spool_level));
+            assert!(out.blowoff_volume.is_none());
+        }
     }
 
     #[test]

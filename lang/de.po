@@ -2449,6 +2449,10 @@ msgstr "Tageszeit {name} hat kein {kind}"
 msgid "daypart {name} has {openers} openers"
 msgstr "Tageszeit {name} hat {openers} Opener"
 
+#. placeholders: {key}
+msgid "both lineups use {key}"
+msgstr ""
+
 #. placeholders: {path}
 msgid "{path} is missing"
 msgstr "{path} fehlt"
@@ -5147,6 +5151,7 @@ msgstr "service area"
 msgid "service plaza"
 msgstr "service plaza"
 
+# same as English
 msgid "travel center"
 msgstr "travel center"
 
@@ -7832,6 +7837,89 @@ msgstr "{items} und {items2}"
 msgid "{join}, and {n}"
 msgstr "{join} und {n}"
 
+msgid "Hwy 11 / SR 9 / SR 546 / SR 539"
+msgstr ""
+
+msgid "Highway 11 south toward the U.S. border"
+msgstr "Highway 11 Süd Richtung US-Grenze"
+
+msgid "Guide Meridian north toward Lynden"
+msgstr "Guide Meridian Nord Richtung Lynden"
+
+msgid "Highway 10 north"
+msgstr "Highway 10 Nord"
+
+msgid "Hwy 10 / Hwy 16 / Hwy 5"
+msgstr ""
+
+msgid "Highway 5 east"
+msgstr "Highway 5 Ost"
+
+msgid "Route 15 / Route 16 / Route 1"
+msgstr ""
+
+msgid "Route 1A / Route 1 / Route 16 / Route 15"
+msgstr ""
+
+msgid "Route 15 east"
+msgstr "Route 15 Ost"
+
+msgid "Route 1A south"
+msgstr "Route 1A Süd"
+
+msgid "Route 1 west"
+msgstr "Route 1 West"
+
+msgid "Route 2 / Hwy 104 / Trans-Canada Highway"
+msgstr ""
+
+msgid "Route 2 east"
+msgstr "Route 2 Ost"
+
+msgid "Highway 104 west"
+msgstr "Highway 104 West"
+
+msgid "Hwy 3 / Hwy 95 / US 95"
+msgstr ""
+
+msgid "U.S. 95 north"
+msgstr "U.S. 95 Nord"
+
+msgid "Highway 3 west and Highway 95 south"
+msgstr "Highway 3 West und Highway 95 Süd"
+
+msgid "Route 100 / Route 1 / Trans-Canada Highway"
+msgstr ""
+
+msgid "Route 100 north"
+msgstr "Route 100 Nord"
+
+msgid "Trans-Canada Highway east"
+msgstr "Trans-Canada Highway Ost"
+
+msgid "Trans-Canada Highway west"
+msgstr "Trans-Canada Highway West"
+
+msgid "Interstate 95 north"
+msgstr "Interstate 95 Nord"
+
+msgid "Hwy 10 / Hwy 99 / Hwy 15"
+msgstr ""
+
+msgid "Surrey"
+msgstr ""
+
+msgid "Delta"
+msgstr "Delta"
+
+#. placeholders: {target}
+msgid "the junction for {target}"
+msgstr "die Abzweigung Richtung {target}"
+
+#. placeholders: {highway}
+msgid "the {highway} on-ramp"
+msgstr "die Auffahrt auf {highway}"
+
 #. placeholders: {a}, {b}, {highway}, {miles}
 msgid "LazyLeg({a} -> {b}, {highway}, {miles} mi)"
 msgstr "LazyLeg({a} -> {b}, {highway}, {miles} mi)"
@@ -7935,9 +8023,11 @@ msgstr "Werkszufahrt"
 msgid "off"
 msgstr "aus"
 
+# same as English
 msgid "launch"
 msgstr "launch"
 
+# same as English
 msgid "cruise"
 msgstr "cruise"
 
@@ -19374,6 +19464,9 @@ msgstr "neutrale Bedingungen"
 msgid "observation {observation}; treated as {value} for driving"
 msgstr "Beobachtung {observation}, beim Fahren behandelt als {value}"
 
+msgid "1 mile"
+msgstr "1 Meile"
+
 #. placeholders: {g}
 msgid "{g} miles"
 msgstr "{g} Meilen"
@@ -19464,6 +19557,14 @@ msgstr "Wind: {sustained}, Böen bis {gust}."
 #. placeholders: {sustained}
 msgid "Wind: {sustained}."
 msgstr "Wind: {sustained}."
+
+#. placeholders: {f}
+msgid "{f} degree"
+msgstr "{f} Grad"
+
+#. placeholders: {f}
+msgid "{f} degree Celsius"
+msgstr "{f} Grad Celsius"
 
 #. placeholders: {distance}
 msgid "Visibility: {distance}."
@@ -20472,6 +20573,13 @@ msgstr ""
 "Ein Luftrauschen und ein sanfter, steigender Zweiklang. Reif oder Beschlag "
 "sind weg, und die Straße ist wieder gut zu sehen."
 
+msgid ""
+"The driver window, right after the key that moved it, which says what "
+"changed."
+msgstr ""
+"Das Fahrerfenster, direkt nach der Taste, die es bewegt hat und die sagt, "
+"was sich geändert hat."
+
 msgid "An engine starting, immediately after you started it."
 msgstr "Ein Motor, der anspringt, direkt nachdem du ihn gestartet hast."
 
@@ -20543,13 +20651,6 @@ msgstr ""
 msgid "A door."
 msgstr "Eine Tür."
 
-msgid ""
-"The driver window, right after the key that moved it, which says what "
-"changed."
-msgstr ""
-"Das Fahrerfenster, direkt nach der Taste, die es bewegt hat und die sagt, "
-"was sich geändert hat."
-
 msgid "The wind through the open window, same reason."
 msgstr "Der Wind durchs offene Fenster, aus demselben Grund."
 
@@ -20558,6 +20659,9 @@ msgstr "Das Gebläse, direkt nach der Taste, die es eingestellt hat."
 
 msgid "As the fan."
 msgstr "Wie das Gebläse."
+
+msgid "Range-split switch cue layered over manual 5-to-6 gear changes."
+msgstr ""
 
 msgid ""
 "The wipers at the speed you or Automatic wipers set: texture, not a "
@@ -22912,9 +23016,6 @@ msgstr "Bravo"
 
 msgid "Charlie"
 msgstr "Charlie"
-
-msgid "Delta"
-msgstr "Delta"
 
 msgid "Echo"
 msgstr "Echo"
@@ -29788,6 +29889,12 @@ msgstr ""
 msgid "{progress} {hours_used} hours in, no deadline."
 msgstr "{progress} {hours_used} Stunden unterwegs, keine Frist."
 
+#. placeholders: {drive_name}, {destination}, {progress}, {hours_used}, {now}, {transmission}, {report_lead}, {status}
+msgid ""
+"Resuming {drive_name} to {destination}. {progress} {hours_used} hours in. "
+"{now}. {transmission} {report_lead}. {status}"
+msgstr ""
+
 #. placeholders: {drive_name}, {tons_text}, {cargo_label}, {destination}
 #. one sentence of a longer line
 msgid ""
@@ -31033,9 +31140,9 @@ msgstr ", {rpm} Umdrehungen pro Minute"
 msgid "{rpm} RPM"
 msgstr "{rpm} Umdrehungen pro Minute"
 
-#. placeholders: {signal_verb}, {armed_exit_name}, {distance_text}
-msgid " Signal {signal_verb} for {armed_exit_name}, {distance_text}."
-msgstr " Blinker {signal_verb} für {armed_exit_name}, {distance_text}."
+#. placeholders: {signal_verb}, {signal_target}, {distance_text}
+msgid " Signal {signal_verb} for {signal_target}, {distance_text}."
+msgstr " Blinker {signal_verb} für {signal_target}, {distance_text}."
 
 msgid "set"
 msgstr "gesetzt"
@@ -31056,15 +31163,6 @@ msgstr " Etwa {speed_text} zu schnell."
 msgid "Speed limit {limit_text}.{comparison}"
 msgstr "Tempolimit {limit_text}.{comparison}"
 
-#. placeholders: {reason}
-msgid ", in a {reason} zone"
-msgstr ", im Bereich {reason}"
-
-#. placeholders: {reason}
-#. one clause of a longer line
-msgid "in a {reason} zone"
-msgstr "in einer Zone mit {reason}"
-
 #. placeholders: {state}
 msgid " {state} holds trucks to this."
 msgstr " {state} begrenzt Lkws auf dieses Tempo."
@@ -31073,11 +31171,17 @@ msgstr " {state} begrenzt Lkws auf dieses Tempo."
 msgid " The bend here advises {speed_text}."
 msgstr " Die Kurve hier empfiehlt {speed_text}."
 
-msgid "Truck limit"
-msgstr "Lkw-Limit"
+#. placeholders: {speed_value}, {reason}
+msgid "Truck limit {speed_value}, in a {reason} zone."
+msgstr "Lkw-Limit {speed_value}, im Bereich {reason}."
 
-msgid "Speed limit"
-msgstr "Tempolimit"
+#. placeholders: {speed_value}
+msgid "Truck limit {speed_value}."
+msgstr "Lkw-Limit {speed_value}."
+
+#. placeholders: {speed_value}, {reason}
+msgid "Speed limit {speed_value}, in a {reason} zone."
+msgstr "Tempolimit {speed_value}, im Bereich {reason}."
 
 msgid " for the grade"
 msgstr " wegen der Neigung"
@@ -31187,9 +31291,14 @@ msgstr "über {distance_text}."
 msgid "It steepens to {pct} percent {distance}, {running}"
 msgstr "{distance} wird es steiler, auf {pct} Prozent, {running}"
 
-#. placeholders: {pct}, {direction}, {distance}, {running}
-msgid "Next, a {pct} percent {direction} {distance}, {running}"
-msgstr "Als Nächstes: {direction} mit {pct} Prozent {distance}, {running}"
+#. placeholders: {pct}, {direction}, {distance}, {run}
+msgid "Next, a {pct} percent {direction} in {distance}, running {run}."
+msgstr ""
+"Als Nächstes: {direction} mit {pct} Prozent in {distance}, über {run}."
+
+#. placeholders: {pct}, {direction}, {run}
+msgid "Next, a {pct} percent {direction} just ahead, running {run}."
+msgstr "Gleich voraus: {direction} mit {pct} Prozent über {run}."
 
 msgid "Nothing else steep"
 msgstr "Sonst nichts Steiles"
@@ -31930,6 +32039,11 @@ msgstr " Motor aus, Luftdruck {psi} psi."
 msgid "Personal road trip, no deadline."
 msgstr "Private Spritztour, keine Frist."
 
+#. placeholders: {deadline_game_h}
+msgid ""
+"Delivery deadline starts after loading, {deadline_game_h} hours to deliver."
+msgstr ""
+
 #. placeholders: {remaining}, {deadline_appointment}
 msgid "{remaining} hours left to deliver, by {deadline_appointment}."
 msgstr ""
@@ -31981,6 +32095,53 @@ msgstr ""
 "{engine_off}Du schläfst schlecht auf dem Seitenstreifen, immer wieder "
 "geweckt von vorbeifahrenden Lkw. Es ist {clock_text}. {hours_reset_text} Du "
 "bist noch müde.{after_clocks}"
+
+#. placeholders: {duration_text}
+msgid ""
+"You slept {duration_text} more in the yard, 10 hours of rest in a row, and "
+"woke rested."
+msgstr ""
+
+#. placeholders: {duration_text}
+msgid ""
+"You slept {duration_text} more in the yard, 10 hours of rest in a row, and "
+"woke still tired."
+msgstr ""
+
+#. placeholders: {duration_text}
+msgid ""
+"You slept {duration_text} more in the yard, 8 hours of rest in a row, and "
+"woke rested."
+msgstr ""
+
+#. placeholders: {duration_text}
+msgid ""
+"You slept {duration_text} more in the yard, 8 hours of rest in a row, and "
+"woke still tired."
+msgstr ""
+
+msgid "You slept 10 hours in the yard and woke rested."
+msgstr ""
+
+msgid "You slept 10 hours in the yard and woke still tired."
+msgstr ""
+
+msgid "You slept 8 hours in the yard and woke rested."
+msgstr ""
+
+msgid "You slept 8 hours in the yard and woke still tired."
+msgstr ""
+
+#. placeholders: {engine_off}, {slept}, {clock_text}
+#. one sentence of a longer line
+msgid "{engine_off}{slept} It is {clock_text}."
+msgstr "{engine_off}{slept} Es ist {clock_text}."
+
+#. placeholders: {engine_off}, {slept}, {clock_text}, {clocks}, {after_clocks}, {deadline_text}, {wake_air_instruction}
+msgid ""
+"{engine_off}{slept} It is {clock_text}. {clocks}{after_clocks} "
+"{deadline_text}{wake_air_instruction}"
+msgstr ""
 
 #. placeholders: {grouped}, {construction_zone_fine_clause}, {grouped2}
 msgid ""
@@ -33096,6 +33257,12 @@ msgstr ""
 "Lage ändert."
 
 #. placeholders: {used}, {unit}, {hours_value}
+msgid ""
+"{used} {unit} on the pickup drive; delivery window is {hours_value} hours "
+"after loading."
+msgstr ""
+
+#. placeholders: {used}, {unit}, {hours_value}
 msgid "{used} {unit} used of a {hours_value} hour delivery window."
 msgstr "{used} {unit} von {hours_value} Stunden Lieferfenster verbraucht."
 
@@ -33126,6 +33293,27 @@ msgstr "Ladungsschaden: {cargo_damage_pct} Prozent."
 
 msgid "Driver requested dispatch assistance."
 msgstr "Fahrer hat die Disposition um Hilfe gebeten."
+
+#. one sentence of a longer line
+msgid "Continue safely to pickup."
+msgstr ""
+
+#. placeholders: {hours_value}
+#. one sentence of a longer line
+msgid ""
+"The delivery deadline starts after loading, with {hours_value} hours to "
+"deliver."
+msgstr ""
+
+#. one sentence of a longer line
+msgid "You have not loaded yet."
+msgstr ""
+
+#. placeholders: {hours_value}
+msgid ""
+"You have not loaded yet. The delivery deadline starts after loading, with "
+"{hours_value} hours to deliver. Continue safely to pickup."
+msgstr ""
 
 #. one sentence of a longer line
 msgid "I am marking the delay."
@@ -34490,14 +34678,17 @@ msgstr "Bei {place}. Komm zum Stehen."
 msgid "Come to a stop."
 msgstr "Komm zum Stehen."
 
+#. placeholders: {distance}, {target}
+msgid "{distance} to the junction for {target}."
+msgstr "{distance} bis zur Abzweigung Richtung {target}."
+
 #. placeholders: {distance}, {merge_highway}
-#. one sentence of a longer line
 msgid "{distance} to the {merge_highway} on-ramp."
 msgstr "{distance} bis zur Auffahrt auf {merge_highway}."
 
-#. placeholders: {street}, {distance}, {merge_highway}
-msgid "{street}. {distance} to the {merge_highway} on-ramp."
-msgstr "{street}. {distance} bis zur Auffahrt auf {merge_highway}."
+#. placeholders: {distance}
+msgid "{distance} to the highway on-ramp."
+msgstr "{distance} bis zur Highway-Auffahrt."
 
 msgid "advance"
 msgstr "advance"
@@ -34505,21 +34696,18 @@ msgstr "advance"
 msgid "near"
 msgstr "near"
 
-msgid "acceleration lane"
-msgstr "Beschleunigungsstreifen"
+#. placeholders: {target}
+msgid "Follow signs for {target}."
+msgstr "Den Schildern Richtung {target} folgen."
 
 #. placeholders: {merge_highway}
-#. one sentence of a longer line
 msgid "Up the ramp onto {merge_highway}."
 msgstr "Die Auffahrt hoch auf {merge_highway}."
 
-#. placeholders: {merge_highway}, {lane_text}
-msgid "Up the ramp onto {merge_highway}. {lane_text} of acceleration lane."
-msgstr ""
-"Die Auffahrt hoch auf {merge_highway}. {lane_text} Beschleunigungsstreifen."
+msgid "acceleration lane"
+msgstr "Beschleunigungsstreifen"
 
 #. placeholders: {lane_text}
-#. one sentence of a longer line
 msgid "{lane_text} of acceleration lane."
 msgstr "{lane_text} Beschleunigungsstreifen."
 
@@ -36346,10 +36534,6 @@ msgstr "auf Stadtstraßen, {street}"
 msgid "on the facility approach"
 msgstr "auf der Zufahrt zum Betrieb"
 
-#. placeholders: {highway}
-msgid "the {highway} on-ramp"
-msgstr "die Auffahrt auf {highway}"
-
 msgid "the highway on-ramp"
 msgstr "die Highway-Auffahrt"
 
@@ -37606,6 +37790,10 @@ msgstr "Status"
 msgid "personal road trip, no deadline"
 msgstr "private Spritztour, keine Frist"
 
+#. placeholders: {f}
+msgid "delivery deadline starts after loading, {f} hours to deliver"
+msgstr ""
+
 #. placeholders: {f}, {deadline_appointment}
 msgid "{f} hours before the deadline, due {deadline_appointment}"
 msgstr "{f} Stunden vor dem Liefertermin, fällig {deadline_appointment}"
@@ -37953,6 +38141,10 @@ msgstr ""
 "Schlechter Schlaf auf dem Vorplatz der Kontrollstelle. Setzt die Lenk- und "
 "Ruhezeiten zurück. Die Müdigkeit bleibt, und der Liefertermin läuft weiter."
 
+msgid ""
+"Poor sleep at the chain control. Resets hours of service. Fatigue remains."
+msgstr ""
+
 msgid "Emergency shoulder sleep"
 msgstr "Notschlaf am Seitenstreifen"
 
@@ -37964,6 +38156,11 @@ msgstr ""
 "Schlechter Schlaf am Seitenstreifen. Setzt die Lenk- und Ruhezeiten zurück. "
 "Die Müdigkeit bleibt, ein Strafzettel ist möglich, kleiner Schaden am Lkw "
 "ebenso, und der Liefertermin läuft weiter."
+
+msgid ""
+"Poor sleep on the shoulder. Resets hours of service. Fatigue remains, "
+"possible ticket, and possible minor truck damage."
+msgstr ""
 
 msgid "Every driving command by name, in groups."
 msgstr "Alle Fahrbefehle mit Namen, in Gruppen."
@@ -39657,6 +39854,10 @@ msgid "Your work day ends in {hours_text2} at {cutoff}."
 msgstr "Dein Arbeitstag endet in {hours_text2}, um {cutoff}."
 
 #. placeholders: {f}
+msgid "Delivery deadline starts after loading, {f} hours to deliver."
+msgstr ""
+
+#. placeholders: {f}
 msgid "The delivery deadline will be in {f} hours."
 msgstr "Der Liefertermin ist dann in {f} Stunden."
 
@@ -40109,11 +40310,6 @@ msgstr "Du hast 8 Stunden geschlafen und bist ausgeruht aufgewacht."
 
 msgid "You slept 8 hours and woke still tired."
 msgstr "Du hast 8 Stunden geschlafen und bist noch müde aufgewacht."
-
-#. placeholders: {engine_off}, {slept}, {clock_text}
-#. one sentence of a longer line
-msgid "{engine_off}{slept} It is {clock_text}."
-msgstr "{engine_off}{slept} Es ist {clock_text}."
 
 #. placeholders: {engine_off}, {slept}, {clock_text}, {clocks}, {deadline_text}, {wake_air_instruction}
 msgid ""
@@ -41226,11 +41422,61 @@ msgstr ""
 msgid "No lift while the last coffee lasts."
 msgstr "Keine Wirkung, solange der letzte Kaffee noch wirkt."
 
+#. placeholders: {duration_text}
+msgid "Sleep {duration_text} more in the yard to finish a 10-hour reset"
+msgstr ""
+
+msgid ""
+"Your rest since you parked counts. Full reset and fresh hours of service in "
+"the yard. Sleep takes off 8 points of fatigue an hour."
+msgstr ""
+
+#. placeholders: {duration_text}
+msgid "Sleep {duration_text} more in the yard to finish an 8-hour reset"
+msgstr ""
+
+msgid "Sleep 10 hours in the yard"
+msgstr ""
+
+msgid ""
+"Full 10-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock and deadline advance 10 "
+"hours."
+msgstr ""
+
+msgid ""
+"Full 10-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock advances 10 hours."
+msgstr ""
+
+msgid "Sleep 8 hours in the yard"
+msgstr ""
+
+msgid ""
+"Full 8-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock and deadline advance 8 "
+"hours."
+msgstr ""
+
+msgid ""
+"Full 8-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock advances 8 hours."
+msgstr ""
+
 msgid "Held at the chain control."
 msgstr "An der Kettenkontrolle festgehalten."
 
 msgid "Sleep at the chain control"
 msgstr "An der Kontrollstelle schlafen"
+
+msgid "You are still parked in the yard."
+msgstr ""
+
+msgid "Sleep in the yard"
+msgstr ""
+
+msgid "You have already left the yard."
+msgstr ""
 
 msgid "Cancel"
 msgstr "Abbrechen"
@@ -41244,6 +41490,9 @@ msgid ""
 msgstr ""
 "Schlechte Ruhe auf dem Vorplatz der Kontrollstelle. Setzt die Lenk- und "
 "Ruhezeiten zurück. Der Liefertermin läuft weiter."
+
+msgid "Poor rest at the chain control. Resets hours of service."
+msgstr ""
 
 msgid "Cancel and keep looking for a safe stop"
 msgstr "Abbrechen und weiter nach einem sicheren Halt suchen"
@@ -41260,6 +41509,9 @@ msgid ""
 msgstr ""
 "Schlechte Ruhe, möglicher Strafzettel, möglicher kleiner Schaden am Lkw, "
 "und Zeit bis zum Liefertermin geht verloren."
+
+msgid "Poor rest, possible ticket, and possible minor truck damage."
+msgstr ""
 
 #. one sentence of a longer line
 msgid "The deadline keeps running."
@@ -41280,6 +41532,31 @@ msgstr ""
 "{title}. {reason} 10 Stunden schlechte Ruhe, Lenk- und Ruhezeiten werden "
 "zurückgesetzt, falls sie überwacht werden. Der Liefertermin läuft weiter. "
 "{current}"
+
+#. placeholders: {title}, {reason}, {current}
+msgid ""
+"{title}. {reason} 10 hours of poor rest, hours of service reset if "
+"enforced. {current}"
+msgstr ""
+
+msgid " The deadline keeps running."
+msgstr ""
+
+#. placeholders: {deadline}, {current}
+#. one sentence of a longer line
+msgid "Sleep takes off 8 points of fatigue an hour.{deadline} {current}"
+msgstr ""
+
+#. placeholders: {reason}, {hours}
+#. one sentence of a longer line
+msgid "{reason} Full {hours}-hour rest, hours of service reset if enforced."
+msgstr ""
+
+#. placeholders: {title}, {reason}, {hours}, {deadline}, {current}
+msgid ""
+"{title}. {reason} Full {hours}-hour rest, hours of service reset if "
+"enforced. Sleep takes off 8 points of fatigue an hour.{deadline} {current}"
+msgstr ""
 
 #. one sentence of a longer line
 msgid "Ticket and light damage possible."
@@ -41305,39 +41582,34 @@ msgstr ""
 "werden. Strafzettel und leichter Schaden möglich. Der Liefertermin läuft "
 "weiter. {current}"
 
+#. placeholders: {title}, {reason}, {current}
 msgid ""
-"Shoulder sleep canceled. Back on the road. Parking brake set. Swipe up and "
-"hold to release it and drive."
+"{title}. {reason} Emergency shoulder sleep: 10 hours of poor rest, hours of "
+"service reset if enforced. Ticket and light damage possible. {current}"
 msgstr ""
-"Schlafen auf dem Standstreifen abgebrochen. Zurück auf der Straße. "
-"Feststellbremse angezogen. Wische nach oben und halte, um sie zu lösen und "
-"loszufahren."
+
+msgid "Yard sleep canceled."
+msgstr ""
+
+msgid "Shoulder sleep canceled. Back on the road."
+msgstr ""
 
 #. one sentence of a longer line
-msgid "Back on the road."
-msgstr "Zurück auf der Straße."
+msgid "Swipe up and hold to release it and drive."
+msgstr ""
 
-#. placeholders: {hint}
-#. one sentence of a longer line
-msgid "Parking brake set, {hint} releases it."
-msgstr "Feststellbremse angezogen, {hint} löst sie."
-
-#. one sentence of a longer line
-msgid "Shoulder sleep canceled."
-msgstr "Schlafen am Seitenstreifen abgebrochen."
-
-#. placeholders: {hint}
+#. placeholders: {prefix}
 msgid ""
-"Shoulder sleep canceled. Back on the road. Parking brake set, {hint} "
-"releases it."
+"{prefix} Parking brake set. Swipe up and hold to release it and drive."
 msgstr ""
-"Schlafen am Seitenstreifen abgebrochen. Zurück auf der Straße. "
-"Feststellbremse angezogen, {hint} löst sie."
 
-msgid "Shoulder sleep canceled. Back on the road. Parking brake set."
+#. placeholders: {prefix}, {hint}
+msgid "{prefix} Parking brake set, {hint} releases it."
 msgstr ""
-"Schlafen am Seitenstreifen abgebrochen. Zurück auf der Straße. "
-"Feststellbremse angezogen."
+
+#. placeholders: {prefix}
+msgid "{prefix} Parking brake set."
+msgstr ""
 
 msgid "Ramp curve"
 msgstr "Ausfahrtkurve"
@@ -42683,6 +42955,9 @@ msgid "Engine at redline. Engine wear {wear} percent.{band_clause}"
 msgstr ""
 "Motor im roten Bereich. Motorverschleiß {wear} Prozent.{band_clause}"
 
+msgid "Not enough air for the horn."
+msgstr ""
+
 msgid "Horn cut out, low air pressure."
 msgstr "Hupe ausgefallen, wenig Luftdruck."
 
@@ -43481,21 +43756,13 @@ msgstr "Stell die Motorbremse ein. {touch_instruction}."
 msgid "Set the jake with {control_hint}."
 msgstr "Schalt die Motorbremse mit {control_hint} zu."
 
-msgid "at least "
-msgstr "mindestens "
+#. placeholders: {distance_text}
+msgid "at least {distance_text}"
+msgstr "mindestens {distance_text}"
 
-#. placeholders: {about}, {distance_text}
-msgid " for {about}{distance_text}"
-msgstr " auf {about}{distance_text}"
-
-#. placeholders: {pct}, {direction}, {length}
-#. one sentence of a longer line
-msgid "{pct} percent {direction}{length}."
-msgstr "{pct} Prozent {direction}{length}."
-
-#. placeholders: {pct}, {direction}, {length}, {advice}
-msgid "{pct} percent {direction}{length}. {advice}"
-msgstr "{pct} Prozent {direction}{length}. {advice}"
+#. placeholders: {pct}, {direction}, {distance_text}
+msgid "{pct} percent {direction} for {distance_text}."
+msgstr "{direction} mit {pct} Prozent über {distance_text}."
 
 #. placeholders: {hazard_names_text}
 msgid "The horn does it, {hazard_names_text} clears the road."
@@ -45401,6 +45668,17 @@ msgstr "Kabinenlautsprecher"
 msgid "Clean"
 msgstr "Unverfälscht"
 
+msgid "Center"
+msgstr ""
+
+#. placeholders: {p}
+msgid "{p} percent left"
+msgstr ""
+
+#. placeholders: {p}
+msgid "{p} percent right"
+msgstr ""
+
 msgid ""
 "Off plays the full dial, including real public streams and personal "
 "playlists. On keeps the radio to built-in safe stations, for streaming or "
@@ -45835,6 +46113,16 @@ msgstr ""
 #. placeholders: {event_voice_label}
 msgid "Driving event voice: {event_voice_label}"
 msgstr "Stimme für Fahrereignisse: {event_voice_label}"
+
+#. placeholders: {pan_label}
+msgid "Driving voice pan: {pan_label}"
+msgstr ""
+
+msgid ""
+"Where the driving event voice sits in stereo, from 100 percent left through "
+"center to 100 percent right. Applies to driving announcements when the "
+"driving voice supports stereo panning."
+msgstr ""
 
 #. placeholders: {output_label}
 msgid "Output: {output_label}"
@@ -55053,6 +55341,21 @@ msgstr "Geöffnet."
 msgid "Closed."
 msgstr "Geschlossen."
 
+#. An unnumbered exit for a weigh station named after the highway it is on.
+msgid "the {highway} Weigh Station exit"
+msgstr "die Ausfahrt zur Wiegestation an der {highway}"
+
+#. The safe-speed readout when a downgrade sets the speed.
+msgid "Safe speed {spoken} for the grade."
+msgstr "Sichere Geschwindigkeit für das Gefälle: {spoken}."
+
+#. An unnumbered exit on the navigation sign.
+msgid "Exit toward {dest}"
+msgstr "Ausfahrt Richtung {dest}"
+
+msgid "Exit toward Weigh Station"
+msgstr "Ausfahrt zur Wiegestation"
+
 #. The small-debris call, built from the catalog noun with "the" dropped.
 msgid "Tire debris."
 msgstr "Reifenreste."
@@ -55225,6 +55528,429 @@ msgstr "Tempomat gesetzt auf {speed} bei starkem Wind."
 
 msgid "Cruise resuming, {speed} in the high winds."
 msgstr "Tempomat wieder aktiv, {speed} bei starkem Wind."
+
+#. A departure without a local override still joins the highway by an on-ramp.
+#. The landmark and ramp instruction are now built separately from the distances.
+msgid "{street}. {distance} to the {merge_highway} on-ramp."
+msgstr "{street}. {distance} bis zur Auffahrt auf {merge_highway}."
+
+msgid "Up the ramp onto {merge_highway}. {lane_text} of acceleration lane."
+msgstr ""
+"Die Auffahrt hoch auf {merge_highway}. {lane_text} Beschleunigungsstreifen."
+
+#. Local location readout at the end of a departure chain with a local override.
+msgid "At the junction for {target}."
+msgstr "An der Abzweigung Richtung {target}."
+
+#. Locked dispatch-board row prefix (replaces "Job " on locked loads).
+msgid "Locked job {index} of {count}"
+msgstr ""
+
+#. Career summary carrier and business status clauses.
+msgid "{carrier} company driver"
+msgstr ""
+
+msgid "{carrier} leased-on owner-operator"
+msgstr ""
+
+msgid "{carrier} own authority"
+msgstr ""
+
+#. Closing distance to a facility gate on local street approaches.
+msgid "{distance} to the gate at {facility}."
+msgstr ""
+
+#. Highway exit announcements assembled from exit ref, route, and destination.
+msgid "Exit {exit} for {route} toward {dest} now."
+msgstr ""
+
+msgid "Exit {exit} for {route} now."
+msgstr ""
+
+msgid "Exit {exit} toward {dest} now."
+msgstr ""
+
+msgid "Exit {exit} for {route} toward {dest}"
+msgstr ""
+
+msgid "Exit {exit} for {route}"
+msgstr ""
+
+msgid "Exit {exit} toward {dest}"
+msgstr ""
+
+#. Route summary with lane description appended.
+msgid "{distance} via {highway}, {legs} legs, terrain {terrain}, {lanes}"
+msgstr ""
+
+msgid "{distance} via {highway}, {legs} leg, terrain {terrain}, {lanes}"
+msgstr ""
+
+#. Owner-operator and settlement charge items.
+msgid "maintenance reserve {amount} dollars"
+msgstr ""
+
+msgid "trailer program {amount} dollars"
+msgstr ""
+
+msgid "owned trailer reserve {amount} dollars"
+msgstr ""
+
+msgid "truck payment reserve {amount} dollars"
+msgstr ""
+
+msgid "settlement service fee {amount} dollars"
+msgstr ""
+
+msgid "weigh station transponder subscription {amount} dollars"
+msgstr ""
+
+msgid "authority compliance reserve {amount} dollars"
+msgstr ""
+
+msgid "billing fee {amount} dollars"
+msgstr ""
+
+msgid "insurance reserve {amount} dollars"
+msgstr ""
+
+msgid ""
+"insurance reserve, surcharged for your driving record {amount} dollars"
+msgstr ""
+
+msgid "carrier-authorized unloading service {amount} dollars"
+msgstr ""
+
+msgid "required trailer washout {amount} dollars"
+msgstr ""
+
+msgid "ferry fare {amount} dollars"
+msgstr ""
+
+#. Trailer program requirement with two or three alternatives joined by "or".
+msgid "Requires {first}, or {second} trailer program."
+msgstr ""
+
+msgid "Requires {first}, {second}, or {third} trailer program."
+msgstr ""
+
+#. Truck-stop brand specialty line.
+msgid "{brand} specialty: {items}"
+msgstr ""
+
+msgid "game room"
+msgstr ""
+
+#. Radio selection and format/signal terms.
+msgid "Selected {station}, {format}, {signal}."
+msgstr ""
+
+msgid "news"
+msgstr ""
+
+msgid "weak signal"
+msgstr ""
+
+#. Driving record and online profile safety counts.
+msgid "{count} citations"
+msgstr ""
+
+msgid "{count} citation"
+msgstr ""
+
+msgid "{count} serious violations"
+msgstr ""
+
+msgid "{count} serious violation"
+msgstr ""
+
+msgid "{count} major offenses"
+msgstr ""
+
+msgid "{count} major offense"
+msgstr ""
+
+msgid "{count} safety incidents"
+msgstr ""
+
+msgid "{count} safety incident"
+msgstr ""
+
+msgid "{count} carrier terminations"
+msgstr ""
+
+msgid "{count} carrier termination"
+msgstr ""
+
+msgid "{count} repossessions"
+msgstr ""
+
+msgid "{count} repossession"
+msgstr ""
+
+msgid "{count} out-of-service orders"
+msgstr ""
+
+msgid "{count} out-of-service order"
+msgstr ""
+
+msgid "{count} crashes"
+msgstr ""
+
+msgid "{count} crash"
+msgstr ""
+
+msgid "{count} cargo claims"
+msgstr ""
+
+msgid "{count} cargo claim"
+msgstr ""
+
+msgid "{count} preventable equipment damage incidents"
+msgstr ""
+
+msgid "{count} preventable equipment damage incident"
+msgstr ""
+
+msgid "{first} and {second} in the last 30 days"
+msgstr ""
+
+#. Route origin to destination summary.
+msgid "Route: {origin_city} to {destination_city}"
+msgstr ""
+
+msgid "Route: {origin_city} to {destination_city}."
+msgstr ""
+
+#. Curve pacenotes and coming-up preview clauses.
+msgid "Hairpin left, {distance}."
+msgstr ""
+
+msgid "Hairpin right, {distance}."
+msgstr ""
+
+msgid "Sharp left, {distance}."
+msgstr ""
+
+msgid "Sharp right, {distance}."
+msgstr ""
+
+msgid "Curve left, {distance}."
+msgstr ""
+
+msgid "Curve right, {distance}."
+msgstr ""
+
+msgid "Gentle bend left, {distance}."
+msgstr ""
+
+msgid "Gentle bend right, {distance}."
+msgstr ""
+
+msgid "Hairpin left"
+msgstr ""
+
+msgid "Hairpin right"
+msgstr ""
+
+msgid "Sharp left"
+msgstr ""
+
+msgid "Sharp right"
+msgstr ""
+
+msgid "Curve left"
+msgstr ""
+
+msgid "Curve right"
+msgstr ""
+
+msgid "Gentle bend left"
+msgstr ""
+
+msgid "Gentle bend right"
+msgstr ""
+
+msgid "hairpin left in {distance}"
+msgstr ""
+
+msgid "hairpin right in {distance}"
+msgstr ""
+
+msgid "sharp left in {distance}"
+msgstr ""
+
+msgid "sharp right in {distance}"
+msgstr ""
+
+msgid "curve left in {distance}"
+msgstr ""
+
+msgid "curve right in {distance}"
+msgstr ""
+
+msgid "gentle bend left in {distance}"
+msgstr ""
+
+msgid "gentle bend right in {distance}"
+msgstr ""
+
+msgid "advise {speed}"
+msgstr ""
+
+#. Grade readout with remaining run length.
+msgid "Grade {grade} percent {direction} for another {distance}."
+msgstr "{grade} Prozent {direction} über weitere {distance}."
+
+#. Logbook duty status lines and highway spans.
+msgid "{status} since {clock} at {location}."
+msgstr ""
+
+msgid "{status} since {clock}."
+msgstr ""
+
+msgid "{highway} from {origin_city} to {destination_city}"
+msgstr ""
+
+msgid "On duty, not driving"
+msgstr ""
+
+msgid "not driving"
+msgstr ""
+
+#. Co-driver roadside outcome sentences.
+msgid "The trooper lets {driver} off with a warning."
+msgstr ""
+
+msgid "Police let {driver} off with a warning."
+msgstr ""
+
+#. Speech verbosity and following-gap setting phrases.
+msgid "urgent only"
+msgstr ""
+
+msgid "1 and a half seconds"
+msgstr ""
+
+msgid "2 and a half seconds"
+msgstr ""
+
+msgid "3 and a half seconds"
+msgstr ""
+
+msgid "4 and a half seconds"
+msgstr ""
+
+#. Compass headings and highway direction readouts.
+msgid "Northbound."
+msgstr "Richtung Norden."
+
+msgid "Southbound."
+msgstr "Richtung Süden."
+
+msgid "Eastbound."
+msgstr "Richtung Osten."
+
+msgid "Westbound."
+msgstr "Richtung Westen."
+
+msgid "On {highway} North."
+msgstr ""
+
+msgid "On {highway} South."
+msgstr ""
+
+msgid "On {highway} East."
+msgstr ""
+
+msgid "On {highway} West."
+msgstr ""
+
+#. Live weather observation age.
+msgid "{count} minutes old"
+msgstr ""
+
+msgid "1 minute old"
+msgstr ""
+
+msgid "less than a minute old"
+msgstr ""
+
+#. Clock readout pickup destination sentence (split from `{now} Pickup {facility}, {remaining}.{tail}`).
+msgid "Pickup {facility}, {remaining}."
+msgstr ""
+
+#~ msgid "Next, a {pct} percent {direction} {distance}, {running}"
+#~ msgstr "Als Nächstes: {direction} mit {pct} Prozent {distance}, {running}"
+
+#~ msgid "at least "
+#~ msgstr "mindestens "
+
+#~ msgid " for {about}{distance_text}"
+#~ msgstr " auf {about}{distance_text}"
+
+#~ msgid "{pct} percent {direction}{length}."
+#~ msgstr "{pct} Prozent {direction}{length}."
+
+#~ msgid "{pct} percent {direction}{length}. {advice}"
+#~ msgstr "{pct} Prozent {direction}{length}. {advice}"
+
+#~ msgid " Signal {signal_verb} for {armed_exit_name}, {distance_text}."
+#~ msgstr " Blinker {signal_verb} für {armed_exit_name}, {distance_text}."
+
+#~ msgid ", in a {reason} zone"
+#~ msgstr ", im Bereich {reason}"
+
+#~ msgid "in a {reason} zone"
+#~ msgstr "in einer Zone mit {reason}"
+
+#~ msgid "Truck limit"
+#~ msgstr "Lkw-Limit"
+
+#~ msgid "Speed limit"
+#~ msgstr "Tempolimit"
+
+#~ msgid ""
+#~ "Shoulder sleep canceled. Back on the road. Parking brake set. Swipe up and "
+#~ "hold to release it and drive."
+#~ msgstr ""
+#~ "Schlafen auf dem Standstreifen abgebrochen. Zurück auf der Straße. "
+#~ "Feststellbremse angezogen. Wische nach oben und halte, um sie zu lösen und "
+#~ "loszufahren."
+
+#~ msgid "Back on the road."
+#~ msgstr "Zurück auf der Straße."
+
+#~ msgid "Parking brake set, {hint} releases it."
+#~ msgstr "Feststellbremse angezogen, {hint} löst sie."
+
+#~ msgid "Shoulder sleep canceled."
+#~ msgstr "Schlafen am Seitenstreifen abgebrochen."
+
+#~ msgid ""
+#~ "Shoulder sleep canceled. Back on the road. Parking brake set, {hint} "
+#~ "releases it."
+#~ msgstr ""
+#~ "Schlafen am Seitenstreifen abgebrochen. Zurück auf der Straße. "
+#~ "Feststellbremse angezogen, {hint} löst sie."
+
+#~ msgid "Shoulder sleep canceled. Back on the road. Parking brake set."
+#~ msgstr ""
+#~ "Schlafen am Seitenstreifen abgebrochen. Zurück auf der Straße. "
+#~ "Feststellbremse angezogen."
+
+#~ msgid "Traffic sound: Headphones"
+#~ msgstr "Verkehrsgeräusche: Kopfhörer"
+
+#~ msgid "Traffic sound: Stereo"
+#~ msgstr "Verkehrsgeräusche: Stereo"
+
+#~ msgid ""
+#~ "Choose Headphones to hear nearby vehicles move from behind the cab to the "
+#~ "front. Use Stereo for speakers."
+#~ msgstr ""
+#~ "Mit Kopfhörer hörst du, wie andere Fahrzeuge von hinten an dir "
+#~ "vorbeifahren. Wähle für Lautsprecher Stereo."
 
 # same as English
 #~ msgid "in {area}"

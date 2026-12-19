@@ -1,6 +1,9 @@
 //! The sounds Learn game sounds deliberately does not teach, and the ones
 //! that wait on a recording before it can.
 
+const DRIVER_WINDOW: &str =
+    "The driver window, right after the key that moved it, which says what changed.";
+
 // What is deliberately not taught, and why. An exclusion is a decision on the
 // record, not a gap: the completeness test fails on any played cue that is
 // neither catalogued above nor listed here. A trailing "/*" excludes a whole
@@ -29,7 +32,9 @@ pub const SELF_EXPLANATORY: &[(&str, &str)] = &[
     ("engine_stereo/midhigh_coast", "It is the running engine."),
     ("engine_stereo/high_pull", "It is the running engine."),
     ("engine_stereo/high_coast", "It is the running engine."),
-    ("engine_stereo/ladder/*", "It is the running engine."),
+    // Listed by manifest key rather than as "engine_stereo/ladder/*":
+    // engine_stereo/ladder/p1310 is taught as The engine lean.
+    ("engine_stereo/ladder/bands", "It is the running engine."),
     (
         "engine_stereo/shutdown",
         "An engine stopping, immediately after you stopped it.",
@@ -99,20 +104,34 @@ pub const SELF_EXPLANATORY: &[(&str, &str)] = &[
     ("vehicle/truck_door", "A door."),
     // Listed one by one rather than as "cab/*": the windshield's frost, fog
     // and clear cues live in the same folder and ARE taught.
-    (
-        "cab/window_motor",
-        "The driver window, right after the key that moved it, which says \
-         what changed.",
-    ),
+    ("cab/window_motor", DRIVER_WINDOW),
+    ("cab/window_lower_switch", DRIVER_WINDOW),
+    ("cab/window_raise_switch", DRIVER_WINDOW),
+    ("cab/window_lower", DRIVER_WINDOW),
+    ("cab/window_raise", DRIVER_WINDOW),
+    ("cab/window_bottom", DRIVER_WINDOW),
+    ("cab/window_seal", DRIVER_WINDOW),
     ("cab/wind", "The wind through the open window, same reason."),
     ("cab/fan", "The fan, right after the key that set it."),
     ("cab/ac_clutch", "As the fan."),
+    (
+        "cab/splitter_click",
+        "Range-split switch cue layered over manual 5-to-6 gear changes.",
+    ),
     (
         "cab/wiper_swipe",
         "The wipers at the speed you or Automatic wipers set: texture, not \
          a decision.",
     ),
     ("cab/wiper_squeak", "As the wiper swipe."),
+    ("cab/wiper_squeak_high_a", "As the wiper swipe."),
+    ("cab/wiper_squeak_high_b", "As the wiper swipe."),
+    ("cab/wiper_squeak_low_a", "As the wiper swipe."),
+    ("cab/wiper_squeak_low_b", "As the wiper swipe."),
+    ("cab/wiper_swipe_high_a", "As the wiper swipe."),
+    ("cab/wiper_swipe_high_b", "As the wiper swipe."),
+    ("cab/wiper_swipe_low_a", "As the wiper swipe."),
+    ("cab/wiper_swipe_low_b", "As the wiper swipe."),
     ("cab/rain_glass_light", "Rain on the glass names itself."),
     ("cab/rain_glass_medium", "Rain on the glass names itself."),
     ("cab/rain_glass_heavy", "Rain on the glass names itself."),

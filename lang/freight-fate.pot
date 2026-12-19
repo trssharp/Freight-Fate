@@ -3012,6 +3012,11 @@ msgstr ""
 msgid "daypart {name} has {openers} openers"
 msgstr ""
 
+#. placeholders: {key}
+#: crates/ff-core/src/channel3000.rs
+msgid "both lineups use {key}"
+msgstr ""
+
 #. placeholders: {path}
 #: crates/ff-core/src/channel3000.rs
 msgid "{path} is missing"
@@ -3283,7 +3288,7 @@ msgstr ""
 msgid "directory"
 msgstr ""
 
-#: crates/ff-core/src/data/baked/bake.rs crates/freight-fate/src/audio/hearken_ladder.rs
+#: crates/ff-core/src/data/baked/bake.rs crates/freight-fate/src/audio/assets.rs crates/freight-fate/src/audio/hearken_ladder.rs
 msgid "json"
 msgstr ""
 
@@ -8626,6 +8631,116 @@ msgstr ""
 #. placeholders: {join}, {n}
 #: crates/ff-core/src/data/world_models/interchange.rs
 msgid "{join}, and {n}"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Hwy 11 / SR 9 / SR 546 / SR 539"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Highway 11 south toward the U.S. border"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Guide Meridian north toward Lynden"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Highway 10 north"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Hwy 10 / Hwy 16 / Hwy 5"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Highway 5 east"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 15 / Route 16 / Route 1"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 1A / Route 1 / Route 16 / Route 15"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 15 east"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 1A south"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 1 west"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 2 / Hwy 104 / Trans-Canada Highway"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 2 east"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Highway 104 west"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Hwy 3 / Hwy 95 / US 95"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "U.S. 95 north"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Highway 3 west and Highway 95 south"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 100 / Route 1 / Trans-Canada Highway"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Route 100 north"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Trans-Canada Highway east"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Trans-Canada Highway west"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Interstate 95 north"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Hwy 10 / Hwy 99 / Hwy 15"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "Surrey"
+msgstr ""
+
+#: crates/ff-core/src/data/world_models/leg.rs crates/freight-fate/src/online_activation.rs
+msgid "Delta"
+msgstr ""
+
+#. placeholders: {target}
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "the junction for {target}"
+msgstr ""
+
+#. placeholders: {highway}
+#: crates/ff-core/src/data/world_models/leg.rs
+msgid "the {highway} on-ramp"
 msgstr ""
 
 #. placeholders: {a}, {b}, {highway}, {miles}
@@ -19364,7 +19479,7 @@ msgid "{f} degrees Fahrenheit"
 msgstr ""
 
 #. placeholders: {f}
-#: crates/ff-core/src/sim/season.rs crates/ff-core/src/sim/weather.rs crates/freight-fate/src/states/city/weather.rs
+#: crates/ff-core/src/sim/season.rs crates/ff-core/src/sim/weather_report.rs crates/freight-fate/src/states/city/weather.rs
 msgid "{f} degrees Celsius"
 msgstr ""
 
@@ -19947,7 +20062,7 @@ msgid "Speed limit {verb} to {speed_value}."
 msgstr ""
 
 #. placeholders: {speed_value}
-#: crates/ff-core/src/sim/trip/limits.rs
+#: crates/ff-core/src/sim/trip/limits.rs crates/freight-fate/src/states/driving_controls/info.rs
 msgid "Speed limit {speed_value}."
 msgstr ""
 
@@ -21483,7 +21598,7 @@ msgid "Cargo temperature {cargo_temp_degrees}"
 msgstr ""
 
 #. placeholders: {f}
-#: crates/ff-core/src/sim/vehicle/hotel.rs crates/ff-core/src/sim/weather.rs crates/freight-fate/src/states/city/weather.rs
+#: crates/ff-core/src/sim/vehicle/hotel.rs crates/ff-core/src/sim/weather_report.rs crates/freight-fate/src/states/city/weather.rs
 msgid "{f} degrees"
 msgstr ""
 
@@ -21655,6 +21770,10 @@ msgstr ""
 msgid "observation {observation}; treated as {value} for driving"
 msgstr ""
 
+#: crates/ff-core/src/sim/weather.rs
+msgid "1 mile"
+msgstr ""
+
 #. placeholders: {g}
 #: crates/ff-core/src/sim/weather.rs
 msgid "{g} miles"
@@ -21768,6 +21887,16 @@ msgstr ""
 #. placeholders: {sustained}
 #: crates/ff-core/src/sim/weather_report.rs
 msgid "Wind: {sustained}."
+msgstr ""
+
+#. placeholders: {f}
+#: crates/ff-core/src/sim/weather_report.rs
+msgid "{f} degree"
+msgstr ""
+
+#. placeholders: {f}
+#: crates/ff-core/src/sim/weather_report.rs
+msgid "{f} degree Celsius"
 msgstr ""
 
 #. placeholders: {distance}
@@ -22723,6 +22852,12 @@ msgid ""
 msgstr ""
 
 #: crates/ff-core/src/sound_catalog/excluded.rs
+msgid ""
+"The driver window, right after the key that moved it, which says what "
+"changed."
+msgstr ""
+
+#: crates/ff-core/src/sound_catalog/excluded.rs
 msgid "An engine starting, immediately after you started it."
 msgstr ""
 
@@ -22806,12 +22941,6 @@ msgid "A door."
 msgstr ""
 
 #: crates/ff-core/src/sound_catalog/excluded.rs
-msgid ""
-"The driver window, right after the key that moved it, which says what "
-"changed."
-msgstr ""
-
-#: crates/ff-core/src/sound_catalog/excluded.rs
 msgid "The wind through the open window, same reason."
 msgstr ""
 
@@ -22821,6 +22950,10 @@ msgstr ""
 
 #: crates/ff-core/src/sound_catalog/excluded.rs
 msgid "As the fan."
+msgstr ""
+
+#: crates/ff-core/src/sound_catalog/excluded.rs
+msgid "Range-split switch cue layered over manual 5-to-6 gear changes."
 msgstr ""
 
 #: crates/ff-core/src/sound_catalog/excluded.rs
@@ -25461,10 +25594,6 @@ msgstr ""
 
 #: crates/freight-fate/src/online_activation.rs
 msgid "Charlie"
-msgstr ""
-
-#: crates/freight-fate/src/online_activation.rs
-msgid "Delta"
 msgstr ""
 
 #: crates/freight-fate/src/online_activation.rs
@@ -33012,6 +33141,13 @@ msgstr ""
 msgid "{progress} {hours_used} hours in, no deadline."
 msgstr ""
 
+#. placeholders: {drive_name}, {destination}, {progress}, {hours_used}, {now}, {transmission}, {report_lead}, {status}
+#: crates/freight-fate/src/states/driving/lifecycle.rs
+msgid ""
+"Resuming {drive_name} to {destination}. {progress} {hours_used} hours in. "
+"{now}. {transmission} {report_lead}. {status}"
+msgstr ""
+
 #. placeholders: {drive_name}, {tons_text}, {cargo_label}, {destination}
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/driving/lifecycle.rs
@@ -34264,9 +34400,9 @@ msgstr ""
 msgid "{rpm} RPM"
 msgstr ""
 
-#. placeholders: {signal_verb}, {armed_exit_name}, {distance_text}
+#. placeholders: {signal_verb}, {signal_target}, {distance_text}
 #: crates/freight-fate/src/states/driving_controls/info.rs
-msgid " Signal {signal_verb} for {armed_exit_name}, {distance_text}."
+msgid " Signal {signal_verb} for {signal_target}, {distance_text}."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/info.rs crates/freight-fate/src/states/driving_events/cruise.rs crates/freight-fate/src/states/driving_events/exits.rs
@@ -34293,17 +34429,6 @@ msgstr ""
 msgid "Speed limit {limit_text}.{comparison}"
 msgstr ""
 
-#. placeholders: {reason}
-#: crates/freight-fate/src/states/driving_controls/info.rs
-msgid ", in a {reason} zone"
-msgstr ""
-
-#. placeholders: {reason}
-#. one clause of a longer line
-#: crates/freight-fate/src/states/driving_controls/info.rs
-msgid "in a {reason} zone"
-msgstr ""
-
 #. placeholders: {state}
 #: crates/freight-fate/src/states/driving_controls/info.rs
 msgid " {state} holds trucks to this."
@@ -34314,12 +34439,19 @@ msgstr ""
 msgid " The bend here advises {speed_text}."
 msgstr ""
 
+#. placeholders: {speed_value}, {reason}
 #: crates/freight-fate/src/states/driving_controls/info.rs
-msgid "Truck limit"
+msgid "Truck limit {speed_value}, in a {reason} zone."
 msgstr ""
 
+#. placeholders: {speed_value}
 #: crates/freight-fate/src/states/driving_controls/info.rs
-msgid "Speed limit"
+msgid "Truck limit {speed_value}."
+msgstr ""
+
+#. placeholders: {speed_value}, {reason}
+#: crates/freight-fate/src/states/driving_controls/info.rs
+msgid "Speed limit {speed_value}, in a {reason} zone."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/info.rs
@@ -34456,9 +34588,14 @@ msgstr ""
 msgid "It steepens to {pct} percent {distance}, {running}"
 msgstr ""
 
-#. placeholders: {pct}, {direction}, {distance}, {running}
+#. placeholders: {pct}, {direction}, {distance}, {run}
 #: crates/freight-fate/src/states/driving_controls/info.rs
-msgid "Next, a {pct} percent {direction} {distance}, {running}"
+msgid "Next, a {pct} percent {direction} in {distance}, running {run}."
+msgstr ""
+
+#. placeholders: {pct}, {direction}, {run}
+#: crates/freight-fate/src/states/driving_controls/info.rs
+msgid "Next, a {pct} percent {direction} just ahead, running {run}."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_controls/info.rs
@@ -35348,6 +35485,12 @@ msgstr ""
 msgid "Personal road trip, no deadline."
 msgstr ""
 
+#. placeholders: {deadline_game_h}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"Delivery deadline starts after loading, {deadline_game_h} hours to deliver."
+msgstr ""
+
 #. placeholders: {remaining}, {deadline_appointment}
 #: crates/freight-fate/src/states/driving_core/state_helpers.rs
 msgid "{remaining} hours left to deliver, by {deadline_appointment}."
@@ -35394,6 +35537,63 @@ msgid ""
 "{engine_off}You sleep poorly on the shoulder, woken again and again by "
 "passing trucks. It is {clock_text}. {hours_reset_text} You are still "
 "tired.{after_clocks}"
+msgstr ""
+
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"You slept {duration_text} more in the yard, 10 hours of rest in a row, and "
+"woke rested."
+msgstr ""
+
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"You slept {duration_text} more in the yard, 10 hours of rest in a row, and "
+"woke still tired."
+msgstr ""
+
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"You slept {duration_text} more in the yard, 8 hours of rest in a row, and "
+"woke rested."
+msgstr ""
+
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"You slept {duration_text} more in the yard, 8 hours of rest in a row, and "
+"woke still tired."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid "You slept 10 hours in the yard and woke rested."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid "You slept 10 hours in the yard and woke still tired."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid "You slept 8 hours in the yard and woke rested."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid "You slept 8 hours in the yard and woke still tired."
+msgstr ""
+
+#. placeholders: {engine_off}, {slept}, {clock_text}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid "{engine_off}{slept} It is {clock_text}."
+msgstr ""
+
+#. placeholders: {engine_off}, {slept}, {clock_text}, {clocks}, {after_clocks}, {deadline_text}, {wake_air_instruction}
+#: crates/freight-fate/src/states/driving_core/state_helpers.rs
+msgid ""
+"{engine_off}{slept} It is {clock_text}. {clocks}{after_clocks} "
+"{deadline_text}{wake_air_instruction}"
 msgstr ""
 
 #. placeholders: {grouped}, {construction_zone_fine_clause}, {grouped2}
@@ -36542,6 +36742,13 @@ msgstr ""
 
 #. placeholders: {used}, {unit}, {hours_value}
 #: crates/freight-fate/src/states/driving_dispatch_call.rs
+msgid ""
+"{used} {unit} on the pickup drive; delivery window is {hours_value} hours "
+"after loading."
+msgstr ""
+
+#. placeholders: {used}, {unit}, {hours_value}
+#: crates/freight-fate/src/states/driving_dispatch_call.rs
 msgid "{used} {unit} used of a {hours_value} hour delivery window."
 msgstr ""
 
@@ -36578,6 +36785,31 @@ msgstr ""
 
 #: crates/freight-fate/src/states/driving_dispatch_call.rs
 msgid "Driver requested dispatch assistance."
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_dispatch_call.rs
+msgid "Continue safely to pickup."
+msgstr ""
+
+#. placeholders: {hours_value}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_dispatch_call.rs
+msgid ""
+"The delivery deadline starts after loading, with {hours_value} hours to "
+"deliver."
+msgstr ""
+
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_dispatch_call.rs
+msgid "You have not loaded yet."
+msgstr ""
+
+#. placeholders: {hours_value}
+#: crates/freight-fate/src/states/driving_dispatch_call.rs
+msgid ""
+"You have not loaded yet. The delivery deadline starts after loading, with "
+"{hours_value} hours to deliver. Continue safely to pickup."
 msgstr ""
 
 #. one sentence of a longer line
@@ -38077,15 +38309,19 @@ msgstr ""
 msgid "Come to a stop."
 msgstr ""
 
+#. placeholders: {distance}, {target}
+#: crates/freight-fate/src/states/driving_events/chains.rs
+msgid "{distance} to the junction for {target}."
+msgstr ""
+
 #. placeholders: {distance}, {merge_highway}
-#. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_events/chains.rs
 msgid "{distance} to the {merge_highway} on-ramp."
 msgstr ""
 
-#. placeholders: {street}, {distance}, {merge_highway}
+#. placeholders: {distance}
 #: crates/freight-fate/src/states/driving_events/chains.rs
-msgid "{street}. {distance} to the {merge_highway} on-ramp."
+msgid "{distance} to the highway on-ramp."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_events/chains.rs crates/freight-fate/src/states/driving_turns.rs
@@ -38096,23 +38332,21 @@ msgstr ""
 msgid "near"
 msgstr ""
 
-#: crates/freight-fate/src/states/driving_events/chains.rs crates/freight-fate/src/states/driving_events/cruise.rs crates/freight-fate/src/states/driving_speed_control.rs
-msgid "acceleration lane"
+#. placeholders: {target}
+#: crates/freight-fate/src/states/driving_events/chains.rs
+msgid "Follow signs for {target}."
 msgstr ""
 
 #. placeholders: {merge_highway}
-#. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_events/chains.rs
 msgid "Up the ramp onto {merge_highway}."
 msgstr ""
 
-#. placeholders: {merge_highway}, {lane_text}
-#: crates/freight-fate/src/states/driving_events/chains.rs
-msgid "Up the ramp onto {merge_highway}. {lane_text} of acceleration lane."
+#: crates/freight-fate/src/states/driving_events/chains.rs crates/freight-fate/src/states/driving_events/cruise.rs crates/freight-fate/src/states/driving_speed_control.rs
+msgid "acceleration lane"
 msgstr ""
 
 #. placeholders: {lane_text}
-#. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_events/chains.rs
 msgid "{lane_text} of acceleration lane."
 msgstr ""
@@ -40312,11 +40546,6 @@ msgstr ""
 msgid "on the facility approach"
 msgstr ""
 
-#. placeholders: {highway}
-#: crates/freight-fate/src/states/driving_location.rs
-msgid "the {highway} on-ramp"
-msgstr ""
-
 #: crates/freight-fate/src/states/driving_location.rs
 msgid "the highway on-ramp"
 msgstr ""
@@ -41749,6 +41978,11 @@ msgstr ""
 msgid "personal road trip, no deadline"
 msgstr ""
 
+#. placeholders: {f}
+#: crates/freight-fate/src/states/driving_menu_states/status.rs
+msgid "delivery deadline starts after loading, {f} hours to deliver"
+msgstr ""
+
 #. placeholders: {f}, {deadline_appointment}
 #: crates/freight-fate/src/states/driving_menu_states/status.rs
 msgid "{f} hours before the deadline, due {deadline_appointment}"
@@ -42134,6 +42368,11 @@ msgid ""
 "and the deadline keeps running."
 msgstr ""
 
+#: crates/freight-fate/src/states/driving_pause_states.rs
+msgid ""
+"Poor sleep at the chain control. Resets hours of service. Fatigue remains."
+msgstr ""
+
 #: crates/freight-fate/src/states/driving_pause_states.rs crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid "Emergency shoulder sleep"
 msgstr ""
@@ -42143,6 +42382,12 @@ msgid ""
 "Poor sleep on the shoulder. Resets hours of service. Fatigue remains, "
 "possible ticket, possible minor truck damage, and the deadline keeps "
 "running."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_pause_states.rs
+msgid ""
+"Poor sleep on the shoulder. Resets hours of service. Fatigue remains, "
+"possible ticket, and possible minor truck damage."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_pause_states.rs
@@ -43936,6 +44181,11 @@ msgstr ""
 
 #. placeholders: {f}
 #: crates/freight-fate/src/states/driving_rest_states/rest_preview.rs
+msgid "Delivery deadline starts after loading, {f} hours to deliver."
+msgstr ""
+
+#. placeholders: {f}
+#: crates/freight-fate/src/states/driving_rest_states/rest_preview.rs
 msgid "The delivery deadline will be in {f} hours."
 msgstr ""
 
@@ -44392,12 +44642,6 @@ msgstr ""
 
 #: crates/freight-fate/src/states/driving_rest_states/rest_stop.rs
 msgid "You slept 8 hours and woke still tired."
-msgstr ""
-
-#. placeholders: {engine_off}, {slept}, {clock_text}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/driving_rest_states/rest_stop.rs
-msgid "{engine_off}{slept} It is {clock_text}."
 msgstr ""
 
 #. placeholders: {engine_off}, {slept}, {clock_text}, {clocks}, {deadline_text}, {wake_air_instruction}
@@ -45548,12 +45792,74 @@ msgstr ""
 msgid "No lift while the last coffee lasts."
 msgstr ""
 
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep {duration_text} more in the yard to finish a 10-hour reset"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"Your rest since you parked counts. Full reset and fresh hours of service in "
+"the yard. Sleep takes off 8 points of fatigue an hour."
+msgstr ""
+
+#. placeholders: {duration_text}
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep {duration_text} more in the yard to finish an 8-hour reset"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep 10 hours in the yard"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"Full 10-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock and deadline advance 10 "
+"hours."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"Full 10-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock advances 10 hours."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep 8 hours in the yard"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"Full 8-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock and deadline advance 8 "
+"hours."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"Full 8-hour rest in the yard before departing. Resets hours of service. "
+"Sleep takes off 8 points of fatigue an hour. Clock advances 8 hours."
+msgstr ""
+
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid "Held at the chain control."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid "Sleep at the chain control"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "You are still parked in the yard."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep in the yard"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "You have already left the yard."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs crates/freight-fate/src/states/online_states/guest.rs crates/freight-fate/src/states/online_states.rs
@@ -45568,6 +45874,10 @@ msgstr ""
 msgid ""
 "Poor rest at the chain control. Resets hours of service. The deadline keeps "
 "running."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Poor rest at the chain control. Resets hours of service."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
@@ -45588,6 +45898,10 @@ msgid ""
 "lost."
 msgstr ""
 
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Poor rest, possible ticket, and possible minor truck damage."
+msgstr ""
+
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid "The deadline keeps running."
@@ -45604,6 +45918,36 @@ msgstr ""
 msgid ""
 "{title}. {reason} 10 hours of poor rest, hours of service reset if "
 "enforced. The deadline keeps running. {current}"
+msgstr ""
+
+#. placeholders: {title}, {reason}, {current}
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"{title}. {reason} 10 hours of poor rest, hours of service reset if "
+"enforced. {current}"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid " The deadline keeps running."
+msgstr ""
+
+#. placeholders: {deadline}, {current}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Sleep takes off 8 points of fatigue an hour.{deadline} {current}"
+msgstr ""
+
+#. placeholders: {reason}, {hours}
+#. one sentence of a longer line
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "{reason} Full {hours}-hour rest, hours of service reset if enforced."
+msgstr ""
+
+#. placeholders: {title}, {reason}, {hours}, {deadline}, {current}
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid ""
+"{title}. {reason} Full {hours}-hour rest, hours of service reset if "
+"enforced. Sleep takes off 8 points of fatigue an hour.{deadline} {current}"
 msgstr ""
 
 #. one sentence of a longer line
@@ -45627,37 +45971,40 @@ msgid ""
 "keeps running. {current}"
 msgstr ""
 
+#. placeholders: {title}, {reason}, {current}
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid ""
-"Shoulder sleep canceled. Back on the road. Parking brake set. Swipe up and "
-"hold to release it and drive."
+"{title}. {reason} Emergency shoulder sleep: 10 hours of poor rest, hours of "
+"service reset if enforced. Ticket and light damage possible. {current}"
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Yard sleep canceled."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "Shoulder sleep canceled. Back on the road."
 msgstr ""
 
 #. one sentence of a longer line
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
-msgid "Back on the road."
+msgid "Swipe up and hold to release it and drive."
 msgstr ""
 
-#. placeholders: {hint}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
-msgid "Parking brake set, {hint} releases it."
-msgstr ""
-
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
-msgid "Shoulder sleep canceled."
-msgstr ""
-
-#. placeholders: {hint}
+#. placeholders: {prefix}
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
 msgid ""
-"Shoulder sleep canceled. Back on the road. Parking brake set, {hint} "
-"releases it."
+"{prefix} Parking brake set. Swipe up and hold to release it and drive."
 msgstr ""
 
+#. placeholders: {prefix}, {hint}
 #: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
-msgid "Shoulder sleep canceled. Back on the road. Parking brake set."
+msgid "{prefix} Parking brake set, {hint} releases it."
+msgstr ""
+
+#. placeholders: {prefix}
+#: crates/freight-fate/src/states/driving_rest_states/shoulder.rs
+msgid "{prefix} Parking brake set."
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_rollover.rs
@@ -47119,6 +47466,10 @@ msgid "Engine at redline. Engine wear {wear} percent.{band_clause}"
 msgstr ""
 
 #: crates/freight-fate/src/states/driving_updates/air.rs
+msgid "Not enough air for the horn."
+msgstr ""
+
+#: crates/freight-fate/src/states/driving_updates/air.rs
 msgid "Horn cut out, low air pressure."
 msgstr ""
 
@@ -47931,24 +48282,14 @@ msgstr ""
 msgid "Set the jake with {control_hint}."
 msgstr ""
 
+#. placeholders: {distance_text}
 #: crates/freight-fate/src/states/driving_updates/hazards.rs
-msgid "at least "
+msgid "at least {distance_text}"
 msgstr ""
 
-#. placeholders: {about}, {distance_text}
+#. placeholders: {pct}, {direction}, {distance_text}
 #: crates/freight-fate/src/states/driving_updates/hazards.rs
-msgid " for {about}{distance_text}"
-msgstr ""
-
-#. placeholders: {pct}, {direction}, {length}
-#. one sentence of a longer line
-#: crates/freight-fate/src/states/driving_updates/hazards.rs
-msgid "{pct} percent {direction}{length}."
-msgstr ""
-
-#. placeholders: {pct}, {direction}, {length}, {advice}
-#: crates/freight-fate/src/states/driving_updates/hazards.rs
-msgid "{pct} percent {direction}{length}. {advice}"
+msgid "{pct} percent {direction} for {distance_text}."
 msgstr ""
 
 #. placeholders: {hazard_names_text}
@@ -50038,6 +50379,20 @@ msgid "Clean"
 msgstr ""
 
 #: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid "Center"
+msgstr ""
+
+#. placeholders: {p}
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid "{p} percent left"
+msgstr ""
+
+#. placeholders: {p}
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid "{p} percent right"
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
 msgid ""
 "Off plays the full dial, including real public streams and personal "
 "playlists. On keeps the radio to built-in safe stations, for streaming or "
@@ -50429,6 +50784,18 @@ msgstr ""
 #. placeholders: {event_voice_label}
 #: crates/freight-fate/src/states/main_menu/settings_items.rs
 msgid "Driving event voice: {event_voice_label}"
+msgstr ""
+
+#. placeholders: {pan_label}
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid "Driving voice pan: {pan_label}"
+msgstr ""
+
+#: crates/freight-fate/src/states/main_menu/settings_items.rs
+msgid ""
+"Where the driving event voice sits in stereo, from 100 percent left through "
+"center to 100 percent right. Applies to driving announcements when the "
+"driving voice supports stereo panning."
 msgstr ""
 
 #. placeholders: {output_label}
@@ -59431,6 +59798,25 @@ msgstr ""
 msgid "Closed."
 msgstr ""
 
+#. An unnumbered exit for a weigh station named after the highway it is on.
+#: lang/extra.pot
+msgid "the {highway} Weigh Station exit"
+msgstr ""
+
+#. The safe-speed readout when a downgrade sets the speed.
+#: lang/extra.pot
+msgid "Safe speed {spoken} for the grade."
+msgstr ""
+
+#. An unnumbered exit on the navigation sign.
+#: lang/extra.pot
+msgid "Exit toward {dest}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit toward Weigh Station"
+msgstr ""
+
 #. The small-debris call, built from the catalog noun with "the" dropped.
 #: lang/extra.pot
 msgid "Tire debris."
@@ -59632,4 +60018,463 @@ msgstr ""
 
 #: lang/extra.pot
 msgid "Cruise resuming, {speed} in the high winds."
+msgstr ""
+
+#. A departure without a local override still joins the highway by an on-ramp.
+#. The landmark and ramp instruction are now built separately from the distances.
+#: lang/extra.pot
+msgid "{street}. {distance} to the {merge_highway} on-ramp."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Up the ramp onto {merge_highway}. {lane_text} of acceleration lane."
+msgstr ""
+
+#. Local location readout at the end of a departure chain with a local override.
+#: lang/extra.pot
+msgid "At the junction for {target}."
+msgstr ""
+
+#. Locked dispatch-board row prefix (replaces "Job " on locked loads).
+#: lang/extra.pot
+msgid "Locked job {index} of {count}"
+msgstr ""
+
+#. Career summary carrier and business status clauses.
+#: lang/extra.pot
+msgid "{carrier} company driver"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{carrier} leased-on owner-operator"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{carrier} own authority"
+msgstr ""
+
+#. Closing distance to a facility gate on local street approaches.
+#: lang/extra.pot
+msgid "{distance} to the gate at {facility}."
+msgstr ""
+
+#. Highway exit announcements assembled from exit ref, route, and destination.
+#: lang/extra.pot
+msgid "Exit {exit} for {route} toward {dest} now."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit {exit} for {route} now."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit {exit} toward {dest} now."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit {exit} for {route} toward {dest}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit {exit} for {route}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Exit {exit} toward {dest}"
+msgstr ""
+
+#. Route summary with lane description appended.
+#: lang/extra.pot
+msgid "{distance} via {highway}, {legs} legs, terrain {terrain}, {lanes}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{distance} via {highway}, {legs} leg, terrain {terrain}, {lanes}"
+msgstr ""
+
+#. Owner-operator and settlement charge items.
+#: lang/extra.pot
+msgid "maintenance reserve {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "trailer program {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "owned trailer reserve {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "truck payment reserve {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "settlement service fee {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "weigh station transponder subscription {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "authority compliance reserve {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "billing fee {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "insurance reserve {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid ""
+"insurance reserve, surcharged for your driving record {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "carrier-authorized unloading service {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "required trailer washout {amount} dollars"
+msgstr ""
+
+#: lang/extra.pot
+msgid "ferry fare {amount} dollars"
+msgstr ""
+
+#. Trailer program requirement with two or three alternatives joined by "or".
+#: lang/extra.pot
+msgid "Requires {first}, or {second} trailer program."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Requires {first}, {second}, or {third} trailer program."
+msgstr ""
+
+#. Truck-stop brand specialty line.
+#: lang/extra.pot
+msgid "{brand} specialty: {items}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "game room"
+msgstr ""
+
+#. Radio selection and format/signal terms.
+#: lang/extra.pot
+msgid "Selected {station}, {format}, {signal}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "news"
+msgstr ""
+
+#: lang/extra.pot
+msgid "weak signal"
+msgstr ""
+
+#. Driving record and online profile safety counts.
+#: lang/extra.pot
+msgid "{count} citations"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} citation"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} serious violations"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} serious violation"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} major offenses"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} major offense"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} safety incidents"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} safety incident"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} carrier terminations"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} carrier termination"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} repossessions"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} repossession"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} out-of-service orders"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} out-of-service order"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} crashes"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} crash"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} cargo claims"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} cargo claim"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} preventable equipment damage incidents"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{count} preventable equipment damage incident"
+msgstr ""
+
+#: lang/extra.pot
+msgid "{first} and {second} in the last 30 days"
+msgstr ""
+
+#. Route origin to destination summary.
+#: lang/extra.pot
+msgid "Route: {origin_city} to {destination_city}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Route: {origin_city} to {destination_city}."
+msgstr ""
+
+#. Curve pacenotes and coming-up preview clauses.
+#: lang/extra.pot
+msgid "Hairpin left, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Hairpin right, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Sharp left, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Sharp right, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Curve left, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Curve right, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Gentle bend left, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Gentle bend right, {distance}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Hairpin left"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Hairpin right"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Sharp left"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Sharp right"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Curve left"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Curve right"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Gentle bend left"
+msgstr ""
+
+#: lang/extra.pot
+msgid "Gentle bend right"
+msgstr ""
+
+#: lang/extra.pot
+msgid "hairpin left in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "hairpin right in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "sharp left in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "sharp right in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "curve left in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "curve right in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "gentle bend left in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "gentle bend right in {distance}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "advise {speed}"
+msgstr ""
+
+#. Grade readout with remaining run length.
+#: lang/extra.pot
+msgid "Grade {grade} percent {direction} for another {distance}."
+msgstr ""
+
+#. Logbook duty status lines and highway spans.
+#: lang/extra.pot
+msgid "{status} since {clock} at {location}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "{status} since {clock}."
+msgstr ""
+
+#: lang/extra.pot
+msgid "{highway} from {origin_city} to {destination_city}"
+msgstr ""
+
+#: lang/extra.pot
+msgid "On duty, not driving"
+msgstr ""
+
+#: lang/extra.pot
+msgid "not driving"
+msgstr ""
+
+#. Co-driver roadside outcome sentences.
+#: lang/extra.pot
+msgid "The trooper lets {driver} off with a warning."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Police let {driver} off with a warning."
+msgstr ""
+
+#. Speech verbosity and following-gap setting phrases.
+#: lang/extra.pot
+msgid "urgent only"
+msgstr ""
+
+#: lang/extra.pot
+msgid "1 and a half seconds"
+msgstr ""
+
+#: lang/extra.pot
+msgid "2 and a half seconds"
+msgstr ""
+
+#: lang/extra.pot
+msgid "3 and a half seconds"
+msgstr ""
+
+#: lang/extra.pot
+msgid "4 and a half seconds"
+msgstr ""
+
+#. Compass headings and highway direction readouts.
+#: lang/extra.pot
+msgid "Northbound."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Southbound."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Eastbound."
+msgstr ""
+
+#: lang/extra.pot
+msgid "Westbound."
+msgstr ""
+
+#: lang/extra.pot
+msgid "On {highway} North."
+msgstr ""
+
+#: lang/extra.pot
+msgid "On {highway} South."
+msgstr ""
+
+#: lang/extra.pot
+msgid "On {highway} East."
+msgstr ""
+
+#: lang/extra.pot
+msgid "On {highway} West."
+msgstr ""
+
+#. Live weather observation age.
+#: lang/extra.pot
+msgid "{count} minutes old"
+msgstr ""
+
+#: lang/extra.pot
+msgid "1 minute old"
+msgstr ""
+
+#: lang/extra.pot
+msgid "less than a minute old"
+msgstr ""
+
+#. Clock readout pickup destination sentence (split from `{now} Pickup {facility}, {remaining}.{tail}`).
+#: lang/extra.pot
+msgid "Pickup {facility}, {remaining}."
 msgstr ""

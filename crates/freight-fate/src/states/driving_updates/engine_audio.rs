@@ -262,7 +262,14 @@ impl DrivingState {
         if (automatic && shifting) || manual_clutch_out {
             self.shift_recover_t = 0.0;
             cap = SHIFT_LOAD_CAP;
-            duck = SHIFT_DISENGAGE_DUCK;
+            // Manual drivers rely on hearing revs spool and throttle blips
+            // while the clutch is pressed, so keep full volume in manual mode
+            // and only duck automated shift interrupts.
+            duck = if manual_clutch_out {
+                1.0
+            } else {
+                SHIFT_DISENGAGE_DUCK
+            };
             if automatic && self.trip.truck.engine_on {
                 // Marker only: an auto shift is in flight. The voice follows
                 // the live physics rpm, which already sighs down toward the
@@ -281,7 +288,11 @@ impl DrivingState {
             self.shift_recover_t = 1.0f64.min(self.shift_recover_t + step);
             let recovered = shift_recovery_curve(self.shift_recover_t);
             cap = SHIFT_LOAD_CAP + (1.0 - SHIFT_LOAD_CAP) * recovered;
-            duck = SHIFT_DISENGAGE_DUCK + (1.0 - SHIFT_DISENGAGE_DUCK) * recovered;
+            duck = if automatic {
+                SHIFT_DISENGAGE_DUCK + (1.0 - SHIFT_DISENGAGE_DUCK) * recovered
+            } else {
+                1.0
+            };
             if self.shift_hold_rpm.is_some() {
                 if self.trip.truck.engine_on {
                     // Engagement: the gear takes. Keep unloaded braking
@@ -321,7 +332,7 @@ impl DrivingState {
                 self.manual_engage_clunk_pending = false;
             } else if !tr.shifting() && tr.clutch <= 0.5 {
                 ctx.audio.play_bank_with(
-                    "vehicle/shift_auto",
+                    "vehicle/shift_manual",
                     "vehicle/gear_shift",
                     SHIFT_END_CLUNK_VOLUME,
                     0.0,
@@ -338,10 +349,15 @@ impl DrivingState {
             let blend = 1.0f64.min(dt / ENGINE_LOAD_SMOOTH_S);
             self.engine_audio_throttle += (target_load - self.engine_audio_throttle) * blend;
         }
-        let engine_load = self.engine_audio_throttle.min(cap);
-        ctx.audio
-            .set_engine_rpm_with(self.trip.truck.rpm, engine_load);
-        self.update_turbo_audio(ctx, dt, shifting, manual_clutch_out);
+        // At rest on the parking brake the simulation lets the engine
+        // free-rev, even in gear. Keep the live pitch without a loaded
+        // exhaust note or boost when the wheels are disconnected.
+        let truck = &self.trip.truck;
+        let free_rev = truck.transmission.in_neutral() || truck.stationary_on_parking_brake();
+        let load_cap = if free_rev { SHIFT_LOAD_CAP } else { cap };
+        let engine_load = self.engine_audio_throttle.min(load_cap);
+        ctx.audio.set_engine_rpm_with(truck.rpm, engine_load);
+        self.update_turbo_audio(ctx, dt, shifting, manual_clutch_out || free_rev);
         self.update_driveline_audio(ctx, dt, shifting, manual_clutch_out);
         ctx.audio.set_road_noise(self.trip.truck.velocity_mps);
 
@@ -513,7 +529,7 @@ impl DrivingState {
             throttle: t.throttle,
             hold_throttle: t.hold_throttle(),
             shifting,
-            clutch_out: clutch_out || t.transmission.in_neutral(),
+            clutch_out,
             turbo_level: t.specs.turbo_level,
             window_open: self.cab.glass(),
             dt,

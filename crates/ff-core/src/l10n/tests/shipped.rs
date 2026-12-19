@@ -1,5 +1,178 @@
 use super::{Catalog, Translator};
 
+#[test]
+fn shipped_brazilian_portuguese_translates_driving_readouts() {
+    let po = include_str!("../../../../../lang/pt_BR.po");
+    let tr = Translator::new(Catalog::from_po("pt_BR", po).expect("pt_BR catalog parses"));
+    for (english, portuguese) in [
+        (
+            "Signal set for the I-75 Weigh Station exit, 0.5 miles.",
+            "Sinal acionado para a saída do posto de pesagem da I-75, 0,5 milhas.",
+        ),
+        (
+            "Coming up: signal on for the I-75 Weigh Station exit, in 0.5 miles.",
+            "A seguir: sinal ligado para a saída do posto de pesagem da I-75, em 0,5 milhas.",
+        ),
+        (
+            "Truck limit 55 miles per hour.",
+            "Limite para caminhões de 55 milhas por hora.",
+        ),
+        (
+            "Truck limit 55 miles per hour, in a heavy traffic zone.",
+            "Limite para caminhões de 55 milhas por hora, numa zona de trânsito pesado.",
+        ),
+        (
+            "Speed limit 65 miles per hour.",
+            "Limite de velocidade de 65 milhas por hora.",
+        ),
+        (
+            "Safe speed 45 miles per hour for the grade.",
+            "Velocidade segura de 45 milhas por hora pela rampa.",
+        ),
+        (
+            "Grade 5.0 percent downhill for another 2 miles.",
+            "Inclinação de 5,0 por cento descida por mais 2 milhas.",
+        ),
+        ("grade", "rampa"),
+        ("Northbound.", "Sentido norte."),
+        ("On I-75 North.", "Na I-75 sentido norte."),
+        ("On US-101 North.", "Na US-101 sentido norte."),
+        ("On US-101.", "Em US-101."),
+        ("On North Street.", "Em North Street."),
+        ("On US-101 North Street.", "Em US-101 North Street."),
+        (
+            "Merge onto US-101 North toward Eureka.",
+            "Entre em US-101 Norte sentido Eureka.",
+        ),
+        ("", ""),
+    ] {
+        assert_eq!(tr.translate(english), portuguese, "{english}");
+    }
+}
+
+#[test]
+fn shipped_brazilian_portuguese_translates_grade_advisories_and_exit_sign() {
+    let po = include_str!("../../../../../lang/pt_BR.po");
+    let tr = Translator::new(Catalog::from_po("pt_BR", po).expect("pt_BR catalog parses"));
+    for (english, portuguese) in [
+        (
+            "5.5 percent downhill grade for 2 miles.",
+            "Descida de 5,5 por cento por 2 milhas.",
+        ),
+        (
+            "5.5 percent downhill grade for at least 12 miles.",
+            "Descida de 5,5 por cento por pelo menos 12 milhas.",
+        ),
+        (
+            "5.5 percent downhill grade for 2 miles. Pick your gear before it starts.",
+            "Descida de 5,5 por cento por 2 milhas. Escolha sua marcha antes de ele começar.",
+        ),
+        (
+            "Next, a 5.5 percent downhill grade just ahead, running 2 miles.",
+            "A seguir, descida de 5,5 por cento logo à frente, por 2 milhas.",
+        ),
+        (
+            "Next, a 4.3 percent downhill grade in 4 miles, running 2 miles.",
+            "A seguir, descida de 4,3 por cento em 4 milhas, por 2 milhas.",
+        ),
+        ("Exit toward Weigh Station", "Saída para o posto de pesagem"),
+        ("Exit toward North Street", "Saída para North Street"),
+    ] {
+        assert_eq!(tr.translate(english), portuguese, "{english}");
+    }
+}
+
+#[test]
+fn shipped_catalogs_translate_signed_road_directions() {
+    for (code, po, directions) in [
+        (
+            "de",
+            include_str!("../../../../../lang/de.po"),
+            ["Norden", "Süden", "Osten", "Westen"],
+        ),
+        (
+            "es",
+            include_str!("../../../../../lang/es.po"),
+            ["Norte", "Sur", "Este", "Oeste"],
+        ),
+        (
+            "fr",
+            include_str!("../../../../../lang/fr.po"),
+            ["Nord", "Sud", "Est", "Ouest"],
+        ),
+        (
+            "it",
+            include_str!("../../../../../lang/it.po"),
+            ["Nord", "Sud", "Est", "Ovest"],
+        ),
+        (
+            "ja",
+            include_str!("../../../../../lang/ja.po"),
+            ["北", "南", "東", "西"],
+        ),
+        (
+            "pl",
+            include_str!("../../../../../lang/pl.po"),
+            ["Północ", "Południe", "Wschód", "Zachód"],
+        ),
+        (
+            "pt_BR",
+            include_str!("../../../../../lang/pt_BR.po"),
+            ["Norte", "Sul", "Leste", "Oeste"],
+        ),
+        (
+            "ru",
+            include_str!("../../../../../lang/ru.po"),
+            ["Север", "Юг", "Восток", "Запад"],
+        ),
+        (
+            "tr",
+            include_str!("../../../../../lang/tr.po"),
+            ["Kuzey", "Güney", "Doğu", "Batı"],
+        ),
+        (
+            "vi",
+            include_str!("../../../../../lang/vi.po"),
+            ["Bắc", "Nam", "Đông", "Tây"],
+        ),
+        (
+            "zh_CN",
+            include_str!("../../../../../lang/zh_CN.po"),
+            ["北", "南", "东", "西"],
+        ),
+    ] {
+        let tr = Translator::new(Catalog::from_po(code, po).expect("catalog parses"));
+        for (road, direction, localized) in [
+            ("I-75", "North", directions[0]),
+            ("US-101", "South", directions[1]),
+            ("I-88", "East", directions[2]),
+            ("SR-12A", "West", directions[3]),
+            ("Highway 401", "North", directions[0]),
+            ("I-80 / I-90", "East", directions[2]),
+            ("State Route 12A", "West", directions[3]),
+        ] {
+            let source = format!("{road} {direction}");
+            let expected = format!("{road} {localized}");
+            assert_eq!(tr.translate(&source), expected, "{code}: {source}");
+            let wrapped = format!("On {source}.");
+            let out = tr.translate(&wrapped);
+            assert!(
+                out.contains(road) && out.to_lowercase().contains(&localized.to_lowercase()),
+                "{code}: {wrapped} translated to {out}"
+            );
+        }
+        assert_eq!(tr.translate("4th Avenue East"), "4th Avenue East");
+        for street in ["North Street", "US-101 North Street"] {
+            let wrapped = format!("On {street}.");
+            let out = tr.translate(&wrapped);
+            assert!(
+                out.contains(street),
+                "{code}: {wrapped} translated to {out}"
+            );
+        }
+    }
+}
+
 /// The shipped Spanish catalog, as a player gets it.
 fn shipped_spanish() -> Translator {
     let po = include_str!("../../../../../lang/es.po");
@@ -490,10 +663,17 @@ fn shipped_catalogs_keep_loose_frames_off_whole_lines() {
     // empty" in every language; these lines pin what they broke.
     for (code, tr) in shipped_catalogs() {
         let curve = tr.translate("Sharp left, half a mile. Advise 35 miles per hour.");
-        assert!(
-            curve.starts_with("Sharp left, half a mile."),
-            "{code} lost the curve direction: {curve}"
-        );
+        if code == "pt_BR" {
+            assert!(
+                curve.starts_with("Curva fechada à esquerda, meia milha."),
+                "{code} failed to translate curve pacenote: {curve}"
+            );
+        } else {
+            assert!(
+                curve.starts_with("Sharp left, half a mile."),
+                "{code} lost the curve direction: {curve}"
+            );
+        }
         let start = tr.translate("Truck starts at Northstar Freight Lines Chicago terminal.");
         assert!(
             start.contains("Northstar Freight Lines Chicago terminal"),
@@ -609,4 +789,300 @@ fn shipped_parked_lines_translate_the_service_area_whole() {
             assert!(!said.contains("service area"), "{code}: {said}");
         }
     }
+}
+
+#[test]
+fn every_shipped_language_translates_departure_and_merge_directions() {
+    let catalogs = [
+        ("de", include_str!("../../../../../lang/de.po")),
+        ("es", include_str!("../../../../../lang/es.po")),
+        ("fr", include_str!("../../../../../lang/fr.po")),
+        ("it", include_str!("../../../../../lang/it.po")),
+        ("ja", include_str!("../../../../../lang/ja.po")),
+        ("pl", include_str!("../../../../../lang/pl.po")),
+        ("pt_BR", include_str!("../../../../../lang/pt_BR.po")),
+        ("ru", include_str!("../../../../../lang/ru.po")),
+        ("tr", include_str!("../../../../../lang/tr.po")),
+        ("vi", include_str!("../../../../../lang/vi.po")),
+        ("zh_CN", include_str!("../../../../../lang/zh_CN.po")),
+    ];
+    let directional_targets = [
+        "Highway 11 south toward the U.S. border",
+        "Guide Meridian north toward Lynden",
+        "Highway 10 north",
+        "Highway 5 east",
+        "Route 15 east",
+        "Route 1A south",
+        "Route 1 west",
+        "Route 2 east",
+        "Highway 104 west",
+        "U.S. 95 north",
+        "Highway 3 west and Highway 95 south",
+        "Route 100 north",
+        "Trans-Canada Highway east",
+        "Trans-Canada Highway west",
+        "Interstate 95 north",
+    ];
+    let place_targets = ["Surrey", "Delta"];
+
+    for (code, po) in catalogs {
+        let tr = shipped(code, po);
+
+        for target in directional_targets {
+            let start = format!("Start on Gladys Avenue. 1.2 miles to the junction for {target}.");
+            let start_out = tr.translate(&start);
+            assert_ne!(start_out, start, "{code}: {start}");
+            for leak in [
+                "Start on",
+                "the junction for",
+                "toward",
+                "U.S. border",
+                " north",
+                " south",
+                " east",
+                " west",
+            ] {
+                assert!(
+                    !start_out.contains(leak),
+                    "{code} leaked {leak:?} in start line: {start_out}"
+                );
+            }
+
+            let merge = format!("Follow signs for {target}. 600 feet of acceleration lane.");
+            let merge_out = tr.translate(&merge);
+            assert_ne!(merge_out, merge, "{code}: {merge}");
+            for leak in [
+                "Follow signs for",
+                "acceleration lane",
+                "toward",
+                "U.S. border",
+                " north",
+                " south",
+                " east",
+                " west",
+            ] {
+                assert!(
+                    !merge_out.contains(leak),
+                    "{code} leaked {leak:?} in merge line: {merge_out}"
+                );
+            }
+
+            let at = format!("At the junction for {target}.");
+            let at_out = tr.translate(&at);
+            assert_ne!(at_out, at, "{code}: {at}");
+            assert!(
+                !at_out.contains("the junction for"),
+                "{code} leaked junction in at line: {at_out}"
+            );
+        }
+
+        for target in place_targets {
+            let start = format!("Start on Main Street. 1.2 miles to the junction for {target}.");
+            let start_out = tr.translate(&start);
+            assert!(
+                !start_out.contains("the junction for"),
+                "{code}: {start_out}"
+            );
+            let merge = format!("Follow signs for {target}. 600 feet of acceleration lane.");
+            let merge_out = tr.translate(&merge);
+            assert!(
+                !merge_out.contains("Follow signs for"),
+                "{code}: {merge_out}"
+            );
+            assert!(
+                !merge_out.contains("acceleration lane"),
+                "{code}: {merge_out}"
+            );
+        }
+
+        // Standard on-ramp departures and merges keep working across every language.
+        let ramp_start =
+            tr.translate("Start on Main Street. 0.5 miles to the Interstate 5 on-ramp.");
+        assert!(!ramp_start.contains("on-ramp"), "{code}: {ramp_start}");
+        let ramp_merge =
+            tr.translate("Up the ramp onto Interstate 5. 600 feet of acceleration lane.");
+        assert!(!ramp_merge.contains("Up the ramp"), "{code}: {ramp_merge}");
+        assert!(
+            !ramp_merge.contains("acceleration lane"),
+            "{code}: {ramp_merge}"
+        );
+    }
+}
+
+#[test]
+fn shipped_pt_br_translates_issue_1068_audit_patterns() {
+    let tr = Translator::new(
+        Catalog::from_po("pt_BR", include_str!("../../../../../lang/pt_BR.po"))
+            .expect("pt_BR catalog parses"),
+    );
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "C1",
+            "Locked job 5 of 5: 16 tons of bulk materials from Abilene, Texas to Lawton, Oklahoma.",
+            &["Locked job", "tons", "from "],
+        ),
+        (
+            "C2",
+            "Playtest: level 1, Acme company driver, 5,000 dollars, in Abilene, Texas, 0 deliveries, last saved Dec 15, 2026 at 10:25 PM",
+            &["level", "company driver", "dollars", "deliveries", "last saved", "Dec", "PM"],
+        ),
+        ("C3", "7:15 PM.", &["PM"]),
+        (
+            "C4",
+            "3 kilometers to the gate at Abilene Cross-Dock in Abilene, Texas.",
+            &["kilometers", "the gate at"],
+        ),
+        ("1a", "It is 7:15 PM.", &["It is", "PM"]),
+        ("1b", "7 AM Central Time tomorrow", &["AM", "Central Time", "tomorrow"]),
+        ("2a", "5:33 AM Eastern Time, March 21, spring.", &["AM", "Eastern Time", "March", "spring"]),
+        ("2b", "It clears Wednesday, March 21, next year.", &["Wednesday", "March", "next year"]),
+        ("3", "Exit 42 for OK-53 West toward Comanche now.", &["Exit ", "toward", "now."]),
+        (
+            "4",
+            "Planned stop, public rest area: Sweetwater Rest Area in 3 miles. Press X to signal for the exit.",
+            &["Planned stop", "public rest area", "miles", "Press X"],
+        ),
+        (
+            "5a",
+            "120 miles via I-70, 3 legs, terrain rolling hills, divided, two lanes your side",
+            &["miles", "legs", "terrain", "divided", "your side"],
+        ),
+        (
+            "5b",
+            "Divided, two lanes your side. Current grade 2.5 percent uphill, terrain hills.",
+            &["Divided", "Current grade", "percent", "uphill"],
+        ),
+        (
+            "6a",
+            "maintenance reserve 45 dollars, trailer program 30 dollars",
+            &["maintenance reserve", "trailer program", "dollars"],
+        ),
+        (
+            "6b",
+            "carrier-authorized unloading service 185 dollars",
+            &["unloading service", "dollars"],
+        ),
+        ("7", "Requires Dry van, or Flatbed trailer program.", &["Requires", "Dry van", "Flatbed", "trailer program"]),
+        (
+            "8a",
+            "Flying J specialty: showers, public laundry facilities, premium wifi, and game room",
+            &["specialty", "showers", "laundry", "game room"],
+        ),
+        (
+            "8b",
+            "Big Buck's is a roadside landmark known for snacks. No big rigs allowed, so you can stop here only without a trailer.",
+            &["roadside landmark", "No big rigs allowed", "without a trailer"],
+        ),
+        (
+            "9a",
+            "Tuned to KLON, Fixture Lone Station. news. strong signal.",
+            &["Tuned to", "news", "strong signal"],
+        ),
+        (
+            "9b",
+            "Selected KLON, Fixture Lone Station, news, strong signal.",
+            &["Selected", "news", "strong signal"],
+        ),
+        (
+            "10",
+            "Record: two citations and one safety incident in the last 30 days, two serious violations, one major offense.",
+            &["Record:", "citations", "safety incident", "serious violations", "major offense"],
+        ),
+        ("11a", "Route: Abilene, Texas to Lawton, Oklahoma", &["Route:", " to "]),
+        ("11b", "Route: Abilene to Lawton.", &["Route:", " to "]),
+        (
+            "12",
+            "Also posted today: 16 tons of bulk materials to Lawton, Oklahoma, 451 miles; 20 tons of steel to Dallas, Texas, 300 miles.",
+            &["Also posted today", "tons", "miles"],
+        ),
+        ("13a", "Loaded trip is 451 miles via I-35, then US-81.", &["Loaded trip", "miles", "then"]),
+        ("13b", "Ahead: rain, then snow.", &["Ahead:", "rain", "then", "snow"]),
+        (
+            "14",
+            "Safety record: 2 citations, 0 serious violations, 1 major offense, 0 carrier terminations, 0 repossessions",
+            &["Safety record", "citations", "serious violations", "major offense", "terminations", "repossessions"],
+        ),
+        ("15a", "Sharp left, half a mile.", &["Sharp left", "half a mile"]),
+        ("15b", "Hairpin right, just ahead.", &["Hairpin right", "just ahead"]),
+        ("16", "Grade 5.0 percent uphill for another 2 miles.", &["Grade", "percent", "uphill", "for another", "miles"]),
+        (
+            "17a",
+            "Driving since 7:15 AM at I-35 from Abilene, Texas to Lawton, Oklahoma.",
+            &["Driving since", "AM", " from "],
+        ),
+        (
+            "17b",
+            "On duty, not driving, 7:15 AM to 10:25 PM, 3 hours, Abilene, Texas.",
+            &["On duty", "not driving", "AM", "PM", "hours"],
+        ),
+        ("18a", "Clear", &["Clear"]),
+        ("18b", "7:15 PM", &["PM"]),
+        (
+            "19a",
+            "A trooper pulled Dan over. The trooper lets Dan off with a warning.",
+            &["A trooper", "lets Dan off", "warning"],
+        ),
+        ("20a", "Then turn right now onto Main Street.", &["Then", "turn right", "onto"]),
+        (
+            "20b",
+            "Coming up: sharp left in half a mile, advise 35 miles per hour.",
+            &["Coming up", "sharp left", "half a mile", "advise", "miles per hour"],
+        ),
+        ("21a", "Driving speech: urgent only", &["Driving speech", "urgent only"]),
+        ("21b", "Following gap: close, 2 and a half seconds.", &["Following gap", "close", "half seconds"]),
+        ("22a", "On I-35 North.", &["On ", "North"]),
+        ("22b", "Northbound.", &["Northbound"]),
+        (
+            "23a",
+            "Career experience bonus for demanding freight and a 5-delivery on-time streak.",
+            &["Career experience bonus", "demanding freight", "on-time streak"],
+        ),
+        ("24a", "5 minutes old", &["minutes old"]),
+        ("24b", "less than a minute old", &["less than a minute old"]),
+    ];
+    for (id, line, forbidden) in cases {
+        let out = tr.translate(line);
+        assert_ne!(out, *line, "[{id}] stayed untranslated: {out}");
+        for leak in *forbidden {
+            assert!(!out.contains(leak), "[{id}] leaked \"{leak}\": {out}");
+        }
+    }
+    // Check 24h clock and localized date formatting directly.
+    assert_eq!(tr.translate("7:15 PM."), "19:15.");
+    assert_eq!(tr.translate("12 AM"), "00:00");
+    assert_eq!(tr.translate("12:30 PM"), "12:30");
+    assert!(tr
+        .translate("5:33 AM Eastern Time, March 21, spring.")
+        .contains("21 de março"));
+    assert!(tr
+        .translate("5:33 AM Eastern Time, June 15, summer.")
+        .contains("15 de junho"));
+    assert!(tr
+        .translate("last saved Dec 15, 2026 at 10:25 PM")
+        .contains("15 de dezembro de 2026 às 22:25"));
+    // Regression checks from live desktop playtest in pt_BR.
+    assert_eq!(
+        tr.translate("In the right lane, centered. Open on your left."),
+        "Na faixa da direita, centralizado. Livre à sua esquerda."
+    );
+    assert_eq!(tr.translate("Freezing rain"), "Chuva congelante");
+    let clock_pickup = tr.translate(
+        "5:01 AM Central, March 21, spring. Pickup Chicago Parcel Hub in Chicago, Illinois, 2 miles.",
+    );
+    assert!(
+        !clock_pickup.contains("Pickup"),
+        "leaked Pickup: {clock_pickup}"
+    );
+    assert!(
+        clock_pickup.contains("Coleta em Chicago Parcel Hub"),
+        "{clock_pickup}"
+    );
+    assert_eq!(
+        tr.translate("Start on a service road, then 2 miles on it."),
+        "Comece em uma via de serviço. Depois, siga 2 milhas."
+    );
+    assert_eq!(
+        tr.translate("Start on a service road"),
+        "Comece por uma via de serviço"
+    );
 }

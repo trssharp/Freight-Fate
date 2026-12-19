@@ -366,7 +366,7 @@ When you arrive, the row reads "Destination request: arrived in Phoenix", and th
 
 ### Taking time off
 
-Take time off here appears when you are home, after you reach your destination request, and after a personal road trip. Take one, two or three days off. You wake fully rested. Under Realistic hours of service, two or more days also reset your weekly hours. The same menu clears the destination request, and on your own authority it can move your home base to this city.
+Take time off here appears when you are home, after you reach the city you requested, and after a personal road trip. Take one, two or three days off. You wake fully rested. Under Realistic hours of service, two or more days also reset your weekly hours. The same menu lets you clear a completed destination request or, on your own authority, move your home base here.
 
 ### Personal road trips
 
@@ -601,7 +601,7 @@ A control marked Driving commands has no controller button. Hold the right bumpe
 | Alt+J | Driving commands | In an automatic, choose whether J arms the automatic retarder or leaves the stage entirely to you. |
 | Alt+T | Driving commands | Switch between automatic and manual transmission on the road. This changes your whole control scheme. |
 | 1 / 2 / 3 | Right bumper plus right stick click steps to the next stage | Select the engine brake stage, two, four, or six cylinders of retard, while it is on. With the engine brake off these keys do nothing. |
-| H | Left stick click, hold | Hold to sound the horn; release to stop it. |
+| H | Left stick click, hold | Hold to sound the air horn. A long blast uses a little air. At 70 psi the horn cuts out to save air for the brakes. Once pressure builds, press again. |
 | Z | Not on the controller | Lower or raise the driver window. With it down you hear the wind rush in, the road louder, and the birds, insects or river outside clearly on your side; with it up they are muffled. It closes again at the start of every drive. |
 | Alt+Z | Not on the controller | Step the fan: off, low, medium, high. The fan runs while the engine does. |
 | Shift+Z | Not on the controller | Switch the fan between heat and air conditioning. A drive starts on whichever the weather calls for. |
@@ -645,14 +645,14 @@ A control marked Driving commands has no controller button. Hold the right bumpe
 | Key | Controller | Action |
 | --- | --- | --- |
 | Left Shift or Right Shift, hold | Left bumper, hold | Clutch. |
-| W | A | Shift up a gear. W from neutral or reverse selects first gear. |
-| Q | X | Shift down a gear. |
+| W | A | Shift up a gear. W from neutral selects first gear when stopped or the next fitting gear while rolling; W from reverse selects first gear. |
+| Q | X | Shift down a gear. Q from neutral while rolling selects the previous fitting gear. |
 | N | X from first gear | Neutral. |
 | Backspace | X from neutral | Reverse. |
 
 On a controller, A and X step through the gears one at a time, so X from first selects neutral, X again selects reverse, and A steps back up the same way.
 
-For a manual shift, hold either Shift key, or the left bumper, as the clutch before changing gear. Without the clutch, you'll hear the gears grind. Shifting up from neutral or reverse selects first gear. Alt with keypad 1 to 5 gives the same location readouts as Alt+1 to Alt+5.
+For a manual shift, hold either Shift key, or the left bumper, as the clutch before changing gear. Without the clutch, you'll hear the gears grind. Shifting up from neutral selects first gear when stopped and the next fitting gear while rolling; shifting up from reverse selects first gear. Alt with keypad 1 to 5 gives the same location readouts as Alt+1 to Alt+5.
 
 ### Controller controls
 
@@ -770,7 +770,7 @@ On an undivided road, crossing the centerline puts you into opposing traffic. At
 
 Rain, snow, frost and fog can cloud the windshield. Clouded glass shortens how far you can see, as fog on the road does, and the lane sounds that tell you where you sit become less precise.
 
-Rain and snow wet the outside of the glass. Press Alt+W to step the wipers: off, intermittent, low, high. Match the speed to the weather. Intermittent wipes less often at low speed. Wipers running on dry glass squeak.
+Rain and snow wet the outside of the glass. Press Alt+W to cycle through intermittent, low, high and off. Intermittent leaves a longer pause between sweeps when you slow down. If you change speeds mid-sweep, the blades finish their return first. A squeak means the blades are dragging on dry glass.
 
 Below freezing, frost forms on the glass while the heat is off. It forms faster and thicker below 0 degrees Fahrenheit. A truck parked in the cold with the engine off starts the drive frosted. In rain, snow or fog below 50 degrees Fahrenheit, the inside of the glass fogs while the fan is off. Frost and fog take a couple of minutes to build.
 
@@ -1318,6 +1318,10 @@ If one sound is covering another, adjust that sound's volume rather than lowerin
 | Radio stations | Add or remove Freight Fate's radio station downloads. See [Radio stations](#radio-stations). |
 | Lower game sounds during speech | Off by default. On, the engine, weather, outside sounds, and radio drop to half volume while the road voice speaks, then come back. |
 | Menu and UI sounds volume | Menu movement, selection, warning, and cash sounds. |
+
+Nearby traffic moves around the cab as vehicles approach, pass and fall behind. Headphones make front and rear positions easier to distinguish. Lane guidance, speech and the radio keep their usual positions.
+
+Passing vehicles and wipers use measurements by Bill Gardner and Keith Martin, [HRTF Measurements of a KEMAR Dummy-Head Microphone](https://sound.media.mit.edu/resources/KEMAR.html), MIT Media Lab, 1994.
 
 ### Speech settings
 

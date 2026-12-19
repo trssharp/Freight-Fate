@@ -38,6 +38,7 @@ use hearken::audio::{
 
 use super::backend::{loop_category, one_shot_category, Buses, Category, VolumeUpdate};
 use super::hearken_clips::{clip_sample_rate, FfClips};
+use super::hearken_powertrain::{Powertrain, RELEASE_BUS, SPOOL_BUS};
 use super::hearken_radio::{RadioConnect, RadioPlaying};
 use super::{KeyProbe, RadioVoicing, CH_RADIO_FX, CH_REVERSE, CH_ROAD, ENGINE_RPM_IDLE};
 
@@ -88,11 +89,12 @@ pub(super) const RADIO_VOICING_SWITCH_MS: u32 = 300;
 /// position to the next: a little over a frame, so the 2 s travel glides.
 pub(super) const RADIO_WINDOW_FOLLOW_MS: u32 = 50;
 
-/// The bus a one-shot rides: the radio's own sounds on [`RADIO_BUS`],
-/// everything else on its category's.
+/// Radio and turbo releases carry their own filters on dedicated buses.
 pub(super) fn one_shot_bus(key: &str, category: Category) -> Bus {
     if key.starts_with("radio/") {
         RADIO_BUS
+    } else if key == ff_core::sim::turbo::TURBO_BLOWOFF_KEY {
+        RELEASE_BUS
     } else {
         bus_of(category)
     }
@@ -218,7 +220,7 @@ pub struct HearkenBackend {
     pub(super) loops: HashMap<u32, LoopEntry>,
     pub(super) sustains: HashSet<u32>,
     /// slot -> (key, sound) still ringing out its release tail after a
-    /// release, so a repeat press cannot stack a second sound on the tail.
+    /// release. A fresh press fades it out before the next attack.
     pub(super) releasing: HashMap<u32, (String, Sound)>,
     pub(super) exclusive_cues: HashMap<String, Sound>,
     pub(super) music_track: Option<String>,
@@ -267,6 +269,7 @@ pub struct HearkenBackend {
     /// The cab-speaker voicing the radio plays through while driving,
     /// shared by every radio sound that carries it.
     pub(super) radio_cab: CabSpeakers,
+    pub(super) powertrain: Powertrain,
     /// The voicing last asked for; `None` off the road.
     pub(super) radio_voicing: Option<RadioVoicing>,
 }
@@ -326,6 +329,7 @@ impl HearkenBackend {
         // channel only while driving (`set_radio_voicing`), so menu music
         // never does.
         let radio_cab = CabSpeakers::new(radio_cab_params());
+        let powertrain = Powertrain::new(&mut audio);
         audio.set_bus_insert(RADIO_BUS, Some(Insert::CabSpeakers(radio_cab.clone())));
         log::info!("Hearken audio over {}", audio.backend_name());
         Self {
@@ -367,6 +371,7 @@ impl HearkenBackend {
             key_filter: None,
             requested_keys: None,
             radio_cab,
+            powertrain,
             radio_voicing: None,
         }
     }
@@ -406,8 +411,11 @@ impl HearkenBackend {
             } else {
                 RADIO_WINDOW_FOLLOW_MS
             };
-            self.radio_cab
-                .set_window(now.window.clamp(0.0, 1.0) as f32, ramp);
+            // The drive sends the glass position even with the radio off.
+            // Only the radio follows the player's speaker preference.
+            let glass = now.window.clamp(0.0, 1.0) as f32;
+            self.radio_cab.set_window(glass, ramp);
+            self.powertrain.set_window(glass, ramp);
         }
     }
 
@@ -540,6 +548,10 @@ impl HearkenBackend {
         }
         let bus = if channel == CH_RADIO_FX {
             RADIO_BUS
+        } else if channel == super::CH_TURBO {
+            SPOOL_BUS
+        } else if let Some(bus) = self.new_traffic_bus(channel) {
+            bus
         } else {
             bus_of(loop_category(channel))
         };
@@ -595,22 +607,10 @@ impl HearkenBackend {
         }
     }
 
-    /// True while `channel` is still ringing out a release tail of `key`.
-    fn release_tail_playing(&mut self, channel: u32, key: &str) -> bool {
-        let Some((tail_key, sound)) = self.releasing.get(&channel) else {
-            return false;
-        };
-        if !self.audio.is_playing(*sound) {
-            self.releasing.remove(&channel);
-            return false;
-        }
-        tail_key == key
-    }
-
     /// Play `key` and loop only the interior region `spec` describes; the
     /// attack plays once, the region repeats until
     /// [`Self::release_sustain_loop`]. A repeat call while the same key is
-    /// already sounding on `channel` -- held or ringing out -- is ignored.
+    /// already held on `channel` is ignored. A new press can interrupt a tail.
     pub(super) fn start_sustain_loop(
         &mut self,
         channel: u32,
@@ -621,9 +621,6 @@ impl HearkenBackend {
         let current_key = self.loops.get(&channel).map(|entry| entry.key.clone());
         if current_key.as_deref() == Some(key) && self.sustains.contains(&channel) {
             self.set_loop_volume(channel, volume);
-            return;
-        }
-        if self.release_tail_playing(channel, key) {
             return;
         }
         if current_key.is_some() {
@@ -646,7 +643,10 @@ impl HearkenBackend {
             log::warn!("Could not play {key}");
             return;
         }
-        self.releasing.remove(&channel);
+        if let Some((_, tail)) = self.releasing.remove(&channel) {
+            // Keep a double tap responsive without layering two full horns.
+            self.audio.stop(tail, 12);
+        }
         self.loops.insert(
             channel,
             LoopEntry {
