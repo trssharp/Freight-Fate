@@ -34,7 +34,7 @@ impl Inner {
             })
             .collect();
         for (name, entry) in self.sync_state.slots() {
-            if slot_conflict(&entry).is_none() || on_disk.contains(&name) {
+            if slot_conflict(&entry).is_none() || on_disk.contains(local_name_for_slot(&name)) {
                 continue;
             }
             log::info!(

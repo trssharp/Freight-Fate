@@ -116,15 +116,15 @@ impl SettingsCategoryState {
             dyn_label(|s| {
                 format!(
                     "Units: {}",
-                    if s.imperial_units {
-                        "imperial, miles"
-                    } else {
-                        "metric, kilometers"
+                    match s.units_mode() {
+                        UnitsMode::Automatic => "automatic",
+                        UnitsMode::Imperial => "imperial, miles",
+                        UnitsMode::Metric => "metric, kilometers",
                     }
                 )
             }),
-            adjust(|s, ctx, d| s.toggle_units(ctx, d)),
-            "Distance and speed in miles or kilometers.",
+            adjust(|s, ctx, d| s.cycle_units(ctx, d)),
+            "Automatic uses miles in the United States and kilometers in Canada.",
         ));
         let (transmission, action) = stepped(
             dyn_label(|s| {

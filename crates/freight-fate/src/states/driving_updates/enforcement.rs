@@ -47,7 +47,17 @@ impl DrivingState {
     /// nothing said, lap after lap (2026-08-26).
     pub fn update_speeding(&mut self, ctx: &mut GameContext, dt: f64, accelerator_held: bool) {
         if self.ramp_mi.is_some() {
-            return; // the ramp is off the highway and unpatrolled
+            // The ramp is off the highway and unpatrolled. The ramp to the
+            // destination still has the limit S gives, the approach's 45 to
+            // its end, and the dash goes by it once the deceleration lane is
+            // behind: on every ramp the dash used to say nothing at any
+            // speed (R1 follow-up, 2026-11-22).
+            if let Some(limit) = self.after_exit_limit_mph {
+                if !self.in_deceleration_lane() && self.pull_over.is_none() {
+                    self.update_overspeed_warning(ctx, dt, limit);
+                }
+            }
+            return;
         }
         if self.pull_over.is_some() {
             return; // already stopped; the dash has nothing to add
@@ -406,7 +416,7 @@ impl DrivingState {
                 // capture the loop variable, which ruff B023 names.)
                 let announced = ctx.settings.short_distance_text(ahead);
                 let scale_mi = stop.at_mi;
-                let imperial = ctx.settings.imperial_units;
+                let imperial = ctx.settings.imperial();
                 self.refresh_live_facts();
                 ctx.say_event_with(
                     // short_distance_text, not distance_text: the plain form
@@ -639,7 +649,8 @@ impl DrivingState {
         }
     }
 
-    /// Whether this load is over the federal 80,000 lb GVW cap.
+    /// Whether this load is over its legal gross: 80,000 lb for a single or
+    /// parcel pups, the route's turnpike cap for turnpike doubles.
     ///
     /// Tractor, trailer, cargo, and remaining diesel all count. An overweight
     /// truck is always red-lighted at a transponder scale.
@@ -762,24 +773,28 @@ impl DrivingState {
         {
             return;
         }
-        let Some(reason) = self
-            .trip
-            .active_post_at(self.trip.position_mi)
-            .map(|post| post.reason().to_string())
-        else {
+        if self.trip.active_post_at(self.trip.position_mi).is_none() {
             return;
-        };
+        }
         let key = format!("unsafe_damage:{:.1}", self.trip.position_mi);
         if key == self.unsafe_damage_stop_key || self.enforcement_events.contains(&key) {
             return;
         }
         self.unsafe_damage_stop_key = key.clone();
         self.enforcement_events.insert(key);
-        let summary = format!(
-            "A trooper in this {reason} saw visible truck damage at {:.0} percent and ordered a \
-             roadside safety inspection.",
-            self.trip.truck.damage_pct
-        );
+        let summary = if self.trip.police_words().is_canadian() {
+            format!(
+                "A police officer saw visible truck damage at {:.0} percent and \
+                 ordered a roadside safety inspection.",
+                self.trip.truck.damage_pct
+            )
+        } else {
+            format!(
+                "A trooper saw visible truck damage at {:.0} percent and ordered a \
+                 roadside safety inspection.",
+                self.trip.truck.damage_pct
+            )
+        };
         let touch = (self.driving_hints(ctx) && ctx.touch_hints())
             .then(|| {
                 ctx.touch_action_line(

@@ -79,7 +79,8 @@ impl DrivingState {
             if repeat
                 && matches!(
                     action,
-                    Action::CruiseUp
+                    Action::Horn
+                        | Action::CruiseUp
                         | Action::CruiseDown
                         | Action::RadioFavorite
                         | Action::RadioRemoveFavorite
@@ -188,6 +189,8 @@ impl DrivingState {
         match action {
             Action::Engine if ctx.touch_hints() => self.touch_toggle_engine(ctx),
             Action::Engine => self.toggle_engine(ctx),
+            Action::Reefer => self.toggle_reefer(ctx),
+            Action::Apu => self.toggle_apu(ctx),
             Action::Neutral => {
                 if automatic {
                     return;
@@ -195,7 +198,7 @@ impl DrivingState {
                 let result = self.trip.truck.transmission.request_gear(0);
                 if result.ok {
                     ctx.audio
-                        .play_bank("vehicle/shift_auto", "vehicle/gear_shift");
+                        .play_bank("vehicle/shift_manual", "vehicle/gear_shift");
                     ctx.say("Neutral.");
                 }
             }
@@ -215,20 +218,30 @@ impl DrivingState {
                 }
                 let tr = &self.trip.truck.transmission;
                 if tr.in_neutral() && ctx.touch_hints() {
-                    // Touch only: the gear that fits the road speed, so a
-                    // truck that took neutral rolling pulls on again.
+                    // Touch: the lowest gear the road speed does not over-rev.
                     let gear = self.trip.truck.lowest_gear_for_road_speed();
                     self.manual_shift(ctx, gear);
-                } else if tr.in_reverse() || tr.in_neutral() {
+                } else if tr.in_neutral() {
+                    let gear = self.trip.truck.gear_from_neutral(1);
+                    self.manual_shift(ctx, gear);
+                } else if tr.in_reverse() {
                     self.manual_shift(ctx, 1);
-                } else if tr.gear < 10 {
+                } else if tr.gear < tr.num_gears() {
                     let next = tr.gear + 1;
                     self.manual_shift(ctx, next);
                 }
             }
             Action::ShiftDown => {
+                if automatic {
+                    return;
+                }
                 let tr = &self.trip.truck.transmission;
-                if !automatic && !tr.in_neutral() && tr.gear > 1 {
+                if tr.in_neutral() {
+                    if self.trip.truck.speed_mph() > 1.0 {
+                        let gear = self.trip.truck.gear_from_neutral(-1);
+                        self.manual_shift(ctx, gear);
+                    }
+                } else if tr.gear > 1 {
                     let next = tr.gear - 1;
                     self.manual_shift(ctx, next);
                 }
@@ -248,11 +261,8 @@ impl DrivingState {
             Action::DriverWindow => self.toggle_driver_window(ctx),
             Action::Fan => self.step_cab_fan(ctx),
             Action::Climate => self.toggle_cab_climate(ctx),
-            Action::Horn => {
-                ctx.audio.horn_start();
-                self.trip.truck.horn_on = true;
-                self.horn_scare_animals(ctx);
-            }
+            Action::Wipers => self.step_wipers(ctx),
+            Action::Horn => self.sound_horn(ctx),
             Action::TransmissionMode => {
                 // The AMT's manual-mode button: flips the transmission
                 // setting; the existing manual shift controls take over.
@@ -317,6 +327,12 @@ impl DrivingState {
             Action::CopyLastSpoken => crate::states::base::copy_last_spoken(ctx),
             Action::Grade => self.speak_grade(ctx),
             Action::LaneLocator => self.toggle_lane_locator(ctx),
+            Action::MirrorLeft => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Left)
+            }
+            Action::MirrorRight => {
+                self.glance_mirror(ctx, ff_core::sim::mirror_glance::MirrorSide::Right)
+            }
             Action::Upcoming => self.speak_upcoming(ctx, 15.0),
             Action::Radio => self.toggle_radio(ctx),
             Action::RadioFavorite => self.set_radio_favorite(ctx, true),
@@ -346,6 +362,21 @@ impl DrivingState {
         }
         if self.ramp_mi.is_some() {
             ctx.say("On the exit ramp. No lanes to change.");
+            return;
+        }
+        if let Some((waiting_target, _)) = self.assisted_lane_change.waiting_target() {
+            let waiting_dir = (waiting_target - self.lane.lane).signum();
+            if waiting_dir != 0 && direction != waiting_dir {
+                self.assisted_lane_change = self
+                    .assisted_lane_change
+                    .next(ff_core::sim::lane_change_assist::LaneChangeAssistEvent::Cancel);
+                if !self.exit_blinker_on() {
+                    ctx.audio.release_cue("vehicle/turn_signal");
+                }
+                ctx.say("Lane change canceled.");
+                return;
+            }
+            ctx.say("Already waiting for a gap.");
             return;
         }
         if self.lane_change_target.is_some() {
@@ -389,16 +420,59 @@ impl DrivingState {
             return;
         }
         // Lane keeping on full makes the move, so it checks the lane first,
-        // the same reading the L key gives. A tap back right while lane
-        // keeping was still passing a trooper put the truck into its side
-        // (issue #356); the move waits for the lane to open instead.
+        // the same reading the L key gives. When an adjacent lane is occupied:
+        // - Balanced/All play a directional non-verbal blind-spot chirp.
+        // - All signals, waits for a safe gap (letting PR #789 courtesy traffic
+        //   yield), and glides smoothly once the lane opens.
         if let Some(blocked) = self.lane_blocked_text(target) {
+            let side = ff_core::sim::lane_change_assist::BlindSpotSide::from_direction(direction);
+            let mode = if self.lane_keep_availability.is_dropped_out() {
+                "off"
+            } else {
+                ctx.settings.lane_keeping.as_str()
+            };
+            if let Some(side) = side {
+                if mode == "partial" || mode == "full" {
+                    ctx.audio
+                        .play_with(assist_cues::BLIND_SPOT_CHIRP_KEY, 0.85, side.pan());
+                }
+                if mode == "full" {
+                    self.assisted_lane_change = self.assisted_lane_change.next(
+                        ff_core::sim::lane_change_assist::LaneChangeAssistEvent::TapWaitForGap {
+                            target_lane: target,
+                            side,
+                        },
+                    );
+                    self.lane_signal_timer = 0.0;
+                    let pan = if direction > 0 { -0.6 } else { 0.6 };
+                    if !self.exit_blinker_on() {
+                        ctx.audio.play_if_idle("vehicle/turn_signal", 0.8, pan);
+                    }
+                    let side_word = if direction > 0 { "left" } else { "right" };
+                    let prefix = blocked.trim_end_matches('.');
+                    ctx.say(&format!(
+                        "{prefix}. Signaling {side_word}, waiting for a gap."
+                    ));
+                    return;
+                }
+            }
             ctx.audio.play("ui/error");
             ctx.say(&blocked);
             return;
         }
+        if let Some(side) =
+            ff_core::sim::lane_change_assist::BlindSpotSide::from_direction(direction)
+        {
+            self.assisted_lane_change = self.assisted_lane_change.next(
+                ff_core::sim::lane_change_assist::LaneChangeAssistEvent::TapGlideNow {
+                    target_lane: target,
+                    side,
+                },
+            );
+        }
         self.lane_change_target = Some(target);
         self.pass_returning = false; // the driver's own move now
+        self.exit_drop_in = false;
         self.keeping_lane_change = false;
         self.lane_change_timer = LANE_TAP_CHANGE_S;
         self.lane_signal_timer = 0.0;
@@ -444,5 +518,6 @@ pub fn co_driver_leaves_to_player(action: Action) -> bool {
             | Action::Neutral
             | Action::Reverse
             | Action::TransmissionMode
+            | Action::Wipers
     )
 }

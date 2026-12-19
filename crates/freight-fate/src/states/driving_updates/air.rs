@@ -159,7 +159,13 @@ impl DrivingState {
             // a stop on arrival), a dip back across the threshold must not
             // re-announce it.
             self.air_ready_said = true;
-            ctx.audio.play_with("vehicle/air_dryer_purge", 0.65, 0.0);
+            let cab_purge = "vehicle/air_dryer_purge_cab";
+            let purge = if ctx.audio.has_asset(cab_purge) {
+                cab_purge
+            } else {
+                "vehicle/air_dryer_purge"
+            };
+            ctx.audio.play_with(purge, 0.65, 0.0);
             let touch = (self.driving_hints(ctx) && ctx.touch_hints())
                 .then(|| {
                     ctx.touch_action_line(
@@ -197,6 +203,14 @@ impl DrivingState {
             // pickup completion, see city_pickup.py); the catalog entry and
             // id stay so the cloud validator's allow-list never sees a
             // removed id.
+        } else if self.trip.truck.air_ready() && !self.trip.truck.parking_brake {
+            // Ready with the brake off: the truck is already being driven, so
+            // there is no release left to announce. A trip that began with
+            // the brake off and the air still building never latched this,
+            // and the first stop with the brake set, the delivery gate, said
+            // "Air ready." hours after the air was built (facility streets
+            // playtest, 2026-12-09).
+            self.air_ready_said = true;
         } else if self.trip.truck.air_low_warning() {
             // Re-arm the ready cue only after a genuine depletion (low-air), not
             // the routine 100-125 psi compressor cycling: the parking-release
@@ -255,6 +269,23 @@ impl DrivingState {
             self.direction_hold_s += dt;
             if self.direction_hold_s >= DIRECTION_CHANGE_HOLD_S {
                 self.direction_armed = String::new();
+                if want == "reverse" {
+                    if let Some(refusal) = self.trip.truck.doubles_reverse_refusal() {
+                        // A set of doubles cannot be backed: the gear stays
+                        // where it is and the driver hears why, with no
+                        // shift sound for a shift that did not happen.
+                        self.direction_hold_s = 0.0;
+                        ctx.audio.play("ui/error");
+                        self.set_status(refusal);
+                        ctx.say_event_with(
+                            refusal,
+                            SayEvent::queued()
+                                .priority(EventPriority::Important)
+                                .category(SpeechCategory::Safety),
+                        );
+                        return false;
+                    }
+                }
                 self.direction_hold_s = 0.0;
                 self.trip.truck.transmission.shift_timer = 0.0;
                 ctx.audio
@@ -298,6 +329,15 @@ impl DrivingState {
 
     pub fn update_overrev(&mut self, ctx: &mut GameContext, dt: f64) {
         if !self.trip.truck.over_revving() {
+            // A shift's torque break is not a way off the limiter: the
+            // driveline is open for a quarter second and the next gear
+            // couples the engine straight back. Ending the event there made
+            // each upshift out of an over-revved gear a fresh one, and the
+            // line was said once a gear, six times in fifteen seconds
+            // (harness bench, 2026-12-09).
+            if self.trip.truck.engine_on && self.trip.truck.transmission.shift_timer > 0.0 {
+                return;
+            }
             self.overrev_s = 0.0;
             self.overrev_warn_due = OVERREV_GRACE_S;
             // Off the limiter. The next time the engine goes there is a fresh
@@ -344,10 +384,26 @@ impl DrivingState {
         );
     }
 
-    /// The pressure protection valve, audibly: below its threshold the
-    /// horn dies mid-blast and the brakes keep their air (FMVSS 121 -- see
-    /// `TruckState::horn_available`). Say why once; the driver hearing
-    /// the horn cut out otherwise reads as a broken speaker.
+    /// Check the valve before playing the attack or startling wildlife.
+    pub(crate) fn sound_horn(&mut self, ctx: &mut GameContext) {
+        if self.trip.truck.horn_on {
+            return;
+        }
+        if !self.trip.truck.horn_available() {
+            ctx.say_event_with(
+                "Not enough air for the horn.",
+                SayEvent::queued()
+                    .priority(EventPriority::Important)
+                    .category(SpeechCategory::Status),
+            );
+            return;
+        }
+        ctx.audio.horn_start();
+        self.trip.truck.horn_on = true;
+        self.horn_scare_animals(ctx);
+    }
+
+    /// Explain a mid-blast cutoff once. Only a new press can restart it.
     pub fn update_horn_protection(&mut self, ctx: &mut GameContext) {
         if self.trip.truck.horn_on && !self.trip.truck.horn_available() {
             ctx.audio.horn_stop();

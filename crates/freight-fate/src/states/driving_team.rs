@@ -24,6 +24,7 @@
 //! Nothing here is saved while the co-driver is at the wheel: a drive that
 //! is saved, quit or resumed always resumes with the player driving.
 
+pub mod customs;
 pub mod handover;
 pub mod notes;
 pub mod overlay;
@@ -34,6 +35,7 @@ pub mod settle;
 pub mod shift;
 pub mod shoulder;
 pub mod sleep_ahead;
+mod sleep_gate;
 pub mod stop_work;
 
 use serde_json::{json, Map, Value};
@@ -77,6 +79,15 @@ pub struct ShiftLog {
     pub fuel_spent: f64,
     pub scales: Vec<String>,
     pub notes: Vec<String>,
+    /// The player's cycle restarted while the co-driver held the wheel:
+    /// hours were on it at the handover and the berth time cleared them.
+    pub cycle_restarted: bool,
+}
+
+/// The sentence a handback adds after the rest sentence when the berth
+/// time restarted the player's cycle.
+pub fn cycle_restarted_sentence(log: &ShiftLog) -> Option<&'static str> {
+    log.cycle_restarted.then_some("Your weekly hours reset.")
 }
 
 /// The co-driver while they hold the wheel.
@@ -95,6 +106,9 @@ pub struct Wheel {
     /// handover, and any animal strike they drove on from. More than this
     /// is damage they hand back for.
     pub damage_seen: f64,
+    /// On-duty minutes on the player's cycle at the handover, to tell at
+    /// the handback whether the berth time restarted it.
+    pub cycle_used_before: f64,
 }
 
 /// The co-driver for this load.
@@ -112,6 +126,9 @@ pub struct TeamDrive {
     /// Where the co-driver's shift stands. Moved only through
     /// [`DrivingState::team_shift_event`].
     pub shift: TeamShift,
+    /// Why the co-driver last handed the wheel back (the summon's reason
+    /// key), for the agent server's `status`. Not saved.
+    pub last_handback: Option<String>,
 }
 
 impl TeamDrive {
@@ -124,6 +141,7 @@ impl TeamDrive {
             wheel: None,
             last_summary: Vec::new(),
             shift: TeamShift::Bunk,
+            last_handback: None,
         }
     }
 
@@ -343,9 +361,14 @@ impl DrivingState {
         if team.wheel.is_some() {
             return;
         }
+        self.rejoin_parked_rest(ctx);
+        let Some(team) = self.team.as_mut() else {
+            return;
+        };
         ctx.release_toggle_pedal();
         std::mem::swap(hos_mut_of(ctx), &mut team.off_wheel_hos);
         let player_rest_owed = !co_driver::fully_rested(&team.off_wheel_hos);
+        let cycle_used_before = team.off_wheel_hos.cycle_used_min();
         let seed = self.trip_seed + self.trip.game_minutes as i64;
         team.wheel = Some(Wheel {
             mode,
@@ -356,6 +379,7 @@ impl DrivingState {
             summon: None,
             player_rest_owed,
             damage_seen: self.trip.truck.damage_pct,
+            cycle_used_before,
         });
         let co_driver_name = team.co_driver.name;
         self.team_shift_event(TeamShiftEvent::HandedOver);
@@ -370,8 +394,11 @@ impl DrivingState {
             // none is handed back at the wake-up summary.
             ctx.stop_event_speech();
             ctx.co_driver_fast_forward = true;
+            self.stop_radio_fringe(ctx);
+            ctx.audio.set_radio_voicing(None);
+            ctx.apply_volumes();
             ctx.audio
-                .set_volumes(&crate::audio::VolumeUpdate::default().master(0.0));
+                .play_music_loop(ff_core::music::SLEEPER_BERTH_TRACK_KEY, 600);
         }
         // Nothing the player was holding carries over to the co-driver.
         self.brake_latch = Default::default();
@@ -385,15 +412,26 @@ impl DrivingState {
     /// Give the wheel back to the player. Returns the shift's log.
     pub fn take_wheel_back(&mut self, ctx: &mut GameContext) -> Option<ShiftLog> {
         let team = self.team.as_mut()?;
-        let wheel = team.wheel.take()?;
+        let mut wheel = team.wheel.take()?;
         std::mem::swap(hos_mut_of(ctx), &mut team.off_wheel_hos);
+        // Berth time is off duty, so a long enough shift restarts the
+        // player's cycle (34 hours, 36 under Canadian rules; owner ruling
+        // 2026-11-28). Said once, at the handback, and only under the full
+        // rules: Relaxed has no weekly hours.
+        wheel.log.cycle_restarted = hos::cycle_limit(&ctx.settings.hos_mode).is_some()
+            && hos_of(ctx).cycle_restarted_since(wheel.cycle_used_before);
         self.team_shift_event(TeamShiftEvent::TakenBack);
         ctx.settings.take_assists_back();
         self.trip.truck.transmission.automatic = ctx.settings.automatic_transmission;
         ctx.co_driver_away = false;
         ctx.sync_cue_mute();
         if std::mem::take(&mut ctx.co_driver_fast_forward) {
+            ctx.audio.stop_music_with(400);
             ctx.apply_volumes();
+            self.apply_radio_voicing(ctx);
+            if self.radio.enabled && self.trip.truck.engine_on {
+                self.play_radio_current(ctx);
+            }
         }
         log::info!(
             target: TRANSCRIPT_TARGET,
@@ -576,7 +614,14 @@ impl DrivingState {
             let distance_text = ctx.settings.distance_text(log.miles, false);
             lines.push(wake_summary(co_driver_name, &log, &distance_text));
         }
-        lines.push(summon_line(co_driver_name, reason));
+        if reason == "roadside" && self.trip.police_words().is_canadian() {
+            // The stop is where the truck is: the country it happened in.
+            lines.push(format!(
+                "{co_driver_name} needs you. Police have the truck stopped."
+            ));
+        } else {
+            lines.push(summon_line(co_driver_name, reason));
+        }
         lines.extend(shoulder);
         let slept_min = (mode == Some(TeamMode::SleepThrough)).then_some(log.game_minutes);
         // Straight after "yours reach the receiver", a line about the rest
@@ -589,12 +634,48 @@ impl DrivingState {
         if let Some(short) = short {
             lines.push(short);
         }
+        lines.extend(cycle_restarted_sentence(&log).map(str::to_string));
         if let Some(team) = self.team.as_mut() {
             team.last_summary = lines.clone();
+            team.last_handback = Some(reason.to_string());
         }
         ctx.audio.play("ui/notify");
         let text = lines.join(" ");
         ctx.player_asked(|ctx| ctx.say_with(text, crate::app::Say::new()));
+    }
+
+    /// The player wakes themselves and takes the wheel back. A slept-through
+    /// shift gets the same wake summary a hand-back gives, so the stops,
+    /// fuel and customs the shift brought are heard either way; then the
+    /// rest still owed and a finished cycle restart.
+    pub fn wake_and_take_wheel_back(&mut self, ctx: &mut GameContext) -> Vec<String> {
+        let Some(team) = self.team.as_ref() else {
+            return Vec::new();
+        };
+        let co_driver_name = team.co_driver.name;
+        let mode = team.wheel.as_ref().map(|wheel| wheel.mode);
+        let owed_rest = team
+            .wheel
+            .as_ref()
+            .is_some_and(|wheel| wheel.player_rest_owed);
+        let Some(log) = self.take_wheel_back(ctx) else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        let slept_min = (mode == Some(TeamMode::SleepThrough)).then_some(log.game_minutes);
+        if slept_min.is_some() {
+            let distance_text = ctx.settings.distance_text(log.miles, false);
+            lines.push(wake_summary(co_driver_name, &log, &distance_text));
+        }
+        lines.push("You have the wheel.".to_string());
+        if let Some(short) = rest_short_line(owed_rest, self.player_hos_now(ctx), slept_min, ctx) {
+            lines.push(short);
+        }
+        lines.extend(cycle_restarted_sentence(&log).map(str::to_string));
+        if let Some(team) = self.team.as_mut() {
+            team.last_summary = lines.clone();
+        }
+        lines
     }
 
     /// The co-driver chose a row on a stop's screen: keep the shift's log,

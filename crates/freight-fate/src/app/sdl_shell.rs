@@ -44,7 +44,8 @@ mod tilt_sensor;
 use ios::{install_touch_surface, next_touch_event, TouchEvent};
 #[cfg(target_os = "ios")]
 pub(crate) use ios::{
-    set_touch_haptics, set_touch_tuning, software_keyboard_shown, voice_over_running,
+    play_touch_haptic, set_touch_haptics, set_touch_tuning, software_keyboard_shown,
+    voice_over_running,
 };
 
 #[cfg(target_os = "ios")]
@@ -93,9 +94,10 @@ pub struct SdlShell {
     /// Its glyph atlas on the GPU.
     #[cfg(feature = "visuals")]
     atlas: Option<Texture>,
-    /// The next frame must be drawn: the window was shown, uncovered,
-    /// resized, or the display was switched on or off.
-    redraw: bool,
+    /// Number of upcoming frames that must be drawn even if the scene is
+    /// unchanged: the window was shown, focused, uncovered, resized, or
+    /// resumed onto a fresh multi-buffered mobile surface.
+    redraw_frames: u8,
     /// Minimized or hidden: nothing can be seen, so nothing is drawn.
     hidden: bool,
     /// Entirely covered by other windows, as AppKit last said, and when it
@@ -280,7 +282,7 @@ impl SdlShell {
             visuals: None,
             #[cfg(feature = "visuals")]
             atlas: None,
-            redraw: true,
+            redraw_frames: 1,
             hidden: false,
             #[cfg(all(target_os = "macos", feature = "visuals"))]
             occluded: false,
@@ -397,9 +399,7 @@ impl SdlShell {
         }))
         .ok()?;
         for event in &raw {
-            if let Event::Window { win_event, .. } = event {
-                self.note_window_event(win_event);
-            }
+            self.note_display_event(event);
         }
         #[cfg(not(touch_screen))]
         let events = translate_events(raw);
@@ -600,8 +600,35 @@ pub(crate) fn set_touch_haptics(enabled: bool) {
     super::android_touch::set_haptics(enabled);
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn play_touch_haptic(enabled: bool, kind: ff_core::touch::Haptic) {
+    if enabled {
+        crate::android::haptic(kind.code());
+    }
+}
+
 #[cfg(not(touch_screen))]
 pub(crate) fn set_touch_haptics(_enabled: bool) {}
+
+#[cfg(not(touch_screen))]
+pub(crate) fn play_touch_haptic(enabled: bool, kind: ff_core::touch::Haptic) {
+    if enabled && crate::device::phone() {
+        TOUCH_HAPTICS.with(|log| log.borrow_mut().push(kind));
+    }
+}
+
+#[cfg(not(touch_screen))]
+thread_local! {
+    static TOUCH_HAPTICS: std::cell::RefCell<Vec<ff_core::touch::Haptic>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Touch haptics fired on this thread since the last call, for tests playing
+/// as a phone (`device::force_phone(true)`).
+#[cfg(not(touch_screen))]
+pub fn take_touch_haptics() -> Vec<ff_core::touch::Haptic> {
+    TOUCH_HAPTICS.with(|log| log.take())
+}
 
 /// Off iOS the last tuning is kept so a test can see what the phone would
 /// have been handed; on Android it also goes to the gesture recognizer.

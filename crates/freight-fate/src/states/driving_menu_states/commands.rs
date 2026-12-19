@@ -250,6 +250,8 @@ impl Group {
                 Run(Action::Grade),
                 Run(Action::Lane),
                 Run(Action::LaneLocator),
+                Run(Action::MirrorLeft),
+                Run(Action::MirrorRight),
                 Run(Action::LastAnnouncement),
             ],
             Group::Place => &[
@@ -266,6 +268,9 @@ impl Group {
                 Run(Action::DriverWindow),
                 Run(Action::Fan),
                 Run(Action::Climate),
+                Run(Action::Wipers),
+                Run(Action::Reefer),
+                Run(Action::Apu),
                 // Last, so leaving it out with tilt steering off moves no
                 // other row.
                 F(Fixed::SetTiltLevel),

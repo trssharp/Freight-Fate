@@ -62,6 +62,8 @@ impl DrivingState {
         let speed_limit = n(Action::SpeedLimit);
         let grade = n(Action::Grade);
         let fuel = n(Action::Fuel);
+        let reefer = n(Action::Reefer);
+        let apu = n(Action::Apu);
         let hos_wheel = n(Action::HosWheel);
         let hos_break = n(Action::HosBreak);
         let hos_drive = n(Action::HosDrive);
@@ -74,6 +76,8 @@ impl DrivingState {
         let weather = n(Action::Weather);
         let lane = n(Action::Lane);
         let lane_locator = n(Action::LaneLocator);
+        let mirror_left = n(Action::MirrorLeft);
+        let mirror_right = n(Action::MirrorRight);
         let last_announcement = n(Action::LastAnnouncement);
         let cb = n(Action::Cb);
         let copy_last = n(Action::CopyLastSpoken);
@@ -93,6 +97,7 @@ impl DrivingState {
         let window = n(Action::DriverWindow);
         let fan = n(Action::Fan);
         let climate = n(Action::Climate);
+        let wipers = n(Action::Wipers);
 
         // Each spoken sentence is one whole literal, so a catalog can
         // translate it as a unit. Sentences are joined with a space.
@@ -227,6 +232,7 @@ impl DrivingState {
         ));
         lines.push(format!("{status} status menu."));
         lines.push(format!("{fuel} fuel."));
+        lines.push(format!("{reefer} reefer on or off. {apu} APU on or off."));
         lines.push(format!(
             "{clock} clock, deadline, and the hours limit that comes first."
         ));
@@ -250,6 +256,10 @@ impl DrivingState {
         lines.push(format!(
             "{lane_locator} turns the lane locator on and off: a soft tock once a beat, \
              panned to where you sit in your lane, on lane keeping partial or off."
+        ));
+        lines.push(format!(
+            "{mirror_left} and {mirror_right} check the left or right mirror and blind spot, \
+             briefly focusing traffic audio on that side."
         ));
         lines.push(format!(
             "{last_announcement} repeats the last driving announcement."
@@ -324,6 +334,7 @@ impl DrivingState {
             "{window} lowers or raises the driver window, {fan} steps the fan, \
              {climate} switches heat and air conditioning."
         ));
+        lines.push(format!("{wipers} wipers."));
         lines.push(format!("{engine_brake} engine brake."));
         lines.push(format!(
             "On an automatic it manages its own stage, and {jake1}, {jake2}, {jake3} take \
@@ -415,7 +426,9 @@ impl DrivingState {
         let horn = c(Action::Horn);
         let engine_brake = n(Action::EngineBrake);
         let engine = c(Action::Engine);
-        let fuel = n(Action::Fuel);
+        let fuel_cap = c(Action::Fuel);
+        let reefer = n(Action::Reefer);
+        let apu = n(Action::Apu);
         let speed_limit_cap = c(Action::SpeedLimit);
         let parking_brake_cap = c(Action::ParkingBrake);
         let rest = n(Action::Rest);
@@ -458,8 +471,9 @@ impl DrivingState {
             "{horn} sounds the horn, {engine_brake} the engine brake."
         ));
         lines.push(format!(
-            "{engine} starts or stops the engine, and {fuel} reads fuel."
+            "{engine} starts or stops the engine, {reefer} the reefer, and {apu} the APU."
         ));
+        lines.push(format!("{fuel_cap} reads fuel."));
         lines.push(format!(
             "{speed_limit_cap} reads the posted speed limit and how far over you are."
         ));

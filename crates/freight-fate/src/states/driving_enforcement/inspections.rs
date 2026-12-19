@@ -59,7 +59,9 @@ impl DrivingState {
     /// What the officer finds on this truck and this driver at `level`.
     pub fn inspection_report(&self, ctx: &GameContext, level: InspectionLevel) -> InspectionReport {
         let mode = ctx.settings.hos_mode.clone();
-        let over_hours = !hos::HOS_NON_ENFORCED_MODES.contains(&mode.as_str())
+        let over_hours = !self.road_trip_off_duty(ctx)
+            && !hos::HOS_NON_ENFORCED_MODES.contains(&mode.as_str())
+            && hos_of(ctx).safe_parking_grace != hos::SafeParkingGrace::Active
             && hos_of(ctx).in_violation(&mode);
         let trailer = self.citable_trailer_defect(ctx);
         let mut report = inspect(&InspectionInput {
@@ -187,6 +189,8 @@ impl DrivingState {
             self.place_out_of_service_minutes(ctx, oos_minutes);
             let served = if oos_minutes < hos::SLEEP_MIN {
                 "thirty minutes"
+            } else if oos_minutes >= hos::RESTART_MIN {
+                "thirty-four hours"
             } else {
                 "ten hours"
             };

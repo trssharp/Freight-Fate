@@ -179,9 +179,8 @@ impl GameplaySettingsState {
 
     pub fn new() -> Self {
         Self {
-            menu: MenuCore::new("Gameplay").with_intro_help(
-                "Four screens. Up and Down pick one, Enter opens it, Escape goes back.",
-            ),
+            menu: MenuCore::new("Gameplay")
+                .with_intro_help("Up and Down pick one, Enter opens it, Escape goes back."),
         }
     }
 }
@@ -477,6 +476,22 @@ impl SettingsCategoryState {
         let text = self.current_text(ctx);
         let heard = ctx.tr(&text);
         if !ctx.speech.say_adjustment_preview(setting, &heard, true) {
+            ctx.say(&text);
+        }
+    }
+
+    pub(super) fn announce_event_pan_preview(&mut self, ctx: &mut GameContext) {
+        self.refresh(ctx, true);
+        save_settings(&ctx.settings);
+        ctx.audio.play("ui/menu_select");
+        let text = self.current_text(ctx);
+        let heard = ctx.tr(&text);
+        if ctx.speech.event_supports_pan() {
+            // Queue asynchronously on the event channel rather than blocking on
+            // say_adjustment_preview: AVSpeech speak_to_memory syncs onto the
+            // main thread, and say_event also honours braille_only.
+            ctx.speech.say_event(&heard, true);
+        } else {
             ctx.say(&text);
         }
     }

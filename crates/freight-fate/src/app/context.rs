@@ -39,6 +39,7 @@ use ff_core::sim::real_traffic::RealTrafficProvider;
 use ff_core::sim::real_weather::RealWeatherProvider;
 use ff_core::sim::real_weather_alerts::WeatherAlertsProvider;
 use ff_core::sim::truck_parking::TruckParkingProvider;
+use ff_core::sim::weather_service::WeatherService;
 use ff_core::speech_text::achievement_announced;
 
 use crate::account_achievements::AccountAchievements;
@@ -55,6 +56,7 @@ use crate::online_journal::{queue_achievement, JournalOutbox};
 use crate::online_presence::{OnlineIdentity, OnlinePresence};
 use crate::speech::{apply_speech_settings, EventSpeechPacer, SpeechSink};
 use crate::states::base::State;
+use crate::states::driving::DrivingState;
 
 use super::held_keys::HeldKeys;
 use super::Say;
@@ -97,6 +99,7 @@ struct StackEntry {
     /// `paces_main_speech`, read when the state was pushed: the stack's
     /// top may be borrowed for its own handler when `say` needs the answer.
     paces_main_speech: bool,
+    is_driving: bool,
 }
 
 enum Deferred {
@@ -119,6 +122,8 @@ pub struct Services {
     pub newspaper: crate::newspaper::Newspaper,
     /// Apple Game Center bridge (live on iOS, dormant everywhere else).
     pub game_center: crate::game_center::GameCenterService,
+    /// The radio station packs: the startup checks and the downloads.
+    pub radio_packs: crate::radio_pack::RadioPackService,
 }
 
 /// A career achievement and whether this installation can publish it publicly.
@@ -163,6 +168,16 @@ pub struct GameContext {
     /// driver window all the way down (`Some(true)`) or up. `None` in the
     /// shipped game, where every drive starts with it up.
     pub playtest_window_down: Option<bool>,
+    /// The agent server's staged wipers, fan, climate mode, windshield glass band,
+    /// issue, clarity, frost, and interior fog for the next drive.
+    pub playtest_wipers: Option<ff_core::sim::cab::Wipers>,
+    pub playtest_fan: Option<ff_core::sim::cab::FanSpeed>,
+    pub playtest_climate_mode: Option<ff_core::sim::cab::ClimateMode>,
+    pub playtest_glass: Option<ff_core::sim::cab::Glass>,
+    pub playtest_clarity: Option<f64>,
+    pub playtest_glass_issue: Option<ff_core::sim::cab::GlassIssue>,
+    pub playtest_frost: Option<f64>,
+    pub playtest_fog: Option<f64>,
     /// A staged scenario's road surface for every drive it starts: jointed
     /// the whole way (`Some(true)`) or smooth. `None` in the shipped game,
     /// where stretches of each alternate.
@@ -174,6 +189,17 @@ pub struct GameContext {
     /// `Some(Some(kind))` forces that condition (`WeatherSystem::forced`),
     /// `Some(None)` leaves it free. `None` in the shipped game.
     pub playtest_weather: Option<Option<ff_core::sim::weather::WeatherKind>>,
+    /// Staged initial states for the ABS, drive-traction, single-trailer sway,
+    /// and mirror-glance state machines when starting a playtest drive.
+    pub playtest_abs: Option<ff_core::sim::vehicle::AbsState>,
+    pub playtest_drive_traction: Option<ff_core::sim::vehicle::DriveTractionState>,
+    pub playtest_climb: Option<ff_core::sim::vehicle::ClimbState>,
+    pub playtest_trailer_sway: Option<ff_core::sim::vehicle::TrailerSwayState>,
+    pub playtest_mirror_glance: Option<ff_core::sim::mirror_glance::MirrorGlance>,
+    pub playtest_predictive_cruise: Option<ff_core::sim::predictive_cruise::PredictiveCruiseState>,
+    pub playtest_assisted_lane_change: Option<ff_core::sim::lane_change_assist::AssistedLaneChange>,
+    pub playtest_lane_keep_availability:
+        Option<ff_core::sim::lane_keep_status::LaneKeepAvailability>,
     /// The co-driver's logbook counters a sandbox scenario asked for, put
     /// on the next co-driver paired for a load. `None` in the shipped game.
     pub playtest_co_driver_hos: Option<crate::playtest::scenario::CoDriverHos>,
@@ -191,6 +217,18 @@ pub struct GameContext {
     /// advances it by one, so a career that comes back to the board is not
     /// offered the identical set again.
     pub dispatch_board_seed: Option<i64>,
+    /// Seed for every drive dispatch launches without one of its own;
+    /// `None` in the shipped game, where each drive rolls its wind gusts,
+    /// lane wander and traffic from OS entropy. A test that plays a whole
+    /// delivery through the menus sets it so the drive is the same on every
+    /// run (the by-sight pass test passed or failed on the roll, 2026-12-08).
+    pub drive_seed: Option<i64>,
+    /// The agent server's `board_load_to`: a city or a facility the next
+    /// dispatch board adds a load to, the way the destination lever does.
+    pub playtest_board_load_to: Option<String>,
+    /// The agent server's `force_tour_offer`: force a planned two-load tour
+    /// onto the next dispatch board built.
+    pub playtest_force_tour_offer: bool,
     /// Driving-school sandbox: the profile is a throwaway copy and must
     /// never reach disk; the real save is restored when school ends.
     pub school_sandbox: bool,
@@ -308,7 +346,9 @@ impl GameContext {
         // The guide tone must exist before a drive starts, not only after
         // the Learn game sounds screen has been opened. Idempotent and cheap.
         ff_core::lane_guide_tone::register_lane_guide_tone();
-        ff_core::cab_sounds::register_cab_sounds();
+        ff_core::cab_sounds::register_missing_cab_sounds(|key| {
+            crate::audio::has_shipped_asset(key, crate::audio::SFX_EXTENSIONS)
+        });
         Self {
             speech: parts.speech,
             audio: parts.audio,
@@ -327,12 +367,31 @@ impl GameContext {
             achievement_notice_timer: 0.0,
             playtest_sandbox: false,
             playtest_window_down: None,
+            playtest_wipers: None,
+            playtest_fan: None,
+            playtest_climate_mode: None,
+            playtest_glass: None,
+            playtest_clarity: None,
+            playtest_glass_issue: None,
+            playtest_frost: None,
+            playtest_fog: None,
             playtest_road_jointed: None,
             playtest_tire_song: None,
             playtest_weather: None,
+            playtest_abs: None,
+            playtest_drive_traction: None,
+            playtest_climb: None,
+            playtest_trailer_sway: None,
+            playtest_mirror_glance: None,
+            playtest_predictive_cruise: None,
+            playtest_assisted_lane_change: None,
+            playtest_lane_keep_availability: None,
             playtest_co_driver_hos: None,
             crash_offer_pending: crate::problem_reports::take_crash_offer(),
             dispatch_board_seed: None,
+            drive_seed: None,
+            playtest_board_load_to: None,
+            playtest_force_tour_offer: false,
             school_sandbox: false,
             school_real_profile: None,
             event_pacer: EventSpeechPacer::new(super::FF_PACER),
@@ -399,9 +458,7 @@ impl GameContext {
             return None;
         }
         if self.real_weather.is_none() {
-            self.real_weather = Some(Arc::new(RealWeatherProvider::with_nws(Arc::new(
-                UreqTransport,
-            ))));
+            self.real_weather = Some(Arc::new(RealWeatherProvider::live(Arc::new(UreqTransport))));
         }
         self.real_weather.as_deref()
     }
@@ -430,11 +487,13 @@ impl GameContext {
             return;
         };
         let (lat, lon) = (city.lat, city.lon);
+        let service = WeatherService::for_country(&city.country);
         let Some(provider) = self.real_weather_provider() else {
             return;
         };
-        if lat != 0.0 || lon != 0.0 {
-            provider.request(&format!("city:{key}"), lat, lon);
+        // The city's country picks the service.
+        if let (true, Some(service)) = (lat != 0.0 || lon != 0.0, service) {
+            provider.request_from(service, &format!("city:{key}"), lat, lon);
         }
     }
 
@@ -546,6 +605,10 @@ impl GameContext {
             .is_some_and(|entry| entry.paces_main_speech)
     }
 
+    pub(super) fn top_is_driving(&self) -> bool {
+        self.stack.last().is_some_and(|entry| entry.is_driving)
+    }
+
     fn enter_now_or_later(&mut self, state: &SharedState) {
         match state.try_borrow_mut() {
             Ok(mut s) => s.enter(self),
@@ -630,16 +693,20 @@ impl GameContext {
 
     pub fn push_shared_with(&mut self, shared: SharedState, should_enter: bool) {
         self.release_toggle_pedal();
-        let paces_main_speech = shared
+        let (paces_main_speech, is_driving) = shared
             .try_borrow()
-            .map(|s| s.paces_main_speech())
-            .unwrap_or(false);
-        // A new screen never inherits the last one's held keys -- above all
-        // a pulse a screen reader's re-injected press train left running.
-        self.input.clear_pulses();
+            .map(|s| (s.paces_main_speech(), s.as_any().is::<DrivingState>()))
+            .unwrap_or_default();
+        if is_driving {
+            // Physical holds from menus must not operate the truck.
+            self.input.clear();
+        } else {
+            self.input.clear_pulses();
+        }
         self.stack.push(StackEntry {
             state: Rc::clone(&shared),
             paces_main_speech,
+            is_driving,
         });
         if should_enter {
             self.enter_now_or_later(&shared);
@@ -668,6 +735,9 @@ impl GameContext {
 
     pub fn pop_state_with(&mut self, should_exit: bool, reentry: bool) {
         self.take_top(should_exit);
+        if self.top_is_driving() {
+            self.input.clear();
+        }
         match self.state() {
             Some(revealed) => {
                 if reentry {
@@ -757,7 +827,7 @@ impl GameContext {
     pub fn save_profile(&mut self) {
         if let Some(profile) = self.profile_to_save() {
             let save_name = profile.name.clone();
-            let slot_name = crate::cloud_saves::save_slot_name(&save_name);
+            let slot_name = crate::cloud_saves::cloud_slot_name(&save_name);
             let already_marked = self
                 .services
                 .cloud
@@ -825,20 +895,32 @@ impl GameContext {
     }
 
     pub fn apply_volumes(&mut self) {
-        let update = VolumeUpdate::default()
-            .master(self.settings.master_volume)
-            .sfx(self.settings.sfx_volume)
-            .music(self.settings.music_volume)
-            .weather(self.settings.weather_volume)
-            .outside(self.settings.outside_volume)
-            .road(self.settings.road_surface_volume)
-            .engine(self.settings.engine_volume)
-            .ui(self.settings.ui_volume);
+        let update = if self.co_driver_fast_forward {
+            VolumeUpdate::default()
+                .master(self.settings.master_volume)
+                .sfx(0.0)
+                .music(self.settings.music_volume)
+                .weather(0.0)
+                .outside(0.0)
+                .road(0.0)
+                .engine(0.0)
+                .ui(0.0)
+                .siren(0.0)
+        } else {
+            VolumeUpdate::default()
+                .master(self.settings.master_volume)
+                .sfx(self.settings.sfx_volume)
+                .music(self.settings.music_volume)
+                .weather(self.settings.weather_volume)
+                .outside(self.settings.outside_volume)
+                .road(self.settings.road_surface_volume)
+                .engine(self.settings.engine_volume)
+                .ui(self.settings.ui_volume)
+                .siren(1.0)
+        };
         self.audio.set_volumes(&update);
         self.audio
             .set_engine_voice(self.settings.engine_voice == "classic");
-        self.audio
-            .set_jake_voice(self.settings.jake_voice == "classic");
     }
 
     /// Reflect the Discord presence setting (e.g. after a settings change).

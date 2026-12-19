@@ -27,6 +27,7 @@ pub mod online_journal;
 pub mod online_presence;
 pub mod playtest;
 pub mod problem_reports;
+pub mod radio_pack;
 pub mod single_instance;
 pub mod speech;
 pub mod states;
